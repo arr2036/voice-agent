@@ -42,10 +42,14 @@ class SpeechChunker:
     """
 
     def __init__(self, min_words: int = 2, max_words: int = 40,
-                 clause_pieces: int = 1) -> None:
+                 clause_pieces: int = 1,
+                 openers: frozenset[str] = frozenset()) -> None:
         self._min_words = min_words
         self._max_words = max_words
         self._clause_pieces = clause_pieces
+        # An opener such as "Sure," is a whole piece even as a single word,
+        # because the speech engine has the audio for an opener ready.
+        self._openers = openers
         self._buffer = ""
 
     def push(self, text: str) -> list[str]:
@@ -64,12 +68,18 @@ class SpeechChunker:
 
     def _piece_take(self) -> str | None:
         for words, match in enumerate(_WORD.finditer(self._buffer), start=1):
-            if self._is_end(match.group().rstrip(), words):
+            text = self._buffer[:match.end()].strip()
+            if self._is_end(match.group().rstrip(), words) \
+                    or self._is_opener(text):
                 piece = self._buffer[:match.end()].strip()
                 self._buffer = self._buffer[match.end():]
                 self._clause_pieces = max(0, self._clause_pieces - 1)
                 return piece
         return None
+
+    def _is_opener(self, text: str) -> bool:
+        return self._clause_pieces > 0 and text[-1:] == "," \
+            and text[:-1].lower() in self._openers
 
     def _is_end(self, word: str, words: int) -> bool:
         mark = word.rstrip(_CLOSING)[-1:]

@@ -64,6 +64,10 @@ END_CALL_TOOL = {
 }
 
 
+async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
+    yield chunk
+
+
 class CallState(StrEnum):
     """What the agent is doing."""
 
@@ -126,7 +130,8 @@ class Reply:
             self._mark("ask")
 
             # 4. Stream the reply, and render each piece as the piece arrives.
-            chunker = SpeechChunker()
+            chunker = SpeechChunker(
+                openers=conversation.speech.opener_words)
             async with conversation.client.beta.messages.stream(
                     model=MODEL, max_tokens=1024, system=conversation.system,
                     messages=conversation.messages_for(self.heard,
@@ -170,7 +175,10 @@ class Reply:
         # The pause goes before a piece, not after the piece, so that the last
         # piece of a reply ends without a silence that delays listening.
         is_first_chunk = True
-        async for chunk in speech.speak_stream(pronunciation_fix(piece)):
+        opener = speech.opener_audio(piece)
+        chunks = (_single(opener) if opener is not None
+                  else speech.speak_stream(pronunciation_fix(piece)))
+        async for chunk in chunks:
             if is_first_chunk and self._previous_piece is not None:
                 samples = pause_after(self._previous_piece) * SPEAKING_RATE // 1000
                 chunk = np.concatenate([np.zeros(samples, np.float32), chunk])

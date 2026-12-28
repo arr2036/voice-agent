@@ -10,6 +10,8 @@ so that the model cannot say the name on the call.
 
 from dataclasses import dataclass, field
 
+from .speech import OPENERS
+
 _UNNAMED = "the person you are calling for"
 
 _CONDUCT = """\
@@ -19,6 +21,9 @@ How to talk:
 - Open the call as a person would, with a greeting and the reason for the
   call, for example: "Hi, I'm calling about an order placed last week."
 - Talk like a person on the phone. Reply in one short sentence, two at most.
+- Start most replies with a short acknowledgement, as people do on the phone:
+  {openers}. Vary the acknowledgement, and leave it out when it would sound
+  odd.
 - Never use lists, markdown, or symbols that a person would not say aloud.
 {naming}
 Honesty:
@@ -75,6 +80,8 @@ class CallBrief:
                   if self.principal_name
                   else _NAME_PRIVATE.format(who=_UNNAMED))
         facts = "\n".join(f"- {fact}" for fact in self.may_give_out)
-        return (_CONDUCT.format(who=self.principal, naming=naming)
+        openers = ", ".join(f'"{opener}"' for opener in OPENERS)
+        return (_CONDUCT.format(who=self.principal, naming=naming,
+                                openers=openers)
                 + f"\nGoal: {self.goal}\n\nYou may give out:\n"
                 + (facts or "- Nothing beyond your goal."))

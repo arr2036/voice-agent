@@ -52,6 +52,12 @@ STREAM_INTERVALS_S = {CHATTERBOX: None, ORPHEUS: 0.45}
 # piece of a word.
 CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
 
+# Short openers, rendered once at start-up. A reply that starts with an opener
+# plays the stored audio at once, while the speech model renders the rest of
+# the reply, so the time to the first sound does not include rendering.
+OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
+           "Yes,", "No,", "Great,", "Got it,")
+
 # The speech models pad each clip with silence (Kokoro: about 0.3 s before,
 # 0.5 s after). The margin keeps quiet sounds at the edges of words.
 SILENCE_THRESHOLD = 0.005
@@ -71,6 +77,10 @@ def _trailing_silence_trim(audio: np.ndarray) -> np.ndarray:
 def silence_trim(audio: np.ndarray) -> np.ndarray:
     """Remove the silence before and after speech, but keep a short margin."""
     return _trailing_silence_trim(_leading_silence_trim(audio))
+
+
+def _opener_key(text: str) -> str:
+    return text.strip().lower()
 
 
 class SpeechEngine:
@@ -94,6 +104,7 @@ class SpeechEngine:
         self._stt = None
         self._tts = None
         self._turn = None
+        self._openers: dict[str, np.ndarray] = {}
         self._vad = None
         self._vad_state = None
         self._vad_context = None
@@ -136,6 +147,15 @@ class SpeechEngine:
         silence = np.zeros(HEARING_RATE, dtype=np.float32)
         self._transcribe(silence)
         self._turn_probability(silence)
+        for opener in OPENERS:
+            self._openers[_opener_key(opener)] = self._render_whole(opener)
+
+    def _render_whole(self, text: str) -> np.ndarray:
+        options = {"voice": self._voice_name} if self._voice_name else {}
+        audio = np.concatenate([np.asarray(result.audio, np.float32).reshape(-1)
+                                for result in self._tts.generate(text,
+                                                                 **options)])
+        return silence_trim(audio)
 
     def _vad_load(self) -> None:
         # pylint: disable=import-outside-toplevel
@@ -218,6 +238,15 @@ class SpeechEngine:
                 yield ready
         if (rest := joiner.flush()).size:
             yield rest
+
+    @property
+    def opener_words(self) -> frozenset[str]:
+        """The openers, lower case and without punctuation."""
+        return frozenset(key.rstrip(",.") for key in self._openers)
+
+    def opener_audio(self, piece: str) -> np.ndarray | None:
+        """Return the stored audio when the piece is an opener, or None."""
+        return self._openers.get(_opener_key(piece))
 
     async def speak(self, text: str) -> np.ndarray:
         """Return speech for the text as one clip at `SPEAKING_RATE`."""

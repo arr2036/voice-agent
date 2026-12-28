@@ -62,6 +62,20 @@ class ChunkerTest(unittest.TestCase):
                                                              max_words=8)],
                          [8, 8, 4])
 
+    def test_cuts_an_opener_as_its_own_piece(self) -> None:
+        openers = frozenset({"sure", "thank you"})
+        self.assertEqual(pieces_get("Sure, I can do that.", openers=openers),
+                         ["Sure,", "I can do that."])
+        self.assertEqual(pieces_get("Thank you, that helps. Bye.",
+                                    openers=openers),
+                         ["Thank you,", "that helps.", "Bye."])
+
+    def test_an_opener_later_in_the_reply_is_not_cut(self) -> None:
+        openers = frozenset({"sure"})
+        self.assertEqual(pieces_get("Hi Denise, sure, I can do that.",
+                                    openers=openers),
+                         ["Hi Denise,", "sure, I can do that."])
+
     def test_more_clause_pieces_when_asked(self) -> None:
         self.assertEqual(pieces_get("One two, three four, five six.",
                                     clause_pieces=2),
