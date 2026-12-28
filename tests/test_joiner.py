@@ -36,6 +36,13 @@ class ChunkJoinerTest(unittest.TestCase):
         chunk = np.arange(30, dtype=np.float32)
         np.testing.assert_array_equal(join([chunk]), chunk)
 
+    def test_no_fade_passes_chunks_through_whole(self) -> None:
+        joiner = ChunkJoiner(0)
+        parts = [joiner.push(np.full(10, value, np.float32))
+                 for value in (0.1, 0.9)] + [joiner.flush()]
+        np.testing.assert_allclose(np.concatenate(parts),
+                                   [0.1] * 10 + [0.9] * 10, rtol=1e-6)
+
     def test_handles_a_chunk_shorter_than_the_fade(self) -> None:
         out = join([np.ones(50), np.ones(3), np.ones(50)])
         np.testing.assert_allclose(out, 1.0, atol=1e-6)

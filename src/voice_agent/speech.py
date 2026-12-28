@@ -45,8 +45,12 @@ SILERO_CONTEXT = 64
 STREAM_INTERVALS_S = {CHATTERBOX: None, ORPHEUS: 0.45}
 
 # Each join between streamed chunks overlaps by this much. The joiner holds
-# this much audio back, so the crossfade adds the same delay.
-CROSSFADE_SAMPLES = SPEAKING_RATE * 8 // 1000
+# this much audio back, so the crossfade adds the same delay. A crossfade
+# hides a jump where two renders meet, as in Chatterbox streaming. Orpheus
+# chunks follow on from each other without a jump, and a crossfade there
+# throws away 8 ms of real sound at each join, which sounds like a dropped
+# piece of a word.
+CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
 
 # The speech models pad each clip with silence (Kokoro: about 0.3 s before,
 # 0.5 s after). The margin keeps quiet sounds at the edges of words.
@@ -81,6 +85,7 @@ class SpeechEngine:
                              f"of: {', '.join(VOICES)}, as model or "
                              "model:name")
         self._tts_model = VOICES[model_name]
+        self._crossfade_samples = CROSSFADE_SAMPLES[model_name]
         self._stream_interval_s = STREAM_INTERVALS_S[self._tts_model]
         self._executor = ThreadPoolExecutor(max_workers=1,
                                             thread_name_prefix="speech")
@@ -196,7 +201,7 @@ class SpeechEngine:
         `ChunkJoiner` holds back for the next join.
         """
         chunks = await self.run(self._speak_start, text)
-        joiner = ChunkJoiner(CROSSFADE_SAMPLES)
+        joiner = ChunkJoiner(self._crossfade_samples)
         is_first = True
         while (step := await self.run(self._speak_next, chunks)) is not None:
             chunk, is_final = step
