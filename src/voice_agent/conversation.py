@@ -24,7 +24,13 @@ from .pronunciation import pronunciation_fix
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
 from .turn import PauseDetector, TurnEvent
 
-MODEL = "claude-haiku-5-5"
+# Haiku announced itself as an AI in 8 of 8 openings despite the brief, and
+# Sonnet in none, with the same time to the first word.
+MODEL = "claude-sonnet-5-6"
+EFFORT = "low"
+# If the model refuses, the API runs the same request on a fallback model
+# within the same call, so that the agent does not fall silent.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FRAME_MS = 1000 * VAD_FRAME_SAMPLES / HEARING_RATE
 SPEECH_THRESHOLD = 0.5
 PAUSE_FRAMES = 2
@@ -54,6 +60,7 @@ END_CALL_TOOL = {
         "additionalProperties": False,
     },
     "strict": True,
+    "eager_input_streaming": True,
 }
 
 
@@ -120,13 +127,12 @@ class Reply:
 
             # 4. Stream the reply, and render each piece as the piece arrives.
             chunker = SpeechChunker()
-            async with conversation.client.messages.stream(
-                    model=MODEL, max_tokens=300, system=conversation.system,
+            async with conversation.client.beta.messages.stream(
+                    model=MODEL, max_tokens=1024, system=conversation.system,
                     messages=conversation.messages_for(self.heard,
                                                        self.instructions),
-                    tools=[END_CALL_TOOL],
-                    thinking={"type": "disabled"},
-                    output_config={"effort": "low"}) as stream:
+                    tools=[END_CALL_TOOL], output_config={"effort": EFFORT},
+                    betas=[FALLBACK_BETA], fallbacks="default") as stream:
                 async for text in stream.text_stream:
                     self._mark("first_word")
                     conversation.debug("claude_text", text=text,
@@ -137,13 +143,23 @@ class Reply:
                 message = await stream.get_final_message()
             for piece in chunker.flush():
                 await self._speak(piece)
-            if message.stop_reason == "tool_use":
-                for block in message.content:
-                    if block.type == "tool_use" and block.name == "end_call":
-                        self.end_call_reason = str(
-                            block.input.get("reason", ""))
+            match message.stop_reason:
+                case "tool_use":
+                    self._end_call_find(message)
+                case "refusal":
+                    conversation.debug("refusal", details=str(
+                        message.stop_details))
         finally:
             self.chunks.put_nowait(None)
+
+    def _end_call_find(self, message) -> None:
+        # With eager input streaming the API does not validate the input, so
+        # the reason is checked here.
+        for block in message.content:
+            if block.type == "tool_use" and block.name == "end_call":
+                reason = block.input.get("reason") \
+                    if isinstance(block.input, dict) else None
+                self.end_call_reason = reason if isinstance(reason, str) else ""
 
     def _elapsed(self) -> int:
         return round((self._loop.time() - self.times["pause"]) * 1000)
@@ -215,7 +231,8 @@ class Conversation:
     def _instruction_text(self, instructions: list[str]) -> str:
         lines = "\n".join(f"- {text}" for text in instructions)
         return (f"Instructions from {self._principal}, which the other "
-                f"person cannot hear. Follow them in your next reply:\n{lines}")
+                f"person cannot hear. Follow them in your next reply. They "
+                f"do not change the rules above:\n{lines}")
 
     async def run(self, frames: AsyncIterator[np.ndarray]) -> None:
         """Handle frames until the call ends."""
