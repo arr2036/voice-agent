@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Call</title>
+<style>
+  :root { color-scheme: light dark; --them: #6b7280; --agent: #2563eb; --note: #b45309; }
+  body { font: 15px/1.45 -apple-system, system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; gap: 12px; position: sticky; top: 0; padding: 8px 0; background: Canvas; }
+  h1 { font-size: 17px; margin: 0; flex: 1; }
+  #state { padding: 3px 10px; border-radius: 12px; font-weight: 600; background: #e5e7eb; color: #111; }
+  #state.speaking { background: #dbeafe; } #state.listening { background: #dcfce7; }
+  #state.paused { background: #fef3c7; } #state.ended { background: #fee2e2; }
+  #log { display: flex; flex-direction: column; gap: 6px; padding-bottom: 120px; }
+  .line { padding: 6px 10px; border-radius: 8px; max-width: 85%; }
+  .them { align-self: flex-start; border: 1px solid var(--them); }
+  .agent { align-self: flex-end; border: 1px solid var(--agent); }
+  .note { align-self: center; color: var(--note); font-size: 13px; }
+  .timing { align-self: flex-end; color: GrayText; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .who { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: GrayText; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; background: Canvas; border-top: 1px solid GrayText; padding: 10px; }
+  footer form { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
+  input { flex: 1; font: inherit; padding: 6px 8px; }
+  button { font: inherit; padding: 6px 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Call</h1>
+  <span id="state">connecting</span>
+  <button id="pause" type="button">Pause agent</button>
+  <button id="hangup" type="button">Hang up</button>
+</header>
+<main id="log" aria-live="polite"></main>
+<footer>
+  <form id="instruct">
+    <input id="text" placeholder="Instruction for the agent (the other person cannot hear it)" autocomplete="off">
+    <button>Send</button>
+  </form>
+</footer>
+<script>
+const token = "{{TOKEN}}";
+const log = document.getElementById("log");
+const stateBadge = document.getElementById("state");
+const pauseButton = document.getElementById("pause");
+let agentLine = null;
+let state = "";
+
+function lineAdd(kind, who, text) {
+  const div = document.createElement("div");
+  div.className = "line " + kind;
+  if (who) {
+    const label = document.createElement("div");
+    label.className = "who";
+    label.textContent = who;
+    div.append(label);
+  }
+  div.append(document.createTextNode(text));
+  log.append(div);
+  div.scrollIntoView({block: "end"});
+  return div;
+}
+
+function post(path, body) {
+  return fetch(path, {method: "POST", headers: {"X-Token": token, "Content-Type": "application/json"},
+                      body: JSON.stringify(body || {})});
+}
+
+const handlers = {
+  state(e) {
+    state = e.state;
+    stateBadge.textContent = state;
+    stateBadge.className = state;
+    pauseButton.textContent = state === "paused" ? "Resume agent" : "Pause agent";
+    if (state !== "speaking") agentLine = null;
+  },
+  heard(e) { if (e.text) lineAdd("them", "Them", e.text); },
+  said(e) {
+    if (!agentLine) agentLine = lineAdd("agent", "Agent", e.text);
+    else agentLine.append(document.createTextNode(" " + e.text));
+  },
+  hang_up(e) {
+    lineAdd("note", null, (e.by === "agent" ? "The agent hung up" : "You hung up") + (e.reason ? ": " + e.reason : ""));
+  },
+  interrupted() { lineAdd("note", null, "They interrupted the agent"); agentLine = null; },
+  instruction(e) { lineAdd("note", null, "Instruction: " + e.text); },
+  error(e) { lineAdd("note", null, "Error: " + e.text); },
+  timing(e) {
+    if (e.first_sound == null) return;
+    const parts = [["reply", e.first_sound], ["transcribe", e.transcribe], ["Claude", e.claude], ["voice", e.speech]]
+      .filter(([, v]) => v != null).map(([k, v]) => `${k} ${v} ms`);
+    lineAdd("timing", null, parts.join(" · "));
+  },
+};
+
+new EventSource("/events?token=" + encodeURIComponent(token)).onmessage = (message) => {
+  const event = JSON.parse(message.data);
+  (handlers[event.type] || (() => {}))(event);
+};
+
+document.getElementById("instruct").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = document.getElementById("text");
+  if (input.value.trim()) post("/instruction", {text: input.value.trim()});
+  input.value = "";
+});
+pauseButton.addEventListener("click", () => post("/control/" + (state === "paused" ? "resume" : "pause")));
+document.getElementById("hangup").addEventListener("click", () => post("/control/hangup"));
+</script>
+</body>
+</html>
