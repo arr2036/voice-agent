@@ -23,19 +23,26 @@ VAD_FRAME_SAMPLES = 512
 PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 CHATTERBOX = "mlx-community/chatterbox-turbo-4bit"
+ORPHEUS = "mlx-community/orpheus-3b-0.1-ft-4bit"
+# A voice is a speech model and, for a model with named voices, the name.
+# Worked example: "orpheus:leo" -> model ORPHEUS, voice "leo"
+VOICES = {"chatterbox": CHATTERBOX, "orpheus": ORPHEUS}
+DEFAULT_VOICE = "orpheus:leo"
 SMART_TURN = "mlx-community/smart-turn-v3"
 SILERO_REPO = "onnx-community/silero-vad"
 SILERO_FILE = "onnx/model.onnx"
 # Silero v5 reads the last 64 samples of the frame before, with each frame.
 SILERO_CONTEXT = 64
 
-# In streaming mode, Chatterbox renders the whole text again for each chunk,
-# and the timing of each render drifts, so sound repeats or goes missing at
-# each join and the speech sounds garbled. Each piece of a reply therefore
-# renders whole, and the joins fall at the punctuation between pieces.
-STREAM = False
-# With STREAM, Chatterbox returns a chunk about every half second of speech.
-STREAM_INTERVAL_S = 0.5
+# Seconds of speech in each streamed chunk, or None to render each piece of a
+# reply whole. In streaming mode, Chatterbox renders the whole text again for
+# each chunk, and the timing of each render drifts, so sound repeats or goes
+# missing at each join and the speech sounds garbled. Chatterbox renders each
+# piece whole, so the joins fall at the punctuation between pieces. Orpheus
+# renders only 1.6 times faster than real time, too slow to render a piece
+# whole before the piece plays. Orpheus streams with clean joins: 0.3 s chunks
+# stutter once, and 0.6 s chunks delay the first sound to 0.65 s.
+STREAM_INTERVALS_S = {CHATTERBOX: None, ORPHEUS: 0.45}
 
 # Each join between streamed chunks overlaps by this much. The joiner holds
 # this much audio back, so the crossfade adds the same delay.
@@ -65,8 +72,16 @@ def silence_trim(audio: np.ndarray) -> np.ndarray:
 class SpeechEngine:
     """Loads the models, and runs the models off the event loop."""
 
-    def __init__(self, stt_model: str = PARAKEET) -> None:
+    def __init__(self, stt_model: str = PARAKEET,
+                 voice: str = DEFAULT_VOICE) -> None:
         self._stt_model = stt_model
+        model_name, _, self._voice_name = voice.partition(":")
+        if model_name not in VOICES:
+            raise SystemExit(f'Exiting, unknown voice "{voice}". Choose one '
+                             f"of: {', '.join(VOICES)}, as model or "
+                             "model:name")
+        self._tts_model = VOICES[model_name]
+        self._stream_interval_s = STREAM_INTERVALS_S[self._tts_model]
         self._executor = ThreadPoolExecutor(max_workers=1,
                                             thread_name_prefix="speech")
         self._vad_executor = ThreadPoolExecutor(max_workers=1,
@@ -106,7 +121,7 @@ class SpeechEngine:
         from mlx_audio.vad.utils import load_model as vad_load
 
         self._stt = stt_load(self._stt_model)
-        self._tts = tts_load(CHATTERBOX)
+        self._tts = tts_load(self._tts_model)
         self._turn = vad_load(SMART_TURN)
 
         # The first call compiles the Metal kernels. Run every model once, so
@@ -135,8 +150,11 @@ class SpeechEngine:
         self._vad_context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
 
     def _speak_start(self, text: str):
-        return self._tts.generate(text, stream=STREAM,
-                                  streaming_interval=STREAM_INTERVAL_S)
+        options = {"voice": self._voice_name} if self._voice_name else {}
+        if self._stream_interval_s is not None:
+            options |= {"stream": True,
+                        "streaming_interval": self._stream_interval_s}
+        return self._tts.generate(text, **options)
 
     def _speak_next(self, chunks) -> tuple[np.ndarray, bool] | None:
         # The conversion to numpy reads the MLX array, so the conversion must
@@ -183,7 +201,7 @@ class SpeechEngine:
         while (step := await self.run(self._speak_next, chunks)) is not None:
             chunk, is_final = step
             # Without streaming, each result is a whole sentence.
-            is_final = is_final or not STREAM
+            is_final = is_final or self._stream_interval_s is None
             if is_first:
                 chunk = _leading_silence_trim(chunk)
                 is_first = False

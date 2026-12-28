@@ -29,7 +29,7 @@ from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
 from .simulate import CallerLine, SimulatedSpeaker
-from .speech import SpeechEngine
+from .speech import DEFAULT_VOICE, SpeechEngine
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
@@ -74,7 +74,8 @@ async def _call_run(args: argparse.Namespace) -> None:
     token = secrets.token_urlsafe(16)
     with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
         print("Loading the speech models...", file=sys.stderr)
-        async with SpeechEngine() as speech, anthropic.AsyncAnthropic(
+        async with SpeechEngine(voice=args.voice) as speech, \
+                anthropic.AsyncAnthropic(
                 timeout=30.0, http_client=anthropic.DefaultAsyncHttpxClient(
                     http2=not args.http1)) as client:
             conversation = Conversation(speech, client, WRONG_NUMBER, events,
@@ -104,6 +105,9 @@ def main() -> None:
                         help="no headphones: stop listening while talking")
     parser.add_argument("--simulate", action="store_true",
                         help="a scripted caller instead of the microphone")
+    parser.add_argument("--voice", default=DEFAULT_VOICE,
+                        help="speech model and voice, such as orpheus:leo or "
+                             f"chatterbox (default: {DEFAULT_VOICE})")
     parser.add_argument("--mic", metavar="NAME",
                         help="microphone whose name contains NAME")
     parser.add_argument("--speaker", metavar="NAME",
