@@ -1,0 +1,401 @@
+"""One phone conversation: listening, replying, interruptions, and steering.
+
+`Conversation` checks each frame of incoming audio for speech. At each pause
+the conversation starts a reply, because the reply takes about a second to
+prepare. The reply plays only when the turn really ends. When the other person
+carries on talking, the conversation drops the reply.
+
+While the agent talks, sustained speech from the other person stops the agent
+(an interruption). The operator can add instructions that the other person
+cannot hear, pause the agent, or hang up.
+"""
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator
+from enum import StrEnum
+
+import numpy as np
+
+from .brief import CallBrief
+from .chunker import SpeechChunker, pause_after
+from .events import EventBus
+from .pronunciation import pronunciation_fix
+from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
+from .turn import PauseDetector, TurnEvent
+
+MODEL = "claude-haiku-5-5"
+FRAME_MS = 1000 * VAD_FRAME_SAMPLES / HEARING_RATE
+SPEECH_THRESHOLD = 0.5
+PAUSE_FRAMES = 2
+# A reply is not ready until about a second after the pause, so a turn can
+# wait this long for more speech without delaying the reply.
+END_MS = 600
+# After this much silence the turn ends, whatever the turn model says.
+FALLBACK_MS = 1200
+# Speech must last this long to interrupt the agent, so that a cough does not.
+INTERRUPT_FRAMES = 6
+# Audio kept from before an interruption, so that the first words of the
+# interruption are transcribed too.
+PREROLL_FRAMES = 10
+
+# The agent ends the call with this tool. The call ends when the reply that
+# carries the tool call has finished playing, so that the goodbye is heard.
+END_CALL_TOOL = {
+    "name": "end_call",
+    "description": ("Hang up the phone. Use in the same reply as your "
+                     "goodbye, after the goal is done or the other person "
+                     "says goodbye."),
+    "input_schema": {
+        "type": "object",
+        "properties": {"reason": {"type": "string",
+                                  "description": "Why the call is over"}},
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+
+
+class CallState(StrEnum):
+    """What the agent is doing."""
+
+    LISTENING = "listening"
+    SPEAKING = "speaking"
+    PAUSED = "paused"
+    ENDED = "ended"
+
+
+class Reply:
+    """A reply that starts at a pause, and plays only once the turn ends.
+
+    The reply puts `(piece, chunk)` pairs on `chunks` as the speech model
+    renders each chunk, then `None` when the reply ends or fails.
+    """
+
+    def __init__(self, conversation: "Conversation", audio: np.ndarray,
+                 instructions: list[str]) -> None:
+        self._conversation = conversation
+        self._loop = asyncio.get_running_loop()
+        self.instructions = instructions
+        self.times = {"pause": self._loop.time()}
+        self.turn_probability: float = None
+        self.heard: str = None
+        self.text = ""
+        self.end_call_reason: str | None = None
+        self._previous_piece: str | None = None
+        self.chunks: asyncio.Queue = asyncio.Queue()
+        self.turn_known = asyncio.Event()
+        self.go = asyncio.Event()
+        self.task = asyncio.create_task(self._run(audio))
+
+    @property
+    def is_question(self) -> bool:
+        """A question needs an answer, so a question ends the turn."""
+        return self.heard is not None and self.heard.rstrip().endswith("?")
+
+    def _mark(self, name: str) -> None:
+        self.times.setdefault(name, self._loop.time())
+
+    async def _run(self, audio: np.ndarray) -> None:
+        conversation = self._conversation
+        try:
+            # 1. Ask the turn model whether the speaker sounds finished.
+            self.turn_probability = await conversation.speech.turn_probability(
+                audio)
+            self._mark("turn")
+            self.turn_known.set()
+
+            # 2. Transcribe. Noise transcribes to nothing, and needs no reply.
+            self.heard = await conversation.speech.transcribe(audio)
+            self._mark("heard")
+            if not self.heard:
+                return
+
+            # 3. A speaker who sounds unfinished gets until the fallback
+            # silence (step 1) before the agent asks Claude.
+            if self.turn_probability < SPEECH_THRESHOLD and not self.is_question:
+                await self.go.wait()
+            self._mark("ask")
+
+            # 4. Stream the reply, and render each piece as the piece arrives.
+            chunker = SpeechChunker()
+            async with conversation.client.messages.stream(
+                    model=MODEL, max_tokens=300, system=conversation.system,
+                    messages=conversation.messages_for(self.heard,
+                                                       self.instructions),
+                    tools=[END_CALL_TOOL],
+                    thinking={"type": "disabled"},
+                    output_config={"effort": "low"}) as stream:
+                async for text in stream.text_stream:
+                    self._mark("first_word")
+                    conversation.debug("claude_text", text=text,
+                                       at=self._elapsed())
+                    self.text += text
+                    for piece in chunker.push(text):
+                        await self._speak(piece)
+                message = await stream.get_final_message()
+            for piece in chunker.flush():
+                await self._speak(piece)
+            if message.stop_reason == "tool_use":
+                for block in message.content:
+                    if block.type == "tool_use" and block.name == "end_call":
+                        self.end_call_reason = str(
+                            block.input.get("reason", ""))
+        finally:
+            self.chunks.put_nowait(None)
+
+    def _elapsed(self) -> int:
+        return round((self._loop.time() - self.times["pause"]) * 1000)
+
+    async def _speak(self, piece: str) -> None:
+        speech = self._conversation.speech
+        self._conversation.debug("piece_start", text=piece, at=self._elapsed())
+        # The pause goes before a piece, not after the piece, so that the last
+        # piece of a reply ends without a silence that delays listening.
+        is_first_chunk = True
+        async for chunk in speech.speak_stream(pronunciation_fix(piece)):
+            if is_first_chunk and self._previous_piece is not None:
+                samples = pause_after(self._previous_piece) * SPEAKING_RATE // 1000
+                chunk = np.concatenate([np.zeros(samples, np.float32), chunk])
+            is_first_chunk = False
+            self._mark("first_audio")
+            self._conversation.debug("audio_chunk", text=piece,
+                                     at=self._elapsed())
+            await self.chunks.put((piece, chunk))
+        self._previous_piece = piece
+
+
+class Conversation:
+    """The state of one call, driven by frames of incoming audio."""
+
+    def __init__(self, speech: SpeechEngine, client, brief: CallBrief,
+                 events: EventBus, half_duplex: bool = False) -> None:
+        self.speech = speech
+        self.client = client
+        self.system = brief.system_prompt()
+        self._principal = brief.principal
+        self._events = events
+        self._half_duplex = half_duplex
+        self.speaker = None
+        self._history: list[dict] = []
+        self._instructions: list[str] = []
+        self._detector = PauseDetector(FRAME_MS, SPEECH_THRESHOLD, PAUSE_FRAMES)
+        self._frames: list[np.ndarray] = []
+        self._preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
+        self._loud_frames = 0
+        self._reply: Reply | None = None
+        self._playing: Reply | None = None
+        self._playback: asyncio.Task | None = None
+        self._spoken: list[str] = []
+        self._drained = asyncio.Event()
+        self._state = CallState.LISTENING
+
+    def debug(self, kind: str, **fields) -> None:
+        """Log a detail for diagnosis. The live page ignores the detail."""
+        self._events.publish("debug", detail=kind, **fields)
+
+    @property
+    def state(self) -> CallState:
+        """What the agent is doing."""
+        return self._state
+
+    def _state_set(self, state: CallState) -> None:
+        self._state = state
+        self._events.publish("state", state=str(state))
+
+    def messages_for(self, heard: str, instructions: list[str]) -> list[dict]:
+        """Return the messages for the reply to what the agent just heard."""
+        messages = self._history + [{"role": "user", "content": heard}]
+        if instructions:
+            messages.append({"role": "system",
+                             "content": self._instruction_text(instructions)})
+        return messages
+
+    def _instruction_text(self, instructions: list[str]) -> str:
+        lines = "\n".join(f"- {text}" for text in instructions)
+        return (f"Instructions from {self._principal}, which the other "
+                f"person cannot hear. Follow them in your next reply:\n{lines}")
+
+    async def run(self, frames: AsyncIterator[np.ndarray]) -> None:
+        """Handle frames until the call ends."""
+        self._state_set(CallState.LISTENING)
+        async for frame in frames:
+            if self._state is CallState.ENDED:
+                break
+            await self._frame_handle(frame)
+
+    async def _frame_handle(self, frame: np.ndarray) -> None:
+        # Without headphones the microphone hears the agent, so the agent
+        # stops listening while the agent talks.
+        if self._half_duplex and self.speaker.is_playing:
+            return
+        probability = await self.speech.speech_probability(frame)
+        if self._state is CallState.SPEAKING:
+            self._interruption_check(frame, probability)
+            return
+
+        self._frames.append(frame)
+        match self._detector.push(probability):
+            case TurnEvent.PAUSE if self._state is CallState.LISTENING:
+                self._reply_start()
+            case TurnEvent.RESUME:
+                self._reply_drop()
+        if self._reply is not None and self._reply.turn_known.is_set():
+            self._turn_end_check()
+
+    def _interruption_check(self, frame: np.ndarray, probability: float) -> None:
+        self._preroll.append(frame)
+        is_speech = probability >= SPEECH_THRESHOLD
+        self._loud_frames = self._loud_frames + 1 if is_speech else 0
+        if self._loud_frames >= INTERRUPT_FRAMES:
+            self._interrupt()
+
+    def _reply_start(self) -> None:
+        self._reply_drop()
+        self._reply = Reply(self, np.concatenate(self._frames),
+                            list(self._instructions))
+
+    def _reply_drop(self) -> None:
+        if self._reply is not None:
+            stage = max(self._reply.times, key=self._reply.times.get)
+            self._reply.task.cancel()
+            self._reply = None
+            self._events.publish("reply_dropped", stage=stage)
+
+    def _turn_end_check(self) -> None:
+        reply = self._reply
+        if reply.task.done() and not reply.heard:
+            self._reply = None
+            self._turn_reset()
+            return
+        silence_ms = self._detector.silence_ms
+        if silence_ms < END_MS:
+            return
+        is_finished = (reply.turn_probability >= SPEECH_THRESHOLD
+                       or reply.is_question or silence_ms >= FALLBACK_MS)
+        if is_finished:
+            self._commit()
+
+    def _turn_reset(self) -> None:
+        self._detector.reset()
+        self._frames = []
+        self._preroll.clear()
+        self._loud_frames = 0
+
+    def _commit(self) -> None:
+        reply, self._reply = self._reply, None
+        reply.times["commit"] = asyncio.get_running_loop().time()
+        reply.go.set()
+        self._turn_reset()
+        self._playing = reply
+        self._spoken = []
+        self._state_set(CallState.SPEAKING)
+        self._playback = asyncio.create_task(self._play(reply))
+
+    async def _play(self, reply: Reply) -> None:
+        loop = asyncio.get_running_loop()
+        item = await reply.chunks.get()
+        self._events.publish("heard", text=reply.heard or "")
+        while item is not None:
+            piece, chunk = item
+            if not self._spoken or self._spoken[-1] is not piece:
+                self._spoken.append(piece)
+                self._events.publish("said", text=piece)
+            reply.times.setdefault("played", loop.time())
+            self._drained.clear()
+            self.speaker.write(chunk)
+            item = await reply.chunks.get()
+        if reply.task.done() and not reply.task.cancelled() \
+                and reply.task.exception() is not None:
+            self._events.publish("error", text=repr(reply.task.exception()))
+        if self.speaker.is_playing:
+            await self._drained.wait()
+        self._finish(reply, interrupted=False)
+        if reply.end_call_reason is not None:
+            self.hang_up(by="agent", reason=reply.end_call_reason)
+
+    def on_speaker_drained(self) -> None:
+        """Called by the speaker when the speaker has played every chunk."""
+        self._drained.set()
+
+    def _finish(self, reply: Reply, interrupted: bool) -> None:
+        said = " ".join(self._spoken)
+        if reply.heard:
+            self._history.append({"role": "user", "content": reply.heard})
+            if reply.instructions:
+                self._history.append(
+                    {"role": "system",
+                     "content": self._instruction_text(reply.instructions)})
+            # A reply cut off in the middle ends with "...", so that Claude
+            # knows the other person did not hear the rest.
+            self._history.append({"role": "assistant",
+                                  "content": said + (" ..." if interrupted
+                                                     else "") or "..."})
+        for text in reply.instructions:
+            self._instructions.remove(text)
+        self._timing_publish(reply)
+        self._playing = None
+        self._playback = None
+        if self._state is CallState.SPEAKING:
+            self._state_set(CallState.LISTENING)
+
+    def _timing_publish(self, reply: Reply) -> None:
+        times = reply.times
+        speech_end = times["pause"] - PAUSE_FRAMES * FRAME_MS / 1000
+
+        def gap(start: str, end: str) -> int | None:
+            if start not in times or end not in times:
+                return None
+            return round((times[end] - times[start]) * 1000)
+
+        self._events.publish(
+            "timing",
+            first_sound=round((times["played"] - speech_end) * 1000)
+            if "played" in times else None,
+            turn_model=gap("pause", "turn"), transcribe=gap("turn", "heard"),
+            waited=gap("heard", "ask"), claude=gap("ask", "first_word"),
+            speech=gap("first_word", "first_audio"))
+
+    def _interrupt(self) -> None:
+        reply = self._playing
+        self.speaker.clear()
+        self._playback.cancel()
+        reply.task.cancel()
+        self._events.publish("interrupted", said=" ".join(self._spoken))
+        self._finish(reply, interrupted=True)
+        # The interruption is speech, and the turn starts with the preroll.
+        preroll = list(self._preroll)
+        self._turn_reset()
+        self._frames = preroll
+        self._detector.push(1.0)
+
+    def instruct(self, text: str) -> None:
+        """Add an instruction that the agent follows in the next reply."""
+        self._instructions.append(text)
+        self._events.publish("instruction", text=text)
+
+    def pause(self) -> None:
+        """Stop replying. A reply that is playing finishes."""
+        self._reply_drop()
+        self._state_set(CallState.PAUSED)
+
+    def resume(self) -> None:
+        """Start replying again."""
+        if self._state is CallState.PAUSED:
+            self._turn_reset()
+            self._state_set(CallState.SPEAKING if self._playing
+                            else CallState.LISTENING)
+
+    def hang_up(self, by: str = "operator", reason: str = "") -> None:
+        """End the call. `by` names who ended the call."""
+        if self._state is CallState.ENDED:
+            return
+        self._events.publish("hang_up", by=by, reason=reason)
+        self._reply_drop()
+        if self._playing is not None:
+            self.speaker.clear()
+            if self._playback is not None:
+                self._playback.cancel()
+            self._playing.task.cancel()
+        self._state_set(CallState.ENDED)
