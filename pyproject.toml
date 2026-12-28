@@ -1,0 +1,50 @@
+[project]
+name = "voice-agent"
+description = "Telephone voice agent with local speech models and Claude"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dynamic = ["version"]
+dependencies = [
+    "aiohttp>=3.14,<4",
+    # misaki[en] would also install spacy-curated-transformers, which spacy
+    # loads on start-up and which fails on current torch. en_core_web_sm needs
+    # only spacy, so the dependencies of misaki[en] are listed without it.
+    "anthropic>=2.25,<3",
+    "en-core-web-sm",
+    "espeakng-loader>=0.2.4",
+    "h2>=4",
+    "misaki>=0.9.4,<0.10",
+    "mlx-audio[stt,tts]>=0.6",
+    "num2words>=0.5.14",
+    "numpy>=2.4.6",
+    "onnxruntime>=1.32.0",
+    "phonemizer-fork>=3.3.2",
+    "scipy>=1.17.1",
+    "sounddevice>=0.5.6",
+    "spacy>=3.8,<4",
+]
+
+[project.scripts]
+voice-agent-mictest = "voice_agent.mictest:main"
+
+[dependency-groups]
+dev = ["pylint", "pytest"]
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.1.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/voice_agent"]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+
+[tool.pylint.design]
+# The call engine and the speech engine hold the state of a live call.
+max-attributes = 20
+min-public-methods = 1
