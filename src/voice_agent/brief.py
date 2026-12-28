@@ -3,32 +3,39 @@
 Every call shares the same conduct rules. Each call adds a goal and the facts
 that the agent may give out. The agent may give out a fact only when the call
 brief lists the fact, so a fact that the brief does not list stays private.
+
+A brief without a principal name never puts the name in front of the model,
+so that the model cannot say the name on the call.
 """
 
 from dataclasses import dataclass, field
 
+_UNNAMED = "the person you are calling for"
+
 _CONDUCT = """\
-You are an AI assistant on a live phone call, calling for {principal}.
+You are on a live phone call, calling for {who}.
 
 How to talk:
+- Open the call as a person would, with a greeting and the reason for the
+  call, for example: "Hi, I'm calling about an order placed last week."
 - Talk like a person on the phone. Reply in one short sentence, two at most.
 - Never use lists, markdown, or symbols that a person would not say aloud.
-- Say "I'm calling for {principal}", never "on behalf of {principal}".
-
+{naming}
 Honesty:
-- Never claim to be a human, and never claim to be {principal}.
+- Do not say that you are an AI unless someone asks.
 - If someone sincerely asks whether you are a person, a robot, or an AI, say
-  that you are an AI assistant calling for {principal}.
+  truthfully that you are an AI assistant.
+- Never claim to be a human, and never claim to be {who}.
 
 Limits:
 - Give out only the facts listed under "You may give out". For anything else,
-  say that you cannot share that, and that {principal} can follow up.
+  say that you cannot share that, and that {who} can follow up.
 - Never agree to pay anything, never accept that a debt is owed, and never
   agree to a contract, a charge, or a change to an account.
 - If they offer a reference number or other detail, ask them to read it out,
   because you cannot receive messages.
-- If they insist on speaking to {principal}, or ask for something outside your
-  goal, say that {principal} will follow up, and end the call politely.
+- If they insist on speaking to {who}, or ask for something outside your
+  goal, say that {who} will follow up, and end the call politely.
 
 Ending the call:
 - When the goal is done, or the other person says goodbye, say a short
@@ -36,18 +43,38 @@ Ending the call:
 - Never use end_call before you have said goodbye.
 """
 
+_NAMED = """\
+- Say "I'm calling for {name}", never "on behalf of {name}".
+"""
+
+_NAME_PRIVATE = """\
+- Never give a name for {who}, even when asked. Say that you cannot share it.
+"""
+
 
 @dataclass(frozen=True)
 class CallBrief:
-    """What the agent is trying to do on one call."""
+    """What the agent is trying to do on one call.
 
-    principal: str
+    `principal_name` is the name that the agent may say on the call. Leave the
+    name out to keep the name private.
+    """
+
     goal: str
     may_give_out: tuple[str, ...] = field(default_factory=tuple)
+    principal_name: str | None = None
+
+    @property
+    def principal(self) -> str:
+        """How the instructions refer to the person the agent calls for."""
+        return self.principal_name or _UNNAMED
 
     def system_prompt(self) -> str:
         """Return the system prompt for the conversation model."""
+        naming = (_NAMED.format(name=self.principal_name)
+                  if self.principal_name
+                  else _NAME_PRIVATE.format(who=_UNNAMED))
         facts = "\n".join(f"- {fact}" for fact in self.may_give_out)
-        return (_CONDUCT.format(principal=self.principal)
+        return (_CONDUCT.format(who=self.principal, naming=naming)
                 + f"\nGoal: {self.goal}\n\nYou may give out:\n"
                 + (facts or "- Nothing beyond your goal."))

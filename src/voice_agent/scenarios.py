@@ -10,8 +10,8 @@ from dataclasses import dataclass
 
 from .brief import CallBrief
 
+# The name stays private: a debt collector must not link a name to the number.
 WRONG_NUMBER = CallBrief(
-    principal="Sam",
     goal=("Get the phone number 555 0134 removed from their records, because "
           "their texts are meant for somebody else."),
     may_give_out=("The phone number 555 0134.",
