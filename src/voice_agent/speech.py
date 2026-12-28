@@ -1,0 +1,217 @@
+"""Local speech models: hearing, speaking, and turn detection.
+
+MLX arrays belong to the thread that created the arrays, so every MLX model
+runs on one worker thread. The voice activity model runs on onnxruntime, on a
+second thread, because each frame must be checked within the 32 ms that the
+frame lasts. Run under MLX at the same time as Chatterbox, even on the CPU,
+the voice activity model slowed Chatterbox from 0.3 s to 29 s.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Self
+
+import numpy as np
+
+from .joiner import ChunkJoiner
+
+HEARING_RATE = 16000
+SPEAKING_RATE = 24000
+VAD_FRAME_SAMPLES = 512
+
+PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
+WHISPER = "mlx-community/whisper-large-v3-turbo"
+CHATTERBOX = "mlx-community/chatterbox-turbo-4bit"
+SMART_TURN = "mlx-community/smart-turn-v3"
+SILERO_REPO = "onnx-community/silero-vad"
+SILERO_FILE = "onnx/model.onnx"
+# Silero v5 reads the last 64 samples of the frame before, with each frame.
+SILERO_CONTEXT = 64
+
+# In streaming mode, Chatterbox renders the whole text again for each chunk,
+# and the timing of each render drifts, so sound repeats or goes missing at
+# each join and the speech sounds garbled. Each piece of a reply therefore
+# renders whole, and the joins fall at the punctuation between pieces.
+STREAM = False
+# With STREAM, Chatterbox returns a chunk about every half second of speech.
+STREAM_INTERVAL_S = 0.5
+
+# Each join between streamed chunks overlaps by this much. The joiner holds
+# this much audio back, so the crossfade adds the same delay.
+CROSSFADE_SAMPLES = SPEAKING_RATE * 8 // 1000
+
+# The speech models pad each clip with silence (Kokoro: about 0.3 s before,
+# 0.5 s after). The margin keeps quiet sounds at the edges of words.
+SILENCE_THRESHOLD = 0.005
+SILENCE_MARGIN = SPEAKING_RATE * 30 // 1000
+
+
+def _leading_silence_trim(audio: np.ndarray) -> np.ndarray:
+    loud = np.flatnonzero(np.abs(audio) > SILENCE_THRESHOLD)
+    return audio[max(0, loud[0] - SILENCE_MARGIN):] if loud.size else audio[:0]
+
+
+def _trailing_silence_trim(audio: np.ndarray) -> np.ndarray:
+    loud = np.flatnonzero(np.abs(audio) > SILENCE_THRESHOLD)
+    return audio[:loud[-1] + SILENCE_MARGIN] if loud.size else audio[:0]
+
+
+def silence_trim(audio: np.ndarray) -> np.ndarray:
+    """Remove the silence before and after speech, but keep a short margin."""
+    return _trailing_silence_trim(_leading_silence_trim(audio))
+
+
+class SpeechEngine:
+    """Loads the models, and runs the models off the event loop."""
+
+    def __init__(self, stt_model: str = PARAKEET) -> None:
+        self._stt_model = stt_model
+        self._executor = ThreadPoolExecutor(max_workers=1,
+                                            thread_name_prefix="speech")
+        self._vad_executor = ThreadPoolExecutor(max_workers=1,
+                                                thread_name_prefix="vad")
+        self._stt = None
+        self._tts = None
+        self._turn = None
+        self._vad = None
+        self._vad_state = None
+        self._vad_context = None
+
+    async def __aenter__(self) -> Self:
+        await asyncio.gather(self.run(self._load),
+                             self._vad_run(self._vad_load))
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self._executor.shutdown()
+        self._vad_executor.shutdown()
+
+    async def run(self, function, *args):
+        """Run a function on the thread that owns the models."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, function, *args)
+
+
+
+    async def _vad_run(self, function, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._vad_executor, function, *args)
+
+    def _load(self) -> None:
+        # The imports take seconds, and MLX must first run on this thread.
+        # pylint: disable=import-outside-toplevel
+        from mlx_audio.stt.utils import load_model as stt_load
+        from mlx_audio.tts.utils import load_model as tts_load
+        from mlx_audio.vad.utils import load_model as vad_load
+
+        self._stt = stt_load(self._stt_model)
+        self._tts = tts_load(CHATTERBOX)
+        self._turn = vad_load(SMART_TURN)
+
+        # The first call compiles the Metal kernels. Run every model once, so
+        # that the first reply is as fast as the later replies.
+        for _ in self._speak_start("Hello, this is a warm up."):
+            pass
+        silence = np.zeros(HEARING_RATE, dtype=np.float32)
+        self._transcribe(silence)
+        self._turn_probability(silence)
+
+    def _vad_load(self) -> None:
+        # pylint: disable=import-outside-toplevel
+        import onnxruntime
+        from huggingface_hub import hf_hub_download
+
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        self._vad = onnxruntime.InferenceSession(
+            hf_hub_download(SILERO_REPO, SILERO_FILE), sess_options=options,
+            providers=["CPUExecutionProvider"])
+        self._vad_reset()
+
+    def _vad_reset(self) -> None:
+        self._vad_state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._vad_context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
+
+    def _speak_start(self, text: str):
+        return self._tts.generate(text, stream=STREAM,
+                                  streaming_interval=STREAM_INTERVAL_S)
+
+    def _speak_next(self, chunks) -> tuple[np.ndarray, bool] | None:
+        # The conversion to numpy reads the MLX array, so the conversion must
+        # run on this thread, as the generation does.
+        result = next(chunks, None)
+        if result is None:
+            return None
+        audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+        return audio, bool(result.is_final_chunk)
+
+    def _transcribe(self, audio: np.ndarray) -> str:
+        if self._stt_model == WHISPER:
+            result = self._stt.generate(audio, language="en", temperature=0.0,
+                                        condition_on_previous_text=False,
+                                        return_timestamps=False)
+        else:
+            import mlx.core as mx  # pylint: disable=import-outside-toplevel
+            result = self._stt.generate(mx.array(audio))
+        return result.text.strip()
+
+    def _turn_probability(self, audio: np.ndarray) -> float:
+        result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)
+        return float(result.probability)
+
+    def _speech_probability(self, frame: np.ndarray) -> float:
+        audio = np.concatenate([self._vad_context, frame])[np.newaxis, :]
+        probability, self._vad_state = self._vad.run(
+            None, {"input": audio, "state": self._vad_state,
+                   "sr": np.array(HEARING_RATE, dtype=np.int64)})
+        self._vad_context = audio[0, -SILERO_CONTEXT:]
+        return float(probability[0, 0])
+
+    async def speak_stream(self, text: str) -> AsyncIterator[np.ndarray]:
+        """Yield speech for the text in chunks at `SPEAKING_RATE`.
+
+        The first chunk starts at the first sound, and the chunk that the
+        model marks as final ends at the last sound. Each chunk is yielded as
+        soon as the model returns the chunk, less the crossfade that
+        `ChunkJoiner` holds back for the next join.
+        """
+        chunks = await self.run(self._speak_start, text)
+        joiner = ChunkJoiner(CROSSFADE_SAMPLES)
+        is_first = True
+        while (step := await self.run(self._speak_next, chunks)) is not None:
+            chunk, is_final = step
+            # Without streaming, each result is a whole sentence.
+            is_final = is_final or not STREAM
+            if is_first:
+                chunk = _leading_silence_trim(chunk)
+                is_first = False
+            ready = joiner.push(chunk)
+            if is_final:
+                ready = _trailing_silence_trim(
+                    np.concatenate([ready, joiner.flush()]))
+            if ready.size:
+                yield ready
+        if (rest := joiner.flush()).size:
+            yield rest
+
+    async def speak(self, text: str) -> np.ndarray:
+        """Return speech for the text as one clip at `SPEAKING_RATE`."""
+        return np.concatenate([chunk async for chunk in self.speak_stream(text)])
+
+    async def transcribe(self, audio: np.ndarray) -> str:
+        """Return the words in the audio. The audio is at `HEARING_RATE`."""
+        return await self.run(self._transcribe, audio)
+
+    async def turn_probability(self, audio: np.ndarray) -> float:
+        """Return how likely the speaker is to have finished, from 0 to 1."""
+        return await self.run(self._turn_probability, audio)
+
+    async def speech_probability(self, frame: np.ndarray) -> float:
+        """Return how likely one frame is to contain speech, from 0 to 1."""
+        return await self._vad_run(self._speech_probability, frame)
+
+    async def vad_reset(self) -> None:
+        """Forget the audio that `speech_probability` has heard."""
+        await self._vad_run(self._vad_reset)
