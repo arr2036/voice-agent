@@ -85,6 +85,7 @@ class Call:
         self.conversation: Conversation = None
         self.line: AbstractLine = None
         self._answer: asyncio.Task | None = None
+        self._audio_task: asyncio.Task | None = None
         self._stack = contextlib.AsyncExitStack()
 
     async def __aenter__(self) -> "Call":
@@ -214,15 +215,30 @@ class Call:
                     probability=round(self.conversation.speech_probability, 2))
         return seq
 
-    def _audio_set(self, audio: AudioSettings, by: str, assist_seq: int) \
-            -> None:
-        modes_before = (self.start.settings.audio.input_mode,
-                        self.start.settings.audio.output_mode)
+    def _audio_set(self, audio: AudioSettings, by: str,
+                   assist_seq: int | None) -> None:
+        before = self.start.settings.audio
         self.start.settings.audio = audio
-        if (audio.input_mode, audio.output_mode) != modes_before:
-            self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
-                "input_mode": audio.input_mode,
-                "output_mode": audio.output_mode})
+        if (audio.input_mode, audio.output_mode) == (before.input_mode,
+                                                     before.output_mode):
+            return
+        # A newer change replaces a change that has not taken effect yet.
+        if self._audio_task is not None and not self._audio_task.done():
+            self._audio_task.cancel()
+        self._audio_task = asyncio.create_task(
+            self._audio_apply(before, audio, by, assist_seq))
+
+    async def _audio_apply(self, before: AudioSettings, audio: AudioSettings,
+                           by: str, assist_seq: int | None) -> None:
+        # The settings already stop the next sentence of a muted agent, so
+        # the change takes effect when the sentence that plays has finished.
+        if not audio.is_agent_speaking:
+            await self.conversation.playback_wait()
+        self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
+            "input_mode": audio.input_mode, "output_mode": audio.output_mode})
+        message = mode_message(before, audio)
+        if message is not None:
+            self.conversation.notice(message)
 
     @property
     def is_ended(self) -> bool:
@@ -273,6 +289,28 @@ class Call:
                           else np.zeros(0, dtype=np.float32))
         for path in paths.values():
             path.chmod(0o600)
+
+
+def mode_message(before: AudioSettings, after: AudioSettings) -> str | None:
+    """Return what the daemon tells the agent about a change of the audio
+    modes, or None for a change that the agent need not know about."""
+    if not after.is_agent_speaking:
+        if after.output_mode == "none":
+            return ("The call is paused. You are muted, and nobody speaks to "
+                    "the other person. Keep following the call, and do not "
+                    "reply until the call resumes.")
+        return ("The user has taken over the call. You are muted, and the "
+                "other person hears only the user. Keep following the call, "
+                "and do not reply until the call is handed back to you.")
+    if not before.is_agent_speaking:
+        return ("The call is yours again. Carry on from where the "
+                "conversation stands now.")
+    if "user" in after.input_mode and "user" not in before.input_mode:
+        return "The user is now listening to the call. Carry on."
+    if "user" in after.output_mode:
+        return ("The user can now speak on the call with you. Leave room "
+                "for the user.")
+    return None
 
 
 def call_summary(call_id: str, events: list[dict]) -> dict:

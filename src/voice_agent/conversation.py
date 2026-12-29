@@ -47,8 +47,8 @@ INTERRUPT_FRAMES = 6
 # interruption are transcribed too.
 PREROLL_FRAMES = 10
 
-# How a system message names each supervisor.
-_SUPERVISORS = {"user": "the user", "claude": "Claude"}
+# How a system message names the sender of each instruction.
+_SUPERVISORS = {"user": "the user", "claude": "Claude", "daemon": "the daemon"}
 
 # The codes with which the agent can end a call, as the `stop` event reports
 # the codes.
@@ -213,13 +213,18 @@ class Reply:
                     len(audio) * 1000 / HEARING_RATE))
                 return
 
-            # 3. Ask Claude at once, whether or not the speaker sounds
+            # 3. A muted agent follows the call without replying, so the
+            # turn ends with the words.
+            if not conversation.is_agent_speaking:
+                return
+
+            # 4. Ask Claude at once, whether or not the speaker sounds
             # finished, so that Claude thinks while the agent waits for the
             # end of the turn. Only the playback waits for the end of the
             # turn, and a speaker who carries on drops the reply.
             self._mark("ask")
 
-            # 4. Stream the reply, and render each piece as the piece arrives.
+            # 5. Stream the reply, and render each piece as the piece arrives.
             chunker = SpeechChunker(
                 openers=conversation.speech.opener_words)
             async with conversation.client.beta.messages.stream(
@@ -341,6 +346,25 @@ class Conversation:
     @brief.setter
     def brief(self, brief: CallBrief) -> None:
         self._brief = brief
+
+    @property
+    def is_agent_speaking(self) -> bool:
+        """Whether the output mode lets the other person hear the agent."""
+        return self._settings.audio.is_agent_speaking
+
+    def notice(self, text: str) -> None:
+        """Tell the agent about a change to the call, with the next turn.
+
+        The API accepts a system message only after a user message, so a
+        notice waits, as an instruction from the daemon, for the next turn
+        of the other person.
+        """
+        self.instruct(text, "daemon")
+
+    async def playback_wait(self) -> None:
+        """Return when no reply plays."""
+        if self._playback is not None:
+            await asyncio.wait({self._playback})
 
     @property
     def is_speech(self) -> bool:
@@ -474,7 +498,8 @@ class Conversation:
         self._turn_reset()
         self._playing = reply
         self._spoken = []
-        self._state_set(CallState.SPEAKING)
+        if self.is_agent_speaking:
+            self._state_set(CallState.SPEAKING)
         self._playback = asyncio.create_task(self._play(reply))
 
     async def _play(self, reply: Reply) -> None:
@@ -482,9 +507,17 @@ class Conversation:
         await reply.heard_known.wait()
         if reply.heard:
             self._events.publish("said", by="other", text=reply.heard)
+        is_cut = False
         item = await reply.chunks.get()
         while item is not None:
             piece, chunk, arrived_ms = item
+            if not self.is_agent_speaking and (not self._spoken
+                                               or self._spoken[-1] is not piece):
+                # Muted during the reply: the sentence that plays finishes,
+                # and the next sentence does not start.
+                is_cut = True
+                reply.task.cancel()
+                break
             # The speaker ran out of audio before this chunk arrived, so the
             # other person heard a gap in the middle of the reply.
             is_gap = bool(self._spoken) and not self.speaker.is_playing
@@ -511,8 +544,8 @@ class Conversation:
             self._reply_error(reply)
         if self.speaker.is_playing:
             await self._drained.wait()
-        self._finish(reply, interrupted=False)
-        if reply.end_call is not None:
+        self._finish(reply, interrupted=is_cut)
+        if reply.end_call is not None and not is_cut:
             code, reason = reply.end_call
             self.stop("agent", code, reason)
 
@@ -540,7 +573,14 @@ class Conversation:
 
     def _finish(self, reply: Reply, interrupted: bool) -> None:
         said = " ".join(self._spoken)
-        if reply.heard:
+        is_unanswered = (reply.heard and not self._spoken
+                         and not self.is_agent_speaking)
+        if is_unanswered:
+            # A turn that the muted agent heard but did not answer goes to
+            # Claude with the next turn that the agent answers.
+            self.notice(f"While you were muted, the other person said: "
+                        f"{reply.heard}")
+        elif reply.heard:
             self._history.append({"role": "user", "content": reply.heard})
             if reply.instructions:
                 self._history.append(
@@ -551,7 +591,9 @@ class Conversation:
             self._history.append({"role": "assistant",
                                   "content": said + (" ..." if interrupted
                                                      else "") or "..."})
-        for text in reply.instructions:
+        # The instructions of a reply reached Claude, unless the muted agent
+        # only listened to the turn.
+        for text in () if is_unanswered else reply.instructions:
             self._instructions.remove(text)
         if reply.said_seq is not None:
             self._latency_publish(reply)
