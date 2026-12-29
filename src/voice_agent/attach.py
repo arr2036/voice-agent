@@ -425,16 +425,20 @@ PLAYER = ("afplay",)
 
 class TranscriptLine(Horizontal):
     """One line of the transcript. A line of something said plays the
-    recording of the line when clicked, and shows a stop button while the
-    recording plays."""
+    recording of the line when clicked, and stops the recording when clicked
+    again. A red stop sign shows while the recording plays."""
 
+    # A Button draws three rows with a border, and crops the label on a line
+    # one row high, so the stop sign is plain text, and the click on the
+    # line stops the recording.
     DEFAULT_CSS = """
     TranscriptLine { height: auto; }
-    TranscriptLine Static { width: 1fr; }
-    TranscriptLine.-has-audio Static:hover { background: $boost; }
-    TranscriptLine .stop { display: none; min-width: 5; width: 5;
-                           height: 1; border: none; }
+    TranscriptLine .text { width: 1fr; }
+    TranscriptLine.-has-audio .text:hover { background: $boost; }
+    TranscriptLine .stop { display: none; width: 3; color: $error;
+                           text-style: bold; }
     TranscriptLine.-playing .stop { display: block; }
+    TranscriptLine.-playing { background: $accent 30%; }
     """
 
     def __init__(self, text: Text, audio_path: str | None = None) -> None:
@@ -443,9 +447,9 @@ class TranscriptLine(Horizontal):
         super().__init__(classes="-has-audio" if audio_path else "")
 
     def compose(self) -> ComposeResult:
-        """Lays out the text and the stop button."""
-        yield Static(self._text)
-        yield Button("■", classes="stop")
+        """Lays out the text and the stop sign."""
+        yield Static(self._text, classes="text")
+        yield Static(" ■", classes="stop")
 
     @property
     def text(self) -> str:
@@ -456,11 +460,6 @@ class TranscriptLine(Horizontal):
         """Plays the recording of the line, or stops the recording."""
         if self.audio_path is not None:
             self.screen.playback_toggle(self)
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Stops the recording."""
-        event.stop()
-        self.screen.playback_stop()
 
 
 class CallScreen(Screen):
