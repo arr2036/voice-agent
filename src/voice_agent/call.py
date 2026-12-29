@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,11 @@ from .line import AbstractLine, LineContext, LineFailure, line_create
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
+
+
+def _local_audio_free(_call: "Call", _modes: tuple[str, str]) -> None:
+    """Allow the audio of this computer: a call outside a registry has no
+    other call to share the audio with."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,10 @@ class Call:
         self.line: AbstractLine = None
         self._answer: asyncio.Task | None = None
         self._audio_task: asyncio.Task | None = None
+        # The registry of the daemon replaces the check with one that refuses
+        # the audio of this computer while another call holds the audio.
+        self.local_audio_check: Callable[[Call, tuple[str, str]], None] = \
+            _local_audio_free
         self._stack = contextlib.AsyncExitStack()
 
     async def __aenter__(self) -> "Call":
@@ -100,6 +110,7 @@ class Call:
             self.conversation = Conversation(
                 self._resources.speech, self._resources.client, start.brief,
                 self.events, start.settings)
+            self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
                 self.conversation.on_speaker_drained, self.meter,
                 self._resources.speech, self.events, start.settings.audio,
@@ -214,6 +225,35 @@ class Call:
                     "speech", is_speech=self.conversation.is_speech,
                     probability=round(self.conversation.speech_probability, 2))
         return seq
+
+    def _assist_request(self, request: dict) -> None:
+        """Number and publish an assist request of the agent, and bring the
+        user onto the call for `listen_in` and `take_over`.
+
+        A request that needs the audio of this computer while another call
+        holds the audio fails, and the agent learns why.
+        """
+        modes = {"listen_in": ("agent+user", "agent"),
+                 "take_over": ("agent+user", "user")}.get(request["mode"])
+        if modes is not None:
+            try:
+                self.local_audio_check(self, modes)
+            except RequestError as error:
+                self.conversation.notice(
+                    f"Your request for help in mode {request['mode']} "
+                    f"failed: {error}. Ask in mode text instead.")
+                return
+        assist_id = 1 + sum(event["type"] == "assist_request"
+                            for event in self.events.backlog)
+        self.events.publish("assist_request", assist_id=assist_id,
+                            **request)
+        self.conversation.notice(
+            f"You asked for help, as assist request {assist_id}, in mode "
+            f"{request['mode']}: {request['reason']}")
+        if modes is not None:
+            self._audio_set(dataclasses.replace(
+                self.start.settings.audio, input_mode=modes[0],
+                output_mode=modes[1]), "agent", None)
 
     def _audio_set(self, audio: AudioSettings, by: str,
                    assist_seq: int | None) -> None:

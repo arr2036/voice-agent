@@ -69,8 +69,10 @@ class CallRegistry:
     lets only one call at a time use the audio of this computer.
     """
 
-    def __init__(self, resources: CallResources) -> None:
+    def __init__(self, resources: CallResources,
+                 is_notified: bool = False) -> None:
         self._resources = resources
+        self._is_notified = is_notified
         self._calls: dict[str, Call] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -110,12 +112,34 @@ class CallRegistry:
 
         A line that cannot open raises before the call joins the registry.
         """
+        call.local_audio_check = self.local_audio_check
         stack = contextlib.AsyncExitStack()
         await stack.enter_async_context(call)
         self._calls[call.call_id] = call
         task = asyncio.create_task(self._call_run(call, stack))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        if self._is_notified:
+            watcher = asyncio.create_task(self._assist_notify(call))
+            self._tasks.add(watcher)
+            watcher.add_done_callback(self._tasks.discard)
+
+    @staticmethod
+    async def _assist_notify(call: Call) -> None:
+        """Post a macOS notification for each assist request of a call, so
+        that the user notices the request with no client attached."""
+        queue = call.events.subscribe(call.events.seq)
+        try:
+            while True:
+                event = await queue.get()
+                if event["type"] == "state" and event["state"] == "ended":
+                    return
+                if event["type"] == "assist_request":
+                    await _notification_post(
+                        f"Voice agent: help requested ({event['mode']})",
+                        event["reason"] or f"call {call.call_id}")
+        finally:
+            call.events.unsubscribe(queue)
 
     async def _call_run(self, call: Call,
                         stack: contextlib.AsyncExitStack) -> None:
@@ -220,6 +244,18 @@ class CallRegistry:
             call.stop("daemon", "shutdown")
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+async def _notification_post(title: str, text: str) -> None:
+    """Post a macOS notification. The text goes to the script as arguments,
+    so that quotes in the text cannot change the script."""
+    process = await asyncio.create_subprocess_exec(
+        "osascript", "-e", "on run argv",
+        "-e", "display notification (item 2 of argv) with title "
+              "(item 1 of argv)",
+        "-e", "end run", title, text,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    await process.wait()
 
 
 class _Levels:
@@ -649,7 +685,8 @@ async def _serve(args: argparse.Namespace) -> None:
             http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
             as client:
         registry = CallRegistry(CallResources(speech, client, CALLS_PATH,
-                                              sip_settings_load()))
+                                              sip_settings_load()),
+                                is_notified=not args.no_notify)
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
             functools.partial(_connection_serve, registry, connections),
@@ -676,6 +713,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
                              f"chatterbox (default: {DEFAULT_VOICE})")
     parser.add_argument("--no-openers", action="store_true",
                         help="render every piece, with no stored openers")
+    parser.add_argument("--no-notify", action="store_true",
+                        help="post no macOS notification for an assist "
+                             "request")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")

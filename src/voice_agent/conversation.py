@@ -12,7 +12,7 @@ cannot hear, pause the agent, or hang up.
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from enum import StrEnum
 
 import anthropic
@@ -53,6 +53,36 @@ _SUPERVISORS = {"user": "the user", "claude": "Claude", "daemon": "the daemon"}
 # The codes with which the agent can end a call, as the `stop` event reports
 # the codes.
 END_CALL_CODES = ("completed", "not_completed", "voicemail")
+
+# The modes in which the agent can ask for help, as `assist_request` events
+# report the modes.
+ASSIST_MODES = ("text", "listen_in", "take_over")
+
+# The agent asks a person for help with this tool, when the brief allows.
+# The tool needs no result: an answer arrives as guidance.
+ASSIST_TOOL = {
+    "name": "user_assist_request",
+    "description": ("Ask a person for help during the call. text: ask for "
+                    "facts or a decision, and keep the other person on the "
+                    "line. listen_in: a person listens while you carry on. "
+                    "take_over: a person speaks instead of you, after you "
+                    "tell the other person in the same reply."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": list(ASSIST_MODES)},
+            "reason": {"type": "string",
+                       "description": "Why you ask, for the person"},
+            "needed": {"type": "array", "items": {"type": "string"},
+                       "description": ("text mode: each fact you need, "
+                                       "named as a short description")},
+        },
+        "required": ["mode", "reason", "needed"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
 
 # The agent ends the call with this tool. The call ends when the reply that
 # carries the tool call has finished playing, so that the goodbye is heard.
@@ -179,6 +209,7 @@ class Reply:
         self.heard: str = None
         self.text = ""
         self.end_call: tuple[str, str] | None = None
+        self.assist_requests: list[dict] = []
         self.said_seq: int | None = None
         self.piece_seq: int | None = None
         self._previous_piece: str | None = None
@@ -231,7 +262,7 @@ class Reply:
                     model=MODEL, max_tokens=1024, system=conversation.system,
                     messages=conversation.messages_for(self.heard,
                                                        self.instructions),
-                    tools=[END_CALL_TOOL], output_config={"effort": EFFORT},
+                    tools=conversation.tools, output_config={"effort": EFFORT},
                     betas=[FALLBACK_BETA], fallbacks="default") as stream:
                 async for text in stream.text_stream:
                     self._mark("first_word")
@@ -245,7 +276,7 @@ class Reply:
                 await self._speak(piece)
             match message.stop_reason:
                 case "tool_use":
-                    self._end_call_find(message)
+                    self._tools_find(message)
                 case "refusal":
                     conversation.error(
                         "claude_refusal",
@@ -257,18 +288,32 @@ class Reply:
             self.heard_known.set()
             self.chunks.put_nowait(None)
 
-    def _end_call_find(self, message) -> None:
+    def _tools_find(self, message) -> None:
         # With eager input streaming the API does not validate the input, so
-        # the code and the reason are checked here. A code outside the enum
-        # cannot claim success.
+        # the fields are checked here. An end_call code outside the enum
+        # cannot claim success, and an assist request with a bad mode asks
+        # in text.
         for block in message.content:
-            if block.type == "tool_use" and block.name == "end_call":
-                fields = block.input if isinstance(block.input, dict) else {}
-                code = fields.get("code")
-                reason = fields.get("reason")
-                self.end_call = (
-                    code if code in END_CALL_CODES else "not_completed",
-                    reason if isinstance(reason, str) else "")
+            if block.type != "tool_use":
+                continue
+            fields = block.input if isinstance(block.input, dict) else {}
+            reason = fields.get("reason")
+            reason = reason if isinstance(reason, str) else ""
+            match block.name:
+                case "end_call":
+                    code = fields.get("code")
+                    self.end_call = (
+                        code if code in END_CALL_CODES else "not_completed",
+                        reason)
+                case "user_assist_request":
+                    mode = fields.get("mode")
+                    needed = fields.get("needed")
+                    self.assist_requests.append({
+                        "mode": mode if mode in ASSIST_MODES else "text",
+                        "reason": reason,
+                        "needed": [item for item in needed
+                                   if isinstance(item, str)]
+                        if isinstance(needed, list) else []})
 
     def _elapsed(self) -> int:
         return round((self._loop.time() - self.times["pause"]) * 1000)
@@ -336,6 +381,8 @@ class Conversation:
         self._drained_at = 0.0
         self._recording = AgentRecording()
         self._state = CallState.LISTENING
+        # Set by the call, which numbers and publishes each assist request.
+        self.on_assist_request: Callable[[dict], None] | None = None
 
     @property
     def brief(self) -> CallBrief:
@@ -346,6 +393,14 @@ class Conversation:
     @brief.setter
     def brief(self, brief: CallBrief) -> None:
         self._brief = brief
+
+    @property
+    def tools(self) -> list[dict]:
+        """The tools that the agent has: end_call, and the assist tool when
+        the brief allows."""
+        if self._brief.agent_request_user_assist:
+            return [END_CALL_TOOL, ASSIST_TOOL]
+        return [END_CALL_TOOL]
 
     @property
     def is_agent_speaking(self) -> bool:
@@ -549,6 +604,9 @@ class Conversation:
         if self.speaker.is_playing:
             await self._drained.wait()
         self._finish(reply, interrupted=is_cut)
+        if self.on_assist_request is not None:
+            for request in reply.assist_requests:
+                self.on_assist_request(request)
         if reply.end_call is not None and not is_cut:
             code, reason = reply.end_call
             self.stop("agent", code, reason)

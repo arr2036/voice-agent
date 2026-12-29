@@ -51,6 +51,19 @@ Ending the call:
 - Never use end_call before you have said goodbye.
 """
 
+_ASSIST = """
+Asking for help:
+- When you need a fact that you do not have, or a decision that is not
+  yours, use the user_assist_request tool with mode "text", and name the
+  facts you need. Keep the other person on the line while you wait, for
+  example: "One moment, let me check that for you." An answer arrives as
+  guidance.
+- When the call needs a person, for example because they insist on
+  speaking to someone, use mode "take_over", and in the same reply tell them
+  that you are passing them over. Use mode "listen_in" to let a person hear
+  the call while you carry on.
+"""
+
 _NAMED = """\
 - Say "I'm calling for {name}", never "on behalf of {name}".
 """
@@ -90,5 +103,6 @@ class CallBrief:
         openers = ", ".join(f'"{opener}"' for opener in OPENERS)
         return (_CONDUCT.format(who=self.principal, naming=naming,
                                 openers=openers)
+                + (_ASSIST if self.agent_request_user_assist else "")
                 + f"\nGoal: {self.goal}\n\nYou may give out:\n"
                 + (facts or "- Nothing beyond your goal."))
