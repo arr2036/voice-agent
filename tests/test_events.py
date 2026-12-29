@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from voice_agent.events import EventBus
+from voice_agent.events import EventBus, time_now, time_parse
 
 
 class EventBusTest(unittest.IsolatedAsyncioTestCase):
@@ -61,3 +61,13 @@ class EventBusTest(unittest.IsolatedAsyncioTestCase):
             functools.partial(self.bus.publish, "heard", text="two"))
         events = await asyncio.wait_for(waiter, 5)
         self.assertEqual([event["text"] for event in events], ["two"])
+
+
+class TimeTest(unittest.TestCase):
+    """Event times are ISO 8601 in UTC, to the millisecond."""
+
+    def test_time_now_round_trips_through_time_parse(self) -> None:
+        text = time_now()
+        self.assertRegex(text, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertEqual(time_parse(text).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+                         + "Z", text)

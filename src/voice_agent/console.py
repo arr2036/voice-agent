@@ -12,6 +12,7 @@ the meters show the loudest sample since the previous redraw.
 
 import asyncio
 import contextlib
+from datetime import datetime
 import math
 import time
 
@@ -20,7 +21,7 @@ from rich.live import Live
 from rich.text import Text
 
 from .audio import LevelMeter
-from .events import EventBus
+from .events import EventBus, time_parse
 
 REDRAW_INTERVAL_S = 0.05
 
@@ -108,7 +109,7 @@ class CallConsole:
         self._is_speech = False
         self._peaks = (0.0, 0.0)
         self._redrawn_at = 0.0
-        self._started_at: float = None
+        self._started_at: datetime = None
 
     async def __aenter__(self) -> "CallConsole":
         self._live = Live(self._render(), console=self._console,
@@ -131,13 +132,14 @@ class CallConsole:
         while True:
             event = await self._queue.get()
             if self._started_at is None:
-                self._started_at = event["time"]
+                self._started_at = time_parse(event["time"])
             match event["type"]:
                 case "state":
                     self._state = event["state"]
                 case "speech":
                     self._is_speech = event["is_speech"]
-            line = log_text(event, event["time"] - self._started_at)
+            elapsed = time_parse(event["time"]) - self._started_at
+            line = log_text(event, elapsed.total_seconds())
             if line:
                 self._live.console.print(line)
             self._redraw()

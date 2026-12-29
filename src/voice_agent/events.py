@@ -1,8 +1,8 @@
 """Live events of a call, sent to subscribers and written to a log file.
 
-Each event is a JSON object with a `type`, a `time`, and a `seq`. `seq`
-numbers the events of a call from 1, so that a client which reconnects asks
-for the events after the last `seq` it saw, and misses none. The log holds
+Each event is a JSON object with a `type`, a `time` (see `time_now`), and a
+`seq`. `seq` numbers the events of a call from 1, so that a client which
+reconnects asks for the events after the last `seq` it saw, and misses none. The log holds
 one event per line, so that a call can be read back after the call ends.
 
 `publish_transient()` sends an event, such as a meter level, to the
@@ -13,8 +13,23 @@ client which subscribes later does not receive the event.
 import asyncio
 import json
 import os
-import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+
+def time_now() -> str:
+    """Return the current time in the form that events use.
+
+    Worked example: 2026-12-29T01:45:08.512Z, ISO 8601 in UTC, to the
+    millisecond.
+    """
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+def time_parse(text: str) -> datetime:
+    """Return the time that `time_now` wrote as `text`."""
+    return datetime.fromisoformat(text)
 
 
 class EventBus:
@@ -47,9 +62,9 @@ class EventBus:
         """The `seq` of the newest event, or 0 before the first event."""
         return len(self._backlog)
 
-    def publish(self, kind: str, **fields) -> None:
-        """Send an event to every subscriber, and log the event."""
-        event = {"type": kind, "time": round(time.time(), 3),
+    def publish(self, kind: str, **fields) -> int:
+        """Send and log an event, and return the `seq` of the event."""
+        event = {"type": kind, "time": time_now(),
                  "seq": len(self._backlog) + 1, **fields}
         self._backlog.append(event)
         self._log.write(json.dumps(event) + "\n")
@@ -59,10 +74,11 @@ class EventBus:
         # Wakes every `wait()`, then arms a new event for the next publish.
         self._published.set()
         self._published = asyncio.Event()
+        return event["seq"]
 
     def publish_transient(self, kind: str, **fields) -> None:
         """Send an event to the current subscribers only."""
-        event = {"type": kind, "time": round(time.time(), 3), **fields}
+        event = {"type": kind, "time": time_now(), **fields}
         for queue in self._subscribers:
             queue.put_nowait(event)
 
