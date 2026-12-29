@@ -93,7 +93,18 @@ Claude Code starts calls to telephone numbers, through the MCP server (see [Use 
 
 Pass `--help` after a subcommand for the options of the subcommand.
 
-In `voice-agent attach`, press Ctrl-P to pause or resume the agent, Ctrl-C to end the call, and Escape to go back to the list of calls.
+`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. On a call, press:
+
+| Key | Action |
+|---|---|
+| Ctrl-L | Listen in. You hear the call, and the agent keeps talking. |
+| Ctrl-T | Take over. You talk on your headset, and the agent stays silent and follows the call. |
+| Ctrl-B | Hand the call back to the agent. |
+| Ctrl-P | Pause or resume the agent. |
+| Ctrl-C | End the call. |
+| Escape | Go back to the list of calls. |
+
+Each key shows only while the key would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
 
 ## Use the agent from Claude Code
 
