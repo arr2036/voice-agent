@@ -64,10 +64,11 @@ END_CALL_TOOL = {
 
 PRESS_KEYS_TOOL = {
     "name": "press_keys",
-    "description": ("Press keys on the phone keypad, to answer an automated "
+    "description": ("Press keys on the phone keypad to answer an automated "
                      "phone menu, such as 'press 1 for English', or to enter "
-                     "a number that a menu asks for. Write no text before "
-                     "the call: a menu hears any text as an answer."),
+                     "a number that a menu asks for. Do not write text before "
+                     "calling this tool. An automated menu takes any words "
+                     "as an answer."),
     "input_schema": {
         "type": "object",
         "properties": {
@@ -86,10 +87,12 @@ PRESS_KEYS_TOOL = {
 
 STAY_SILENT_TOOL = {
     "name": "stay_silent",
-    "description": ("Say nothing this turn: the other side is an automated "
-                     "menu, a recording, or hold music, which cannot hear "
-                     "you, and asks nothing that keys answer. Write no text "
-                     "before the call."),
+    "description": ("Say nothing this turn. Use this tool when the other "
+                     "side is an automated menu, a recording, or hold music, "
+                     "and the other side does not ask for a key. A recording "
+                     "and hold music cannot hear you, and an automated menu "
+                     "takes any words as an answer. Do not write text before "
+                     "calling this tool."),
     "input_schema": {
         "type": "object",
         "properties": {
@@ -103,15 +106,17 @@ STAY_SILENT_TOOL = {
     "eager_input_streaming": True,
 }
 
-# The tools for an automated menu, a recording, or hold music. While the last
-# turn of the agent called one of these tools, the call is in a menu.
+# The tools for an automated menu, a recording, or hold music. The call is in
+# a menu while the last turn of the agent called a tool of `MENU_TOOLS`, or
+# while the call is on hold (see `Conversation._is_menu`).
 MENU_TOOLS = ("press_keys", "stay_silent")
 
-# The most keys that one press_keys or assist presses.
+# The most keys that one `press_keys` call or one `assist` request presses.
 KEYS_MAX = 32
 
 
 def keys_check(keys) -> bool:
-    """Whether `keys` are keys of the keypad that one press may hold."""
+    """Whether `keys` is a string of 1 to `KEYS_MAX` characters, each in
+    `KEYS`."""
     return isinstance(keys, str) and 0 < len(keys) <= KEYS_MAX \
         and all(key in KEYS for key in keys)

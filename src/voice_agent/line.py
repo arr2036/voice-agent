@@ -133,8 +133,8 @@ class AbstractLine(ABC):
         raise NotImplementedError()
 
     def keys_press(self, keys: str) -> None:
-        """Press `keys` on the keypad of the line, as the tones of the keys
-        behind any speech already queued."""
+        """Press `keys` as the tones of the keys followed by quiet noise,
+        queued behind any speech already queued."""
         self.write(keys_audio(keys, SPEAKING_RATE))
 
     @abstractmethod
@@ -358,14 +358,16 @@ class SipLine(AbstractLine):
         self._rtp.write(chunk)
 
     def keys_press(self, keys: str) -> None:
-        # A phone network that takes keypad events gets the keys as events,
-        # which no codec can distort. Otherwise, and on a trunk set to send
-        # tones, the tones go in the audio.
+        # Because no codec can distort an RFC 4733 event, the line sends the
+        # keys as events when the other side takes keypad events. The line
+        # plays the tones of the keys in the audio when `keys_as_tones` is
+        # set, or when the other side does not take keypad events.
         if self._settings.keys_as_tones or not self._rtp.keys_send(keys):
             super().keys_press(keys)
             return
-        # The audio waits for the key events to go out, so the quiet noise
-        # follows the last key, as the tones of the keys end with the noise.
+        # Because the sender holds queued speech until every key event has
+        # gone out, the quiet noise follows the last key event when no speech
+        # is queued. The tones of the keys end with the same noise.
         self.write(keys_tail(SPEAKING_RATE))
 
     def clear(self) -> None:

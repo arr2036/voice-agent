@@ -65,6 +65,7 @@ The value of `-s` must match `keychain_service`, and the value of `-a` must matc
 | `stun_server` | The Session Traversal Utilities for Network Address Translation (STUN) server, which tells the daemon the public address of the Mac, for the audio of a call. | `stun.l.google.com` |
 | `stun_port` | The port of the STUN server. | 19302 |
 | `ring_timeout_s` | How long a call rings before the daemon gives up, in seconds. | 60 |
+| `keys_as_tones` | When `true`, the daemon plays keypad keys as tones in the audio of the call, instead of sending the keys as keypad events. Set `keys_as_tones` to `true` when the provider accepts keypad events but does not pass the events on, so that an automated menu does not hear the keys. | `false` |
 
 Without a `[sip]` section, the daemon refuses calls to `tel:` and `sip:` addresses.
 
@@ -105,9 +106,9 @@ Pass `--help` after a subcommand for the options of the subcommand.
 | Ctrl-R | Replay the recording of every line of the transcript, in order. Ctrl-R again stops the replay. |
 | Escape | Go back to the list of calls. |
 
-To press keys on the phone keypad, such as for an automated menu, type `#keys` and the keys in the guidance box, for example `#keys 1`, and press Enter. The agent also presses keys by itself when a menu asks.
+To press keys on the phone keypad, for example to answer an automated menu, type `#keys` and the keys in the guidance box, then press Enter. For example, type `#keys 1` to press 1. The agent also presses keys without help when an automated menu asks for a key.
 
-Each key shows only while the key would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
+Each shortcut shows only while the shortcut would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
 
 ## Use the agent from Claude Code
 

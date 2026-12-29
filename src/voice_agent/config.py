@@ -5,10 +5,10 @@ Without the section, the daemon refuses SIP calls. The password of the trunk
 lives in the macOS keychain, never in the file:
 
     [sip]
-    proxy = proxy.example.com
-    port = 5010
-    domain = sip.example.com
-    username = 5550100
+    proxy = sip.example.net
+    port = 5060
+    domain = sip.example.net
+    username = 5551234567
     keychain_service = voice_agent_sip
     keys_as_tones = false
 
@@ -38,8 +38,10 @@ class SipSettings:
     stun_server: str = "stun.l.google.com"
     stun_port: int = 19302
     ring_timeout_s: float = 60
-    # Send keypad keys as tones in the audio, for a trunk that does not pass
-    # RFC 4733 keypad events on to the phone network.
+    # When true, the line plays every key as tones in the audio, even when the
+    # answer of the other side offers RFC 4733 keypad events. Set for a trunk
+    # that offers keypad events but does not pass the events on to the phone
+    # network.
     keys_as_tones: bool = False
 
 

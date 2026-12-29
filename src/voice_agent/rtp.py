@@ -57,13 +57,15 @@ _CODECS = {PAYLOAD_PCMU: (g711.ulaw_encode, g711.ulaw_decode, "PCMU"),
            PAYLOAD_PCMA: (g711.alaw_encode, g711.alaw_decode, "PCMA")}
 _TELEPHONE_EVENT = 101
 
-# Each key sounds for this many packets of 20 ms, the end of the key goes out
-# three times, as RFC 4733 asks, so that one lost packet does not lose the
-# end, and the next key follows after this many packets of silence.
+# Each key sounds for `_KEY_PACKETS` packets of 20 ms. The packet that ends
+# the key goes out `_KEY_END_REPEATS` times, as RFC 4733 section 2.5.1.4
+# recommends, so that one lost packet does not lose the end of the key. The
+# next key follows after `_KEY_GAP_PACKETS` packets of silence.
 _KEY_PACKETS = 5
 _KEY_END_REPEATS = 3
 _KEY_GAP_PACKETS = 5
-# The volume of a key, as -dBm0: 10 is the level of a keypad tone.
+# The volume field of a key event: the power level of the tone in dBm0, with
+# the sign dropped (RFC 4733 section 2.3.4). A value of 10 means -10 dBm0.
 _KEY_VOLUME = 10
 
 # kqueue timer flag from <sys/event.h>: minimal timer coalescing, so the
@@ -92,8 +94,8 @@ class MediaAddress:
     host: str
     port: int
     payload_type: int = PAYLOAD_PCMU
-    # The payload type of keypad events, or None when the other side takes
-    # no keypad events.
+    # The payload type of keypad events, or None when the other side does not
+    # take keypad events.
     event_payload_type: int | None = None
 
 
@@ -118,8 +120,8 @@ def sdp_answer_parse(sdp: bytes) -> MediaAddress:
     offered."""
     # Worked example: "c=IN IP4 203.0.113.5" and "m=audio 16384 RTP/AVP 0 101"
     # give host 203.0.113.5, port 16384, and payload type 0.
-    # "a=rtpmap:101 telephone-event/8000" names the payload of keypad
-    # events.
+    # "a=rtpmap:101 telephone-event/8000" gives the payload type of keypad
+    # events, 101.
     host, port, payloads, event_payload_type = "", 0, [], None
     for line in sdp.decode("utf-8", "replace").splitlines():
         if line.startswith("c=IN IP4 "):
@@ -266,12 +268,13 @@ class RtpSender:
 
     @property
     def is_keys_taken(self) -> bool:
-        """Whether the other side takes keypad events."""
+        """Whether the answer of the other side offers keypad events."""
         return self._event_payload_type is not None
 
     def keys_send(self, keys: str) -> None:
-        """Queue keypad events for `keys`, which hold only `KEYS`, as RFC
-        4733 events. The other side must take keypad events."""
+        """Queue an RFC 4733 event for each key of `keys`. Every key must be
+        in `KEYS`, and the other side must take keypad events. Queued key
+        events go out ahead of queued speech."""
         packets: list[tuple[int, bool, int] | None] = []
         for key in keys:
             event = KEYS.index(key)
@@ -532,8 +535,8 @@ class RtpSession(asyncio.DatagramProtocol):
         self._sender.write(self._downsampler.push(chunk))
 
     def keys_send(self, keys: str) -> bool:
-        """Send `keys` as RFC 4733 events, and return whether the other side
-        takes keypad events. Without keypad events, nothing is sent."""
+        """When the other side takes keypad events, queue `keys` as RFC 4733
+        events and return True. Otherwise, send nothing and return False."""
         if not self._sender.is_keys_taken:
             return False
         self._sender.keys_send(keys)

@@ -555,7 +555,7 @@ An `assist` request guides the agent, adds to the brief, changes the audio modes
 | `brief` | object | A partial update of the brief from `start`, with the same field names. |
 | `audio` | object | A partial update of the audio settings from `start`, with the same field names. |
 | `debug` | boolean | Turns the diagnostic events on or off. |
-| `keys` | string | Keys to press on the phone keypad for the agent, such as `1` for an automated menu: 1 to 32 of the digits, `*`, `#`, and `A` to `D`. The daemon publishes a `keys` event, and tells the agent about the keys with the next turn. |
+| `keys` | string | Keys that the daemon presses on the phone keypad on behalf of the agent, such as `1` for an automated menu. `keys` holds 1 to 32 keys, each a digit, `*`, `#`, or a letter from `A` to `D`. |
 
 An `assist` request must hold at least one of `text`, `brief`, `audio`, `debug`, or `keys`.
 
@@ -586,7 +586,7 @@ The daemon sends `text`, and any change to `brief`, to the agent as one system m
 | `call "<call_id>" has ended` | The call exists only as a log. |
 | `unknown assist "<assist_id>"` | The call has no `assist_request` with the ID. |
 | `assist needs text, brief, audio, debug, or keys` | The request does not hold any of the five fields. |
-| `keys must be 1 to 32 of 0123456789*#ABCD` | `keys` is empty, longer than 32 keys, or holds a character that is not a key. |
+| `keys must be 1 to 32 of 0123456789*#ABCD` | `keys` is empty, holds more than 32 keys, or holds a character outside `0123456789*#ABCD`. |
 | `<field> cannot change during a call` | The request changes `audio.input_device`, `audio.output_device`, or `audio.separate_streams`. |
 | `the local audio is in use by call <call_id>` | The new modes need the local audio, and another call holds the local audio. |
 
@@ -828,7 +828,7 @@ The file at `audio_path` holds:
 
 ### keys
 
-The `keys` event records keys pressed on the phone keypad, by the agent with the `press_keys` tool, or by a client with `assist`.
+The `keys` event records keys that a party pressed on the phone keypad. The agent presses keys with the `press_keys` tool, and a client presses keys with an `assist` request.
 
 ```json
 {
@@ -842,10 +842,17 @@ The `keys` event records keys pressed on the phone keypad, by the agent with the
 
 | Field | Type | Meaning |
 |---|---|---|
-| `by` | string | `agent`, `user`, or `claude`. |
+| `by` | string | Who pressed the keys: `agent` for the `press_keys` tool, or `user` or `claude` for the client that sent the `assist` request. |
 | `keys` | string | The keys, in order. |
 
-On a SIP call where the answer of the other side offers `telephone-event`, the daemon sends each key as a Real-time Transport Protocol (RTP) event of RFC 4733. Otherwise, and on a `local:` call, the daemon plays the tones of the keys in the audio. The agent presses keys after the words of the same reply have played, so that a key never cuts a sentence short.
+The daemon sends each key as a Real-time Transport Protocol (RTP) event, as RFC 4733 defines, when both of these conditions hold:
+
+1. The call is a SIP call, and the Session Description Protocol (SDP) answer of the other side offers `telephone-event/8000`.
+2. The `[sip]` section of `~/.config/voice-agent/config.ini` does not set `keys_as_tones` to `true`.
+
+In every other case, including every `local:` and `simulated:` call, the daemon plays the tones of the keys in the audio.
+
+The agent presses keys only after the words of the same reply have played, so that a key never cuts a sentence short.
 
 ### interrupt
 
@@ -1159,7 +1166,7 @@ The `debug` event records a diagnostic detail of the audio or the timing of the 
 | `heard_nothing` | `audio_ms` | Because speech recognition returned no words for a turn of `audio_ms` milliseconds, the agent does not reply to the turn. |
 | `music` | `music`, `speech` | The music model scored the 3 seconds before a pause. `music` and `speech` are probabilities from 0 to 1. A window that scores at least 0.25 for music and less than 0.2 for speech is music, and puts the call on hold for 60 seconds. |
 | `music_dropped` | `heard` | Because the 3 seconds before the pause were music, the agent does not reply to the turn, and `heard` holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music. |
-| `menu_text_dropped` | `text` | In a menu, the reply called `press_keys` or `stay_silent`, so the agent did not say the text that Claude wrote before the call. A menu hears any words as an answer. The call is in a menu while the last turn of the agent called `press_keys` or `stay_silent`, or while the call is on hold. |
+| `menu_text_dropped` | `text` | Because the call is in a menu and the reply called `press_keys` or `stay_silent`, the agent did not say `text`. Claude wrote `text` before the tool call. An automated menu takes any words as an answer. The call is in a menu while the last reply of the agent called `press_keys` or `stay_silent`, or while the call is on hold. |
 | `reply_dropped` | `stage` | Because the other person resumed speaking, the agent dropped the reply that the agent had started at the pause. `stage` names the last step that the reply reached. |
 | `claude_text` | `text`, `at` | A piece of text arrived from Claude, `at` milliseconds after the pause that started the reply. |
 | `piece_start` | `text`, `at` | The voice started to render a piece, `at` milliseconds after the pause that started the reply. |
@@ -1173,6 +1180,8 @@ The agent on a call has four tools. When the agent calls `end_call`, `press_keys
 | Tool | Input | Effect |
 |---|---|---|
 | `end_call` | `code` (`completed`, `not_completed`, or `voicemail`), and `reason` | Ends the call, with a `stop` event that has `by` set to `agent`. |
-| `press_keys` | `keys`, and `reason` | Presses the keys on the phone keypad, after the words of the same reply. In a menu, a reply that presses keys says no words. The daemon publishes a `keys` event with `by` set to `agent`. |
-| `stay_silent` | `reason` | Says nothing for the turn, as for a recording, an automated menu, or hold music. The daemon publishes no event. |
+| `press_keys` | `keys`, and `reason` | Presses `keys` on the phone keypad after the words of the same reply have played. The daemon publishes a `keys` event with `by` set to `agent`. [`keys`](#keys) describes how the daemon sends the keys. |
+| `stay_silent` | `reason` | Says nothing for the turn. The agent calls `stay_silent` for a recording, an automated menu, or hold music. The daemon does not publish an event. |
 | `user_assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, and `needed` | Asks the user for help. The daemon publishes an `assist_request` event. The agent has the tool only when `brief.agent_request_user_assist` is true. |
+
+The call is in a menu while the last reply of the agent called `press_keys` or `stay_silent`, or while the call is on hold. In a menu, a reply that calls `press_keys` or `stay_silent` does not say any words, because an automated menu takes any words as an answer.

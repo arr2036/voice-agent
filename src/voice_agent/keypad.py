@@ -1,9 +1,11 @@
-"""The tones of the telephone keypad, for a line that takes no keypad events.
+"""The tones of the telephone keypad, for keys that a line plays in the audio.
 
 Each key is the sum of two tones, one tone for the row of the key and one
-tone for the column (ITU-T Q.23). A SIP line sends a key as an RFC 4733 event
-when the other side takes keypad events, and the tones carry a key in the
-audio otherwise.
+tone for the column (International Telecommunication Union Telecommunication
+Standardization Sector (ITU-T) recommendation Q.23). A SIP line sends a key
+as an RFC 4733 event when the other side takes keypad events and
+`keys_as_tones` is false. Every other line plays the tones of the key in the
+audio.
 """
 
 import numpy as np
@@ -18,23 +20,24 @@ _ROWS = (697, 770, 852, 941)
 _COLUMNS = (1209, 1336, 1477, 1633)
 _LAYOUT = ("123A", "456B", "789C", "*0#D")
 
-# Each key sounds for this long, and the next key follows after this long a
-# gap, long enough for a keypad decoder to tell two presses of a key apart.
+# Each key sounds for `TONE_S` seconds, then `GAP_S` seconds of silence
+# follow the key. The gap lets a keypad decoder tell two presses of one key
+# apart.
 TONE_S = 0.1
 GAP_S = 0.1
-# The phone path clips the end of each burst of sound, and clipped the whole
-# of a last key of 100 ms. Quiet noise after the last key takes the clipping
-# instead of the key.
+# The phone path clips the end of each burst of sound, and can clip the
+# whole of a last key of 100 ms. With quiet noise after the last key, the
+# clipping removes the noise instead of the end of the key.
 TAIL_S = 0.3
 _TAIL_LEVEL = 0.01
 # The level of each of the two tones, well below full scale, so that the sum
-# of the two never clips.
+# of the two tones never clips.
 _AMPLITUDE = 0.3
 
 
 def keys_audio(keys: str, rate: int) -> np.ndarray:
-    """Return the tones of `keys`, at `rate`, each key followed by a gap,
-    and the last key followed by quiet noise."""
+    """Return the tones of `keys` at `rate`, each key followed by a gap,
+    and quiet noise after the gap of the last key."""
     times = np.arange(int(TONE_S * rate)) / rate
     gap = np.zeros(int(GAP_S * rate), dtype=np.float32)
     parts = []
