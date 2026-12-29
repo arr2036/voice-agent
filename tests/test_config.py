@@ -30,6 +30,16 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "domain is missing"):
             self._load("[sip]\nproxy = p\nusername = u\n")
 
+    def test_keys_as_tones_reads_the_words_of_a_bool(self) -> None:
+        base = "[sip]\nproxy = p\ndomain = d\nusername = u\n"
+        self.assertFalse(self._load(base).keys_as_tones)
+        self.assertTrue(self._load(base + "keys_as_tones = yes\n")
+                        .keys_as_tones)
+        self.assertFalse(self._load(base + "keys_as_tones = false\n")
+                         .keys_as_tones)
+        with self.assertRaisesRegex(ConfigError, "keys_as_tones in"):
+            self._load(base + "keys_as_tones = maybe\n")
+
     def test_a_bad_number_is_an_error(self) -> None:
         with self.assertRaisesRegex(ConfigError, "port in"):
             self._load("[sip]\nproxy = p\ndomain = d\nusername = u\n"

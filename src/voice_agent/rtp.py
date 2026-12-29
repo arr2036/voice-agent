@@ -40,6 +40,7 @@ import numpy as np
 
 from . import g711
 from .audio import LevelMeter
+from .keypad import KEYS
 from .resample import StreamResampler
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
@@ -55,6 +56,15 @@ PAYLOAD_PCMA = 8
 _CODECS = {PAYLOAD_PCMU: (g711.ulaw_encode, g711.ulaw_decode, "PCMU"),
            PAYLOAD_PCMA: (g711.alaw_encode, g711.alaw_decode, "PCMA")}
 _TELEPHONE_EVENT = 101
+
+# Each key sounds for this many packets of 20 ms, the end of the key goes out
+# three times, as RFC 4733 asks, so that one lost packet does not lose the
+# end, and the next key follows after this many packets of silence.
+_KEY_PACKETS = 5
+_KEY_END_REPEATS = 3
+_KEY_GAP_PACKETS = 5
+# The volume of a key, as -dBm0: 10 is the level of a keypad tone.
+_KEY_VOLUME = 10
 
 # kqueue timer flag from <sys/event.h>: minimal timer coalescing, so the
 # kernel fires the timer on time instead of batching the timer with others.
@@ -82,6 +92,9 @@ class MediaAddress:
     host: str
     port: int
     payload_type: int = PAYLOAD_PCMU
+    # The payload type of keypad events, or None when the other side takes
+    # no keypad events.
+    event_payload_type: int | None = None
 
 
 def sdp_offer(address: MediaAddress) -> bytes:
@@ -105,7 +118,9 @@ def sdp_answer_parse(sdp: bytes) -> MediaAddress:
     offered."""
     # Worked example: "c=IN IP4 203.0.113.5" and "m=audio 16384 RTP/AVP 0 101"
     # give host 203.0.113.5, port 16384, and payload type 0.
-    host, port, payloads = "", 0, []
+    # "a=rtpmap:101 telephone-event/8000" names the payload of keypad
+    # events.
+    host, port, payloads, event_payload_type = "", 0, [], None
     for line in sdp.decode("utf-8", "replace").splitlines():
         if line.startswith("c=IN IP4 "):
             host = line[len("c=IN IP4 "):].strip()
@@ -114,11 +129,18 @@ def sdp_answer_parse(sdp: bytes) -> MediaAddress:
             port = int(fields[1])
             payloads = [int(field) for field in fields[3:]
                         if field.isdigit()]
+        elif line.startswith("a=rtpmap:") \
+                and "telephone-event/8000" in line.lower():
+            payload = line[len("a=rtpmap:"):].split()[0]
+            if payload.isdigit():
+                event_payload_type = int(payload)
     payload_type = next((payload for payload in payloads
                          if payload in _CODECS), None)
     if not host or not port or payload_type is None:
         raise ValueError("the answer offers no G.711 audio")
-    return MediaAddress(host, port, payload_type)
+    if event_payload_type not in payloads:
+        event_payload_type = None
+    return MediaAddress(host, port, payload_type, event_payload_type)
 
 
 def stun_request() -> tuple[bytes, bytes]:
@@ -191,12 +213,18 @@ class RtpSender:
         self._lock = threading.Lock()
         self._noise = np.random.default_rng()
         self._outgoing: deque[float] = deque()
+        # The keypad event packets to send, one for each packet time: the
+        # event code, whether the packet ends the key, and the duration so
+        # far. None is a packet time of silence between two keys.
+        self._key_packets: deque[tuple[int, bool, int] | None] = deque()
         self._is_playing = False
         self._encode = g711.ulaw_encode
         self._header = {"seq": secrets.randbelow(2 ** 16),
                         "timestamp": secrets.randbelow(2 ** 32),
                         "ssrc": secrets.randbelow(2 ** 32)}
         self._payload_type = PAYLOAD_PCMU
+        self._event_payload_type: int | None = None
+        self._key_timestamp = 0
         self._wake_read, self._wake_write = os.pipe()
         self._thread = threading.Thread(target=self._run, name="rtp-send",
                                         daemon=True)
@@ -207,6 +235,7 @@ class RtpSender:
         """Start sending to `remote`, in the codec of `remote`."""
         self.remote = (remote.host, remote.port)
         self._payload_type = remote.payload_type
+        self._event_payload_type = remote.event_payload_type
         self._encode = _CODECS[remote.payload_type][0]
         self._thread.start()
 
@@ -235,6 +264,25 @@ class RtpSender:
             self._outgoing.clear()
             self._is_playing = False
 
+    @property
+    def is_keys_taken(self) -> bool:
+        """Whether the other side takes keypad events."""
+        return self._event_payload_type is not None
+
+    def keys_send(self, keys: str) -> None:
+        """Queue keypad events for `keys`, which hold only `KEYS`, as RFC
+        4733 events. The other side must take keypad events."""
+        packets: list[tuple[int, bool, int] | None] = []
+        for key in keys:
+            event = KEYS.index(key)
+            packets += [(event, False, count * PACKET_SAMPLES)
+                        for count in range(1, _KEY_PACKETS + 1)]
+            packets += [(event, True, _KEY_PACKETS * PACKET_SAMPLES)] \
+                * _KEY_END_REPEATS
+            packets += [None] * _KEY_GAP_PACKETS
+        with self._lock:
+            self._key_packets.extend(packets)
+
     def _run(self) -> None:
         self.is_priority_raised = _thread_priority_raise()
         kqueue = select.kqueue()
@@ -257,20 +305,30 @@ class RtpSender:
             kqueue.close()
 
     def _packet_send(self) -> None:
+        # While keys are queued, each packet time carries the next key packet,
+        # or silence between two keys, and the queued speech waits.
         samples = np.zeros(PACKET_SAMPLES, dtype=np.float32)
+        is_drained = False
         with self._lock:
-            count = min(PACKET_SAMPLES, len(self._outgoing))
-            for index in range(count):
-                samples[index] = self._outgoing.popleft()
-            is_drained = self._is_playing and not self._outgoing
-            if is_drained:
-                self._is_playing = False
-        samples += self._noise.normal(
-            0, 10 ** (COMFORT_NOISE_DB / 20), PACKET_SAMPLES).astype(np.float32)
+            is_key = bool(self._key_packets)
+            key = self._key_packets.popleft() if is_key else None
+            if not is_key:
+                count = min(PACKET_SAMPLES, len(self._outgoing))
+                for index in range(count):
+                    samples[index] = self._outgoing.popleft()
+                is_drained = self._is_playing and not self._outgoing
+                if is_drained:
+                    self._is_playing = False
         header = self._header
-        packet = struct.pack("!BBHII", 0x80, self._payload_type,
-                             header["seq"], header["timestamp"],
-                             header["ssrc"]) + self._encode(samples)
+        if key is not None:
+            packet = self._key_packet(*key)
+        else:
+            samples += self._noise.normal(
+                0, 10 ** (COMFORT_NOISE_DB / 20),
+                PACKET_SAMPLES).astype(np.float32)
+            packet = struct.pack("!BBHII", 0x80, self._payload_type,
+                                 header["seq"], header["timestamp"],
+                                 header["ssrc"]) + self._encode(samples)
         header["seq"] = (header["seq"] + 1) % 2 ** 16
         header["timestamp"] = (header["timestamp"] + PACKET_SAMPLES) % 2 ** 32
         try:
@@ -284,6 +342,21 @@ class RtpSender:
                                         float(np.abs(samples).max()))
         if is_drained:
             self._loop.call_soon_threadsafe(self._on_drained)
+
+    def _key_packet(self, event: int, is_end: bool, duration: int) -> bytes:
+        """Return one RFC 4733 packet of a key. Every packet of one key
+        carries the timestamp of the first packet of the key, and the first
+        packet sets the marker bit."""
+        header = self._header
+        is_first = duration == PACKET_SAMPLES and not is_end
+        if is_first:
+            self._key_timestamp = header["timestamp"]
+        return struct.pack(
+            "!BBHII", 0x80, (0x80 if is_first else 0)
+            | self._event_payload_type, header["seq"],
+            self._key_timestamp, header["ssrc"]) \
+            + struct.pack("!BBH", event, (0x80 if is_end else 0)
+                          | _KEY_VOLUME, duration)
 
 
 class RtpSession(asyncio.DatagramProtocol):
@@ -428,6 +501,14 @@ class RtpSession(asyncio.DatagramProtocol):
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` for the other side."""
         self._sender.write(self._downsampler.push(chunk))
+
+    def keys_send(self, keys: str) -> bool:
+        """Send `keys` as RFC 4733 events, and return whether the other side
+        takes keypad events. Without keypad events, nothing is sent."""
+        if not self._sender.is_keys_taken:
+            return False
+        self._sender.keys_send(keys)
+        return True
 
     def clear(self) -> None:
         """Drop the queued speech."""

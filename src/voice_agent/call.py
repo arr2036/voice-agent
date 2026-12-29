@@ -27,8 +27,10 @@ import numpy as np
 
 from .audio import LevelMeter
 from .brief import CallBrief
-from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
+from .conversation import (DEFAULT_MODEL, KEYS_MAX, MODELS, CallState,
+                           Conversation, keys_check)
 from .events import EventBus
+from .keypad import KEYS
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
 from .operator_audio import OperatorAudio, duplex_create
@@ -230,12 +232,17 @@ class Call:
         nothing.
         """
         fields_check(request, ("assist_id", "text", "brief", "audio",
-                               "debug"))
+                               "debug", "keys"))
         assist_id = request.get("assist_id")
         text = request.get("text")
+        keys = request.get("keys")
         if not any(request.get(name) is not None
-                   for name in ("text", "brief", "audio", "debug")):
-            raise RequestError("assist needs text, brief, audio, or debug")
+                   for name in ("text", "brief", "audio", "debug", "keys")):
+            raise RequestError("assist needs text, brief, audio, debug, or "
+                               "keys")
+        if keys is not None and not keys_check(keys):
+            raise RequestError(f"keys must be 1 to {KEYS_MAX} of "
+                               f"{KEYS}")
         if assist_id is not None and not any(
                 event["type"] == "assist_request"
                 and event["assist_id"] == assist_id
@@ -255,12 +262,14 @@ class Call:
         seq = self.events.publish(
             "assist", by=by, assist_id=assist_id, text=text,
             brief=request.get("brief"), audio=request.get("audio"),
-            debug=debug)
+            debug=debug, keys=keys)
         if brief is not None:
             self.start.brief = brief
             self.conversation.brief = brief
         if text:
             self.conversation.instruct(text, by)
+        if keys is not None:
+            self.conversation.keys_press(keys, by)
         # The agent waits for the answer to an assist request, so the answer
         # gets a reply at once, after any change of the audio modes.
         want_reply = bool(text) and assist_id is not None

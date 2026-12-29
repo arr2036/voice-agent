@@ -97,10 +97,17 @@ class FakeSpeech:
 
 
 class FakeSpeaker:
-    """Takes chunks and plays them at once."""
+    """Takes chunks and plays them at once, and notes each press of keys."""
 
     is_playing = False
     underflows = 0
+
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+
+    def keys_press(self, keys: str) -> None:
+        """Note the keys."""
+        self.keys.append(keys)
 
     def write(self, _chunk: np.ndarray) -> None:
         """Drop the chunk."""
@@ -114,6 +121,7 @@ class DrainingSpeaker(FakeSpeaker):
     chunk, as a line does once the line has sent the chunk."""
 
     def __init__(self, on_drained) -> None:
+        super().__init__()
         self.chunks: list[np.ndarray] = []
         self._on_drained = on_drained
 
@@ -275,7 +283,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
         self.conversation.speaker = speaker
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", name="end_call",
+            type="tool_use", id="toolu_1", name="end_call",
             input={"code": "completed", "reason": "Done."})
         self.conversation.instruct("Say goodbye.", "user")
         self.conversation.reply_request()
@@ -453,6 +461,93 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                 if event["type"] == "said"]
         self.assertTrue(said)
         self.assertTrue(all(event["audio_path"] is None for event in said))
+
+
+    async def test_the_agent_presses_keys_after_the_words(self) -> None:
+        speaker = FakeSpeaker()
+        self.conversation.speaker = speaker
+        self.client = FakeClient("I'll choose English.")
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="press_keys",
+            input={"keys": "1", "reason": "English"})
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("Choose English.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        self.assertEqual(speaker.keys, ["1"])
+        keys = [event for event in self.events.backlog
+                if event["type"] == "keys"]
+        self.assertEqual([(event["by"], event["keys"]) for event in keys],
+                         [("agent", "1")])
+        # The history holds the key press as a tool call of the agent, and
+        # the next turn starts with the result of the tool call.
+        self.assertEqual(self.conversation._history.messages[-1]["content"], [
+            {"type": "text", "text": "I'll choose English."},
+            {"type": "tool_use", "id": "toolu_1", "name": "press_keys",
+             "input": {"keys": "1", "reason": "English"}}])
+        self.assertEqual(
+            self.conversation.messages_for("For billing, press 2.", [])[-1],
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1",
+                 "content": "Pressed the keys 1."},
+                {"type": "text", "text": "For billing, press 2."}]})
+
+    async def test_keys_outside_the_keypad_are_not_pressed(self) -> None:
+        speaker = FakeSpeaker()
+        self.conversation.speaker = speaker
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="press_keys",
+            input={"keys": "1x", "reason": "English"})
+        self.conversation.instruct("Choose English.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        self.assertEqual(speaker.keys, [])
+
+
+    async def test_keys_go_out_when_the_menu_cuts_the_agent_off(
+            self) -> None:
+        # The speaker never runs dry, so the reply plays when the
+        # interruption comes, with the words and the tool call received.
+        speaker = FakeSpeaker()
+        speaker.is_playing = True
+        self.conversation.speaker = speaker
+        self.client = FakeClient("Pressing one.")
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="press_keys",
+            input={"keys": "1", "reason": "English"})
+        self.conversation.claude_stream = self.client.stream
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        self.conversation.instruct("Choose English.", "user")
+        self.conversation.reply_request()
+        await self._event_wait("said", "agent")
+        await asyncio.gather(*[task for task in asyncio.all_tasks()
+                               if task.get_coro().__name__ == "_run"])
+        await feed.feed([(True, INTERRUPT_FRAMES)])
+        self.assertEqual(speaker.keys, ["1"])
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
+    async def test_a_silent_reply_is_not_a_cut_reply(self) -> None:
+        self.client = FakeClient("")
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="stay_silent",
+            input={"reason": "A recording"})
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("Hold music plays.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        self.assertNotIn("said", self._types())
+        # The silence is a tool call, never text that the agent could copy
+        # and speak.
+        self.assertEqual(self.conversation._history.messages[-1], {
+            "role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "stay_silent",
+                 "input": {"reason": "A recording"}}]})
+        # The instructions reached Claude, so the next reply has none.
+        self.assertEqual(self.conversation._instructions, [])
 
 
 if __name__ == "__main__":

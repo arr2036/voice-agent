@@ -21,6 +21,8 @@ import numpy as np
 from .brief import CallBrief
 from .chunker import SpeechChunker, pause_after
 from .events import EventBus
+from .history import History
+from .keypad import KEYS
 from .pronunciation import pronunciation_fix
 from .recordings import CallRecordings
 from .settings import CallSettings
@@ -97,6 +99,10 @@ OPENER_GUARD_MS = 150
 # Claude reads, so that Claude knows the other person did not hear the rest.
 CUT_MARK = " ..."
 
+# A reply cut off before the first word, in the history that Claude reads.
+# The API refuses an assistant turn without content.
+NOTHING_SPOKEN = CUT_MARK.strip()
+
 # The modes in which the agent can ask for help, as `assist_request` events
 # report the modes.
 ASSIST_MODES = ("text", "listen_in", "take_over")
@@ -153,6 +159,56 @@ END_CALL_TOOL = {
 }
 
 
+PRESS_KEYS_TOOL = {
+    "name": "press_keys",
+    "description": ("Press keys on the phone keypad, to answer an automated "
+                     "phone menu, such as 'press 1 for English', or to enter "
+                     "a number that a menu asks for. The keys go out after "
+                     "the words of the same reply."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "keys": {"type": "string",
+                     "description": ("The keys to press, in order: digits, "
+                                     "*, #, and A to D, at most 32 keys")},
+            "reason": {"type": "string",
+                       "description": "What the keys choose"},
+        },
+        "required": ["keys", "reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+STAY_SILENT_TOOL = {
+    "name": "stay_silent",
+    "description": ("Say nothing this turn: the other side is an automated "
+                     "menu, a recording, or hold music, which cannot hear "
+                     "you, and asks nothing that keys answer."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "reason": {"type": "string",
+                       "description": "What the other side is"},
+        },
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+# The most keys that one press_keys or assist presses.
+KEYS_MAX = 32
+
+
+def keys_check(keys) -> bool:
+    """Whether `keys` are keys of the keypad that one press may hold."""
+    return isinstance(keys, str) and 0 < len(keys) <= KEYS_MAX \
+        and all(key in KEYS for key in keys)
+
+
 async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
     yield chunk
 
@@ -189,7 +245,13 @@ class Reply:
         self.heard: str | None = NOTHING_SAID if self.is_prompted else None
         self.text = ""
         self.end_call: tuple[str, str] | None = None
+        # The tool calls of the reply, as `tool_use` blocks for the history.
+        self.tool_uses: list[dict] = []
         self.assist_requests: list[dict] = []
+        # The keys that the agent presses after the words of the reply, and
+        # whether the keys went out.
+        self.keys: str | None = None
+        self.is_keys_pressed = False
         self.said_seq: int | None = None
         self.piece_seq: int | None = None
         self._previous_piece: str | None = None
@@ -280,6 +342,8 @@ class Reply:
             if block.type != "tool_use":
                 continue
             fields = block.input if isinstance(block.input, dict) else {}
+            self.tool_uses.append({"type": "tool_use", "id": block.id,
+                                   "name": block.name, "input": fields})
             reason = fields.get("reason")
             reason = reason if isinstance(reason, str) else ""
             match block.name:
@@ -288,6 +352,10 @@ class Reply:
                     self.end_call = (
                         code if code in END_CALL_CODES else "not_completed",
                         reason)
+                case "press_keys":
+                    keys = fields.get("keys")
+                    if keys_check(keys):
+                        self.keys = keys
                 case "user_assist_request":
                     mode = fields.get("mode")
                     needed = fields.get("needed")
@@ -360,7 +428,7 @@ class Conversation:
         self._events = events
         self._settings = settings
         self.speaker = None
-        self._history: list[dict] = []
+        self._history = History()
         self._instructions: list[str] = []
         self._pause_detector = PauseDetector(FRAME_MS, SPEECH_THRESHOLD,
                                              PAUSE_FRAMES)
@@ -393,11 +461,12 @@ class Conversation:
 
     @property
     def tools(self) -> list[dict]:
-        """The tools that the agent has: end_call, and the assist tool when
-        the brief allows."""
+        """The tools that the agent has: end_call, press_keys, stay_silent,
+        and the assist tool when the brief allows."""
+        tools = [END_CALL_TOOL, PRESS_KEYS_TOOL, STAY_SILENT_TOOL]
         if self._brief.agent_request_user_assist:
-            return [END_CALL_TOOL, ASSIST_TOOL]
-        return [END_CALL_TOOL]
+            tools.append(ASSIST_TOOL)
+        return tools
 
     @property
     def is_agent_speaking(self) -> bool:
@@ -480,7 +549,8 @@ class Conversation:
 
     def messages_for(self, heard: str, instructions: list[str]) -> list[dict]:
         """Return the messages for the reply to what the agent just heard."""
-        messages = self._history + [{"role": "user", "content": heard}]
+        messages = self._history.messages \
+            + [self._history.user_message(heard)]
         if instructions:
             messages.append({"role": "system",
                              "content": self._instruction_text(instructions)})
@@ -584,9 +654,8 @@ class Conversation:
     def _is_last_reply_cut(self) -> bool:
         """Whether the other person cut off the last reply, and has said no
         words since."""
-        return bool(self._history) \
-            and self._history[-1]["role"] == "assistant" \
-            and self._history[-1]["content"].endswith(CUT_MARK.strip())
+        text = self._history.last_text
+        return text is not None and text.endswith(CUT_MARK.strip())
 
     def _turn_reset(self) -> None:
         self._pause_detector.reset()
@@ -647,6 +716,10 @@ class Conversation:
             self._reply_error(reply)
         if self.speaker.is_playing:
             await self._drained.wait()
+        # The keys go out once the words of the reply have played, so that a
+        # key never cuts a sentence short.
+        if reply.keys is not None and not is_cut:
+            self._reply_keys_press(reply)
         self._finish(reply, interrupted=is_cut)
         if self.on_assist_request is not None:
             for request in reply.assist_requests:
@@ -686,6 +759,23 @@ class Conversation:
         if reply.said_seq is None:
             reply.said_seq = reply.piece_seq
 
+    def keys_press(self, keys: str, by: str) -> int:
+        """Press `keys` for a supervisor, `by`, tell the agent about the keys
+        with the next turn, and return the `seq` of the `keys` event."""
+        self.notice(f"{_SUPERVISORS[by].capitalize()} pressed the keys "
+                    f"{keys} for you.")
+        return self._keys_send(keys, by)
+
+    def _reply_keys_press(self, reply: Reply) -> None:
+        # The result of the press_keys tool call tells the agent that the
+        # keys went out, as an act of the agent, not as guidance.
+        self._keys_send(reply.keys, "agent")
+        reply.is_keys_pressed = True
+
+    def _keys_send(self, keys: str, by: str) -> int:
+        self.speaker.keys_press(keys)
+        return self._events.publish("keys", by=by, keys=keys)
+
     def said_publish(self, by: str, text: str) -> int:
         """Publish a `said` event, with the path of the recording of the
         event when the call keeps recordings, and return the `seq`.
@@ -716,25 +806,38 @@ class Conversation:
         if reply.piece_seq is not None:
             self._piece_fragment_write(reply.piece_seq)
         said = " ".join(self._spoken)
-        # A prompted reply that said nothing leaves the instructions for the
-        # next reply.
+        # A prompted reply that the other person cut off before the first
+        # word leaves the instructions for the next reply. A prompted reply
+        # that chose to say nothing has answered the instructions.
         is_unanswered = (reply.heard and not self._spoken
-                         and (reply.is_prompted or not self.is_agent_speaking))
+                         and ((reply.is_prompted and interrupted)
+                              or not self.is_agent_speaking))
         if is_unanswered and not reply.is_prompted:
             # A turn that the muted agent heard but did not answer goes to
             # Claude with the next turn that the agent answers.
             self.notice(f"While you were muted, the other person said: "
                         f"{reply.heard}")
         elif reply.heard:
-            self._history.append({"role": "user", "content": reply.heard})
+            self._history.user_add(reply.heard)
             if reply.instructions:
-                self._history.append(
-                    {"role": "system",
-                     "content": self._instruction_text(reply.instructions)})
-            self._history.append({"role": "assistant",
-                                  "content": said + (CUT_MARK if interrupted
-                                                     else "")
-                                  or CUT_MARK.strip()})
+                self._history.system_add(
+                    self._instruction_text(reply.instructions))
+            # The history holds what the other person heard, and the tool
+            # calls as `tool_use` blocks. A silence or a key press written
+            # as text would teach Claude to write the text, and the agent
+            # would speak the text.
+            content = []
+            if said:
+                content.append({"type": "text",
+                                "text": said + (CUT_MARK if interrupted
+                                                else "")})
+            content += reply.tool_uses
+            if not content:
+                content.append({"type": "text", "text": NOTHING_SPOKEN})
+            self._history.assistant_add(content, [
+                {"type": "tool_result", "tool_use_id": tool_use["id"],
+                 "content": self._tool_result_text(reply, tool_use["name"])}
+                for tool_use in reply.tool_uses])
         # The instructions of a reply reached Claude, unless the muted agent
         # only listened to the turn.
         for text in () if is_unanswered else reply.instructions:
@@ -747,6 +850,19 @@ class Conversation:
         self._playback = None
         if self._state is CallState.SPEAKING:
             self._state_set(CallState.LISTENING)
+
+    @staticmethod
+    def _tool_result_text(reply: Reply, name: str) -> str:
+        match name:
+            case "press_keys":
+                return f"Pressed the keys {reply.keys}." \
+                    if reply.is_keys_pressed else "The keys were not pressed."
+            case "stay_silent":
+                return "You stayed silent."
+            case "end_call":
+                return "The call is ending."
+            case _:
+                return "Your supervisors have the request."
 
     def _latency_publish(self, reply: Reply) -> None:
         times = reply.times
@@ -769,6 +885,7 @@ class Conversation:
 
     def _interrupt(self) -> None:
         reply = self._playing
+        is_finished = reply.task.done()
         cut = self.recordings.agent.interrupt(
             asyncio.get_running_loop().time())
         self.speaker.clear()
@@ -778,6 +895,12 @@ class Conversation:
             said_seq, played_ms = cut
             self._events.publish("interrupt", said_seq=said_seq,
                                  played_ms=played_ms)
+        # A menu talks over the agent, and the keys are the answer that the
+        # menu waits for, so the keys of a finished reply still go out. The
+        # keys go out after the speech is cleared, which would clear keys
+        # that a line plays as tones.
+        if reply.keys is not None and is_finished:
+            self._reply_keys_press(reply)
         self._finish(reply, interrupted=True)
         # The interruption is speech, and the turn starts with the preroll.
         preroll = list(self._preroll)

@@ -10,6 +10,7 @@ lives in the macOS keychain, never in the file:
     domain = sip.example.com
     username = 5550100
     keychain_service = voice_agent_sip
+    keys_as_tones = false
 
 To store the password: `security add-generic-password -s voice_agent_sip
 -a <username> -w`, which prompts for the password.
@@ -37,6 +38,9 @@ class SipSettings:
     stun_server: str = "stun.l.google.com"
     stun_port: int = 19302
     ring_timeout_s: float = 60
+    # Send keypad keys as tones in the audio, for a trunk that does not pass
+    # RFC 4733 keypad events on to the phone network.
+    keys_as_tones: bool = False
 
 
 class ConfigError(Exception):
@@ -57,8 +61,10 @@ def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
             continue
         try:
             # Each field's type converts the text of the file: str, int, or
-            # float.
-            values[item.name] = item.type(section[item.name])
+            # float. bool("false") is True, so a bool takes the words of
+            # configparser: true or false, yes or no, on or off, 1 or 0.
+            values[item.name] = section.getboolean(item.name) \
+                if item.type is bool else item.type(section[item.name])
         except ValueError as error:
             raise ConfigError(f"{item.name} in [sip] of {path} has the "
                               "wrong type") from error

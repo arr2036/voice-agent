@@ -28,6 +28,13 @@ class SdpTest(unittest.TestCase):
         self.assertEqual(sdp_answer_parse(answer),
                          MediaAddress("198.51.100.7", 16384, PAYLOAD_PCMA))
 
+    def test_the_answer_names_the_payload_of_keypad_events(self) -> None:
+        answer = (b"c=IN IP4 198.51.100.7\r\nm=audio 16384 RTP/AVP 0 96\r\n"
+                  b"a=rtpmap:96 telephone-event/8000\r\n")
+        self.assertEqual(sdp_answer_parse(answer).event_payload_type, 96)
+        answer = b"c=IN IP4 198.51.100.7\r\nm=audio 16384 RTP/AVP 0\r\n"
+        self.assertIsNone(sdp_answer_parse(answer).event_payload_type)
+
     def test_an_answer_without_g711_fails(self) -> None:
         with self.assertRaises(ValueError):
             sdp_answer_parse(b"c=IN IP4 1.2.3.4\r\nm=audio 5 RTP/AVP 9\r\n")
@@ -75,6 +82,50 @@ class RtpSessionTest(unittest.IsolatedAsyncioTestCase):
         # The tone comes through near half scale, with quiet frames around.
         self.assertGreater(max(peaks), 0.4)
         self.assertLess(max(peaks), 0.6)
+
+
+    async def test_keys_go_out_as_rfc_4733_events(self) -> None:
+        sender = RtpSession(asyncio.Event().set, LevelMeter())
+        await sender.open()
+        loop = asyncio.get_running_loop()
+        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        receiver.bind(("127.0.0.1", 0))
+        receiver.setblocking(False)
+        sender.start(MediaAddress("127.0.0.1", receiver.getsockname()[1],
+                                  event_payload_type=101))
+        self.assertTrue(sender.keys_send("1#"))
+        events = []
+        async with asyncio.timeout(5):
+            while len(events) < 16:
+                packet = await loop.sock_recv(receiver, 2048)
+                marker_type, timestamp = packet[1], \
+                    struct.unpack("!I", packet[4:8])[0]
+                if marker_type & 0x7F == 101:
+                    event, flags, duration = struct.unpack("!BBH",
+                                                           packet[12:16])
+                    events.append((event, bool(marker_type & 0x80),
+                                   bool(flags & 0x80), duration, timestamp))
+        sender.close()
+        receiver.close()
+        for index, event in enumerate((1, 11)):
+            key = events[index * 8:index * 8 + 8]
+            self.assertEqual({packet[0] for packet in key}, {event})
+            # The marker on the first packet, the end on the last three,
+            # and one timestamp for every packet of the key.
+            self.assertEqual([packet[1] for packet in key],
+                             [True] + [False] * 7)
+            self.assertEqual([packet[2] for packet in key],
+                             [False] * 5 + [True] * 3)
+            self.assertEqual([packet[3] for packet in key],
+                             [160, 320, 480, 640, 800, 800, 800, 800])
+            self.assertEqual(len({packet[4] for packet in key}), 1)
+
+    async def test_a_line_without_keypad_events_sends_no_event(self) -> None:
+        sender = RtpSession(asyncio.Event().set, LevelMeter())
+        await sender.open()
+        sender.start(MediaAddress("127.0.0.1", 9))
+        self.assertFalse(sender.keys_send("1"))
+        sender.close()
 
 
 if __name__ == "__main__":

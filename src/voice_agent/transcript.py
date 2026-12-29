@@ -46,6 +46,9 @@ def event_text(event: dict) -> Text | None:
         case "said":
             label, style = _SPEAKERS[event["by"]]
             line = Text.assemble((label, style), event["text"])
+        case "keys":
+            line = Text(f"Keys pressed by {event['by']}: {event['keys']}",
+                        "bold cyan")
         case "interrupt":
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
         case "latency":
@@ -59,7 +62,8 @@ def event_text(event: dict) -> Text | None:
         case "assist":
             # An assist without guidance changes settings, so the line names
             # what changed.
-            changed = ", ".join(name for name in ("brief", "audio", "debug")
+            changed = ", ".join(name for name in ("brief", "audio", "debug",
+                                                  "keys")
                                 if event.get(name) is not None)
             line = Text(f"Assist from {event['by']}: "
                         f"{event['text'] or f'changes {changed}'}",

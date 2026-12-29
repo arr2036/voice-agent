@@ -110,9 +110,10 @@ async def wait_for_event(call_id: str, seq_pos: int, timeout_s: float = 60,
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 async def assist(call_id: str, assist_id: int | None = None,
                  text: str | None = None, brief: dict | None = None,
-                 audio: dict | None = None,
-                 debug: bool | None = None) -> dict:
-    """Guide the agent, give the agent facts, or change the audio modes.
+                 audio: dict | None = None, debug: bool | None = None,
+                 keys: str | None = None) -> dict:
+    """Guide the agent, give the agent facts, change the audio modes, or
+    press keys on the phone keypad.
 
     assist_id: the assist_request this answers, or null for unprompted
     guidance.
@@ -122,10 +123,12 @@ async def assist(call_id: str, assist_id: int | None = None,
     audio: new audio modes, such as {"output_mode": "none"} to pause the
     agent and {"output_mode": "agent"} to resume.
     debug: turn the diagnostic events on or off.
+    keys: keys to press on the phone keypad for the agent, such as "1" for an
+    automated menu: digits, *, #, and A to D.
     """
     fields = {"call_id": call_id, "assist_id": assist_id}
     for name, value in (("text", text), ("brief", brief), ("audio", audio),
-                        ("debug", debug)):
+                        ("debug", debug), ("keys", keys)):
         if value is not None:
             fields[name] = value
     return await _request("assist", **fields)

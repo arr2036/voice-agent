@@ -29,12 +29,13 @@ from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
                     device_find, device_name)
 from .config import ConfigError, SipSettings, sip_password_read
 from .events import EventBus
+from .keypad import keys_audio, keys_tail
 from .rtp import (LINE_RATE, MediaAddress, RtpSession, sdp_answer_parse,
                   sdp_offer)
 from .settings import AudioSettings, RequestError
 from .simulate import CallerLine, SimulatedSpeaker
 from .sip import SipAccount, SipCall, SipConnection, SipError
-from .speech import SpeechEngine
+from .speech import SPEAKING_RATE, SpeechEngine
 
 # The `stop` codes of a call that never connects, by the party that the code
 # blames: the other side declined, or the network failed.
@@ -130,6 +131,11 @@ class AbstractLine(ABC):
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` behind any speech already queued."""
         raise NotImplementedError()
+
+    def keys_press(self, keys: str) -> None:
+        """Press `keys` on the keypad of the line, as the tones of the keys
+        behind any speech already queued."""
+        self.write(keys_audio(keys, SPEAKING_RATE))
 
     @abstractmethod
     def clear(self) -> None:
@@ -350,6 +356,17 @@ class SipLine(AbstractLine):
 
     def write(self, chunk: np.ndarray) -> None:
         self._rtp.write(chunk)
+
+    def keys_press(self, keys: str) -> None:
+        # A phone network that takes keypad events gets the keys as events,
+        # which no codec can distort. Otherwise, and on a trunk set to send
+        # tones, the tones go in the audio.
+        if self._settings.keys_as_tones or not self._rtp.keys_send(keys):
+            super().keys_press(keys)
+            return
+        # The audio waits for the key events to go out, so the quiet noise
+        # follows the last key, as the tones of the keys end with the noise.
+        self.write(keys_tail(SPEAKING_RATE))
 
     def clear(self) -> None:
         self._rtp.clear()

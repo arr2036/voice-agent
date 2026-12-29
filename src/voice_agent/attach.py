@@ -9,7 +9,9 @@ shows no guidance box, and no keys that stop or pause the call.
 
 Keys on a call:
 
-- Enter sends the guidance in the box to the agent, as an `assist`.
+- Enter sends the guidance in the box to the agent, as an `assist`. A line
+  that starts with `#keys`, such as `#keys 1`, presses keys on the phone
+  keypad instead.
 - Ctrl-L listens in: the user hears the call, and the agent talks.
 - Ctrl-T takes the call over: the user talks on the headset, and the agent
   stays silent and follows the call.
@@ -644,7 +646,8 @@ class CallScreen(Screen):
         yield Static(id="header")
         yield VerticalScroll(id="transcript")
         yield Static(id="meters")
-        yield Input(placeholder="Guidance for the agent. Enter sends.")
+        yield Input(placeholder="Guidance for the agent, or #keys 1 to press "
+                                "keys. Enter sends.")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -816,9 +819,14 @@ class CallScreen(Screen):
             self.notify(str(error), severity="error")
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Sends the guidance in the box to the agent."""
-        if event.value.strip():
-            await self._request("assist", text=event.value.strip())
+        """Sends the guidance in the box to the agent. A line that starts
+        with `#keys`, such as `#keys 1`, presses keys on the phone keypad."""
+        text = event.value.strip()
+        if text.startswith(_KEYS_PREFIX):
+            await self._request("assist",
+                                keys=text[len(_KEYS_PREFIX):].strip())
+        elif text:
+            await self._request("assist", text=text)
         event.input.clear()
 
     async def action_audio(self, name: str) -> None:
