@@ -26,7 +26,7 @@ from importlib.metadata import version
 
 import anthropic
 
-from .call import Call, CallResources, CallStart, call_summary
+from .call import Call, CallResources, CallStart
 from .config import sip_settings_load
 from .conversation import DEFAULT_MODEL, MODELS
 from .events import time_now
@@ -35,6 +35,7 @@ from .paths import CALLS_PATH, SOCKET_PATH
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_create, fields_check)
 from .speech import DEFAULT_VOICE, SpeechEngine
+from .summary import call_summary
 
 LOG = logging.getLogger("voice_agent.daemon")
 
@@ -76,6 +77,9 @@ class CallRegistry:
         self._is_notified = is_notified
         self._calls: dict[str, Call] = {}
         self._tasks: set[asyncio.Task] = set()
+        # A queue for each connection that follows every call, which gets
+        # each call as the call joins the registry.
+        self._start_queues: set[asyncio.Queue] = set()
 
     def start(self, request: dict, by: str) -> Call:
         """Check a `start` request, and return the call, not yet opened."""
@@ -117,6 +121,8 @@ class CallRegistry:
         stack = contextlib.AsyncExitStack()
         await stack.enter_async_context(call)
         self._calls[call.call_id] = call
+        for queue in self._start_queues:
+            queue.put_nowait(call)
         task = asyncio.create_task(self._call_run(call, stack))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -185,6 +191,17 @@ class CallRegistry:
             if other is not call and other.is_local_audio_used:
                 raise RequestError(f"the local audio is in use by call "
                                    f"{other.call_id}")
+
+    def starts_subscribe(self) -> tuple[asyncio.Queue, list[Call]]:
+        """Return a queue that gets each call that starts from now on, and
+        the calls that run now."""
+        queue: asyncio.Queue = asyncio.Queue()
+        self._start_queues.add(queue)
+        return queue, list(self._calls.values())
+
+    def starts_unsubscribe(self, queue: asyncio.Queue) -> None:
+        """Stop putting new calls on a queue from `starts_subscribe`."""
+        self._start_queues.discard(queue)
 
     @property
     def running_count(self) -> int:
@@ -326,6 +343,24 @@ class _Levels:
             self._timer.cancel()
 
 
+def _event_types_check(types) -> tuple[str, ...] | None:
+    """Check the `event` filter of a request, and return the event types."""
+    if types is None:
+        return None
+    if not isinstance(types, list):
+        raise RequestError("event has the wrong type")
+    for kind in types:
+        if kind not in EVENT_TYPES:
+            raise RequestError(f'unknown event type "{kind}"')
+    return tuple(types)
+
+
+def _matches(events: list[dict], types: tuple[str, ...] | None) -> list[dict]:
+    """Return the events whose type is in `types`, or every event."""
+    return [event for event in events
+            if types is None or event["type"] in types]
+
+
 class ClientConnection:
     """One client on the control socket.
 
@@ -345,6 +380,10 @@ class ClientConnection:
         self._party: str | None = None
         self._outbox: asyncio.Queue = asyncio.Queue()
         self._subscriptions: dict[str, asyncio.Task] = {}
+        # Follows every call, and adds a subscription for each call. A
+        # connection follows every call or single calls, never both, because
+        # the stream messages of the two would be the same.
+        self._all_calls: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._handlers = {
             "ping": self._ping, "start": self._start, "list": self._list,
@@ -361,6 +400,8 @@ class ClientConnection:
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
+            if self._all_calls is not None:
+                self._all_calls.cancel()
             for task in list(self._subscriptions.values()) + list(self._tasks):
                 task.cancel()
             writer_task.cancel()
@@ -463,11 +504,17 @@ class ClientConnection:
         return call_id
 
     async def _subscribe(self, request_id, request: dict) -> None:
-        fields_check(request, ("call_id", "seq_pos", "levels"))
+        fields_check(request, ("call_id", "seq_pos", "levels", "event"))
+        types = _event_types_check(request.get("event"))
+        if "call_id" not in request:
+            return self._subscribe_all(request_id, request, types)
         call_id = self._call_id_check(request)
         seq_pos = self._seq_pos_check(request, is_required=False)
         levels = self._levels_check(request.get("levels"))
         call = self._registry.find(call_id)
+        if self._all_calls is not None:
+            raise RequestError("this connection follows every call, and "
+                               "follows one call only on another connection")
         if call_id in self._subscriptions:
             raise RequestError(f'already subscribed to call "{call_id}" on '
                                "this connection")
@@ -475,7 +522,7 @@ class ClientConnection:
             events = self._registry.log_read(call_id)
             self._send({"response_id": request_id, "response": "ok",
                         "seq_pos": len(events)})
-            for event in events[seq_pos:]:
+            for event in _matches(events[seq_pos:], types):
                 self._send({"call_id": call_id, "event": event})
             self._send({"call_id": call_id, "end": True})
             return None
@@ -484,7 +531,7 @@ class ClientConnection:
             # the backlog replays, and `end` follows once the call closes.
             self._send({"response_id": request_id, "response": "ok",
                         "seq_pos": call.events.seq})
-            for event in call.events.backlog[seq_pos:]:
+            for event in _matches(call.events.backlog[seq_pos:], types):
                 self._send({"call_id": call_id, "event": event})
             await call.closed.wait()
             self._send({"call_id": call_id, "end": True})
@@ -495,8 +542,52 @@ class ClientConnection:
         self._send({"response_id": request_id, "response": "ok",
                     "seq_pos": call.events.seq})
         self._subscriptions[call_id] = asyncio.create_task(
-            self._forward(call, queue, levels))
+            self._forward(call, queue, levels, types))
         return None
+
+    def _subscribe_all(self, request_id, request: dict,
+                       types: tuple[str, ...] | None) -> None:
+        if "seq_pos" in request or "levels" in request:
+            raise RequestError("seq_pos and levels need a call_id")
+        if self._all_calls is not None:
+            raise RequestError("already subscribed to every call on this "
+                               "connection")
+        if self._subscriptions:
+            raise RequestError("this connection follows single calls, and "
+                               "follows every call only on another "
+                               "connection")
+        # The queue exists before the reply goes out, so no call that starts
+        # after the reply is missed.
+        starts, running = self._registry.starts_subscribe()
+        self._send({"response_id": request_id, "response": "ok"})
+        self._all_calls = asyncio.create_task(
+            self._forward_all(starts, running, types))
+
+    async def _forward_all(self, starts: asyncio.Queue, running: list[Call],
+                           types: tuple[str, ...] | None) -> None:
+        try:
+            # 1. A running call sends the events from now on. A call that
+            # has already ended has no event left to send.
+            for call in running:
+                if not call.is_ended:
+                    self._subscriptions[call.call_id] = asyncio.create_task(
+                        self._forward(call,
+                                      call.events.subscribe(call.events.seq),
+                                      None, types))
+            # 2. A new call sends every event, from the `call` event on.
+            while True:
+                call = await starts.get()
+                self._subscriptions[call.call_id] = asyncio.create_task(
+                    self._forward(call, call.events.subscribe(0), None,
+                                  types))
+        finally:
+            self._registry.starts_unsubscribe(starts)
+            forwarders = list(self._subscriptions.values())
+            for task in forwarders:
+                task.cancel()
+            # Each forwarder sends `end` as the forwarder stops, before the
+            # reply to `unsubscribe`.
+            await asyncio.gather(*forwarders, return_exceptions=True)
 
     @staticmethod
     def _levels_check(levels) -> tuple[float, float] | None:
@@ -528,7 +619,8 @@ class ClientConnection:
         self._send({"call_id": call_id, "event": event})
 
     async def _forward(self, call: Call, queue: asyncio.Queue,
-                       levels: tuple[float, float] | None) -> None:
+                       levels: tuple[float, float] | None,
+                       types: tuple[str, ...] | None) -> None:
         meter = None
         if levels is not None:
             meter = _Levels(levels[0], levels[1],
@@ -541,7 +633,8 @@ class ClientConnection:
                     if meter is not None:
                         meter.add(event)
                     continue
-                self._send({"call_id": call.call_id, "event": event})
+                if types is None or event["type"] in types:
+                    self._send({"call_id": call.call_id, "event": event})
                 if event["type"] == "state" and event["state"] == "ended":
                     break
             # `end` means that the call has closed, with the recordings
@@ -557,6 +650,14 @@ class ClientConnection:
 
     async def _unsubscribe(self, _request_id, request: dict) -> dict:
         fields_check(request, ("call_id",))
+        if "call_id" not in request:
+            if self._all_calls is None:
+                raise RequestError("not subscribed to every call")
+            task, self._all_calls = self._all_calls, None
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return {}
         call_id = self._call_id_check(request)
         task = self._subscriptions.get(call_id)
         if task is None:
@@ -573,22 +674,15 @@ class ClientConnection:
         call_id = self._call_id_check(request)
         seq_pos = self._seq_pos_check(request, is_required=True)
         timeout_s = request.get("timeout_s", 60)
-        types = request.get("event")
+        types = _event_types_check(request.get("event"))
         if not isinstance(timeout_s, (int, float)) \
                 or isinstance(timeout_s, bool) \
                 or not 0 <= timeout_s <= WAIT_TIMEOUT_MAX_S:
             raise RequestError(f"timeout_s must be between 0 and "
                                f"{WAIT_TIMEOUT_MAX_S}")
-        if types is not None:
-            if not isinstance(types, list):
-                raise RequestError("event has the wrong type")
-            for kind in types:
-                if kind not in EVENT_TYPES:
-                    raise RequestError(f'unknown event type "{kind}"')
 
         def matches(events: list[dict]) -> list[dict]:
-            return [event for event in events
-                    if types is None or event["type"] in types]
+            return _matches(events, types)
 
         call = self._registry.find(call_id)
         if call is None:

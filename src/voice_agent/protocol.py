@@ -42,6 +42,8 @@ class ControlClient:
         self._request_ids = itertools.count(1)
         self._replies: dict[int, asyncio.Future] = {}
         self._streams: dict[str, asyncio.Queue] = {}
+        # The stream of every call, while `calls_follow` runs.
+        self._all_calls: asyncio.Queue | None = None
         self.version: str | None = None
 
     async def __aenter__(self) -> "ControlClient":
@@ -73,6 +75,8 @@ class ControlClient:
                         future.set_result(message)
                 elif message.get("call_id") in self._streams:
                     self._streams[message["call_id"]].put_nowait(message)
+                elif "call_id" in message and self._all_calls is not None:
+                    self._all_calls.put_nowait(message)
         finally:
             # The daemon went away: every waiting request fails, and every
             # stream ends.
@@ -82,6 +86,8 @@ class ControlClient:
                         "the daemon closed the connection"))
             for queue in self._streams.values():
                 queue.put_nowait({"end": True})
+            if self._all_calls is not None:
+                self._all_calls.put_nowait({"closed": True})
 
     async def request(self, command: str, **fields) -> dict:
         """Send one request, and return the reply.
@@ -99,6 +105,36 @@ class ControlClient:
         if reply["response"] == "error":
             raise ControlError(reply["error"])
         return reply
+
+    @contextlib.asynccontextmanager
+    async def calls_follow(self, types: list[str] | None = None) \
+            -> AsyncIterator[AsyncIterator[dict]]:
+        """Follow every call, from now on, while the context lasts.
+
+        `async with client.calls_follow(types) as messages:` subscribes
+        before the body runs, so a `list` request in the body misses no
+        call. `messages` yields each stream message, which holds `call_id`,
+        and `event` or `end`, until the daemon closes the connection.
+        `types` keeps only the events of those types. A connection that
+        follows every call cannot also follow one call.
+        """
+        self._all_calls = asyncio.Queue()
+        try:
+            await self.request("subscribe",
+                               **({} if types is None else {"event": types}))
+            yield self._all_calls_read()
+            if not self._writer.is_closing():
+                with contextlib.suppress(ControlError, ConnectionError):
+                    await self.request("unsubscribe")
+        finally:
+            self._all_calls = None
+
+    async def _all_calls_read(self) -> AsyncIterator[dict]:
+        while True:
+            message = await self._all_calls.get()
+            if message.get("closed"):
+                return
+            yield message
 
     async def subscribe(self, call_id: str, seq_pos: int = 0,
                         levels: dict | None = None) -> AsyncIterator[dict]:

@@ -293,7 +293,7 @@ The reply lists the running calls first, newest first, then the ended calls, new
 
 ### subscribe
 
-A `subscribe` request starts a subscription to the events of one call. The daemon first sends the logged events after `seq_pos`, then sends each new event.
+A `subscribe` request with a `call_id` starts a subscription to the events of one call. The daemon first sends the logged events after `seq_pos`, then sends each new event. A `subscribe` request without a `call_id` starts a subscription to the events of every call (see [Follow every call](#follow-every-call)).
 
 ```json
 {
@@ -341,11 +341,12 @@ The last stream message of a subscription is:
 
 | Request field | Type | Meaning |
 |---|---|---|
-| `call_id` | string | The call to follow. Required. |
+| `call_id` | string | The call to follow. Without `call_id`, the subscription follows every call. |
 | `seq_pos` | integer | The `seq` that the client has read up to. The daemon sends the events with a higher `seq`, then each new event. A client that reconnects passes the highest `seq` that the client received before the connection closed. Default: 0. |
 | `levels` | object or null | Asks the daemon to send `levels` events. When `levels` is null or absent, the daemon does not send `levels` events. |
 | `levels.resolution_db` | number | The smallest change in `input` or `output`, in decibels (dB), that makes the daemon send a `levels` event. Default: 1.0. |
 | `levels.max_refresh_hz` | number | The largest number of `levels` events that the daemon sends in one second. Default: 20. |
+| `event` | array of strings | The event types to send, as values of the `type` field of an event. The daemon does not send an event of any other type. Without `event`, the daemon sends every event. |
 
 | Reply field | Type | Meaning |
 |---|---|---|
@@ -375,11 +376,49 @@ When a client reads the connection more slowly than the daemon sends stream mess
 | `seq_pos must be 0 or more` | `seq_pos` is negative. |
 | `already subscribed to call "<call_id>" on this connection` | The connection already holds a subscription to the call. To start again from another `seq`, send `unsubscribe` before the new `subscribe`. |
 | `levels.resolution_db must be between 0.1 and 60` | `levels.resolution_db` is outside the range. |
+| `unknown event type "<type>"` | A name in `event` is not an event type. |
+| `this connection follows every call, and follows one call only on another connection` | The request has a `call_id`, and the connection already follows every call. Send the request on another connection. |
 | `levels.max_refresh_hz must be between 1 and 31` | `levels.max_refresh_hz` is outside the range. Because one frame of audio lasts 32 ms, the daemon measures the levels about 31 times in one second. |
+
+#### Follow every call
+
+A `subscribe` request without a `call_id` starts a subscription to the events of every call that runs when the daemon receives the request, and of every call that starts later. A client that shows a list of calls uses the subscription to keep the list up to date without sending `list` again.
+
+```json
+{
+  "request_id": 3,
+  "command": "subscribe",
+  "event": ["call", "state", "said", "audio", "assist_request", "assist"]
+}
+```
+```json
+{
+  "response_id": 3,
+  "response": "ok"
+}
+```
+
+The daemon then sends the same stream messages as for one call:
+
+1. For a call that runs when the daemon receives the request, the daemon sends each event that the daemon publishes after the daemon receives the request.
+2. For a call that starts later, the daemon sends every event of the call, starting with the `call` event.
+3. When a call ends, the daemon sends the `end` stream message of the call.
+
+To build a list of calls, send the `subscribe` request first, then a `list` request, then apply each event to the `list` entry of the call. Because the subscription starts before the `list` request, the client does not miss a call that starts between the two requests. The `list` reply can already hold an event that arrives on the subscription. Applying the event to the `list` entry again does not change the entry.
+
+The stream messages of a subscription to every call and of a subscription to one call are the same. Because of that, a connection follows either every call or single calls, never both. Use one connection to follow every call, and another connection to follow one call.
+
+Because `seq_pos` and `levels` apply to one call, a request with `seq_pos` or `levels` needs a `call_id`.
+
+| `error` | Cause |
+|---|---|
+| `already subscribed to every call on this connection` | The request has no `call_id`, and the connection already follows every call. |
+| `this connection follows single calls, and follows every call only on another connection` | The request has no `call_id`, and the connection holds a subscription to one call. |
+| `seq_pos and levels need a call_id` | The request has `seq_pos` or `levels`, and no `call_id`. |
 
 ### unsubscribe
 
-An `unsubscribe` request ends the subscription of the connection to one call.
+An `unsubscribe` request with a `call_id` ends the subscription of the connection to one call. An `unsubscribe` request without a `call_id` ends the subscription of the connection to every call. The daemon sends the `end` stream message of each running call before the reply.
 
 ```json
 {
@@ -400,6 +439,7 @@ Because the daemon sends the `end` stream message before the reply, the client d
 | `error` | Cause |
 |---|---|
 | `not subscribed to call "<call_id>"` | The connection has no subscription to the call. |
+| `not subscribed to every call` | The request has no `call_id`, and the connection does not follow every call. |
 
 ### wait_for_event
 

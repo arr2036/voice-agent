@@ -15,6 +15,7 @@ from pathlib import Path
 
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry, ClientConnection
+from voice_agent.events import EventBus
 from voice_agent.protocol import ControlClient, ControlError
 
 ENDED_CALL_ID = "20261229T014508Z"
@@ -43,6 +44,73 @@ ENDED_CALL = [
 ]
 
 
+class FakeCall:
+    """A running call without speech or a line, which publishes the events
+    of a call, and ends when the test says."""
+
+    def __init__(self, call_id: str, folder: Path) -> None:
+        self.call_id = call_id
+        self.events = EventBus(folder / f"{call_id}.jsonl")
+        self.closed = asyncio.Event()
+        self.local_audio_check = None
+        self._end = asyncio.Event()
+
+    async def __aenter__(self) -> "FakeCall":
+        self.events.__enter__()
+        self.events.publish("call", by="claude", to="simulated:",
+                            brief={"goal": "Test"}, audio={
+                                "input_mode": "agent",
+                                "output_mode": "agent"}, debug=False)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.events.__exit__(*exc)
+        self.closed.set()
+
+    @property
+    def is_ended(self) -> bool:
+        """Whether the call has published `state` `ended`."""
+        return self._end.is_set()
+
+    async def run(self) -> None:
+        """Listen until `end`, then end."""
+        self.events.publish("state", state="listening")
+        self.events.publish("said", by="other", text="Hello?")
+        await self._end.wait()
+        self.events.publish("state", state="ended")
+
+    def end(self) -> None:
+        """End the call."""
+        self._end.set()
+
+
+class RawConnection:
+    """A connection that sends requests and reads every message in order,
+    without the client's routing."""
+
+    def __init__(self, reader: asyncio.StreamReader,
+                 writer: asyncio.StreamWriter) -> None:
+        self._reader = reader
+        self._writer = writer
+        self._request_ids = 0
+
+    async def send(self, command: str, **fields) -> None:
+        """Send one request."""
+        self._request_ids += 1
+        self._writer.write(json.dumps({"request_id": self._request_ids,
+                                       "command": command, **fields})
+                           .encode() + b"\n")
+        await self._writer.drain()
+
+    async def read(self) -> dict:
+        """Read the next message."""
+        return json.loads(await asyncio.wait_for(self._reader.readline(), 5))
+
+    def close(self) -> None:
+        """Close the connection."""
+        self._writer.close()
+
+
 async def _serve(registry: CallRegistry, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter) -> None:
     await ClientConnection(registry, reader, writer).run()
@@ -57,7 +125,8 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         (folder / f"{ENDED_CALL_ID}.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         self.socket_path = folder / "daemon.sock"
-        registry = CallRegistry(CallResources(None, None, folder))
+        self.registry = CallRegistry(CallResources(None, None, folder))
+        registry = self.registry
         self._server = await asyncio.start_unix_server(
             functools.partial(_serve, registry), path=str(self.socket_path))
 
@@ -68,6 +137,69 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
     def _client(self, party: str = "claude") -> ControlClient:
         return ControlClient(party, self.socket_path)
+
+    async def _connect(self) -> RawConnection:
+        connection = RawConnection(
+            *await asyncio.open_unix_connection(self.socket_path))
+        await connection.send("ping", client="user")
+        self.assertEqual((await connection.read())["response"], "ok")
+        return connection
+
+    async def test_subscribe_without_call_id_follows_every_call(self) -> None:
+        connection = await self._connect()
+        await connection.send("subscribe", event=["call", "state"])
+        self.assertEqual(await connection.read(),
+                         {"response_id": 2, "response": "ok"})
+        call = FakeCall("20261229T150000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        # 1. A new call sends every event of the kinds asked for, from the
+        # `call` event on, and leaves out `said`.
+        types = [(await connection.read())["event"]["type"]
+                 for _ in range(2)]
+        self.assertEqual(types, ["call", "state"])
+        # 2. The end of the call ends the stream of the call.
+        call.end()
+        self.assertEqual((await connection.read())["event"]["state"],
+                         "ended")
+        self.assertEqual(await connection.read(),
+                         {"call_id": call.call_id, "end": True})
+        connection.close()
+
+    async def test_a_running_call_sends_events_from_now_on(self) -> None:
+        call = FakeCall("20261229T150000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        connection = await self._connect()
+        await connection.send("subscribe")
+        await connection.read()
+        await connection.send("unsubscribe")
+        # The stream of the running call ends before the reply, with none
+        # of the events from before the subscription.
+        self.assertEqual(await connection.read(),
+                         {"call_id": call.call_id, "end": True})
+        self.assertEqual((await connection.read())["response"], "ok")
+        call.end()
+        connection.close()
+
+    async def test_every_call_and_one_call_need_two_connections(self) -> None:
+        call = FakeCall("20261229T150000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        async with self._client() as client:
+            await client.request("subscribe")
+            with self.assertRaisesRegex(ControlError, "another connection"):
+                await client.request("subscribe", call_id=call.call_id)
+            with self.assertRaisesRegex(ControlError, "already subscribed"):
+                await client.request("subscribe")
+        async with self._client() as client:
+            await client.request("subscribe", call_id=call.call_id)
+            with self.assertRaisesRegex(ControlError, "another connection"):
+                await client.request("subscribe")
+        async with self._client() as client:
+            with self.assertRaisesRegex(ControlError, "need a call_id"):
+                await client.request("subscribe", seq_pos=1)
+            with self.assertRaisesRegex(ControlError, "not subscribed"):
+                await client.request("unsubscribe")
+        call.end()
+        await call.closed.wait()
 
     async def _raw(self, *requests: dict) -> list[dict]:
         """Send requests without the client's ping, and return the replies."""
