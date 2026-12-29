@@ -18,8 +18,8 @@ from collections.abc import AsyncIterator, Callable
 
 import numpy as np
 import sounddevice
-from scipy.signal import resample_poly
 
+from .resample import StreamResampler
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 
@@ -205,6 +205,7 @@ class DuplexAudio:
     def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
                  input_device: int | None = None,
                  output_device: int | None = None) -> None:
+        self._resampler = StreamResampler(2, 3)
         self._on_drained = on_drained
         self._meter = meter
         self._devices = (input_device, output_device)
@@ -242,7 +243,7 @@ class DuplexAudio:
 
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` behind any speech already queued."""
-        converted = resample_poly(chunk, 2, 3).astype(np.float32)
+        converted = self._resampler.push(chunk)
         with self._lock:
             self._chunks.append(converted)
             self._is_playing = True
@@ -253,6 +254,7 @@ class DuplexAudio:
             self._chunks.clear()
             self._offset = 0
             self._is_playing = False
+        self._resampler.reset()
 
     def _callback(self, indata, outdata, frames, _time, status) -> None:
         input_peak = float(np.abs(indata).max())

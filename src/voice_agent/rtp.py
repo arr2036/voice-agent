@@ -31,10 +31,10 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.signal import resample_poly
 
 from . import g711
 from .audio import LevelMeter
+from .resample import StreamResampler
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 LINE_RATE = 8000
@@ -155,6 +155,8 @@ class RtpSession(asyncio.DatagramProtocol):
         self._stun: tuple[bytes, asyncio.Future] | None = None
         self._frames: asyncio.Queue = asyncio.Queue()
         self._heard = np.zeros(0, dtype=np.float32)
+        self._upsampler = StreamResampler(HEARING_RATE // LINE_RATE, 1)
+        self._downsampler = StreamResampler(1, SPEAKING_RATE // LINE_RATE)
         self._expected_seq: int | None = None
         self._outgoing: deque[float] = deque()
         self._is_playing = False
@@ -241,9 +243,8 @@ class RtpSession(asyncio.DatagramProtocol):
                 samples = np.concatenate(
                     [np.zeros(ahead * PACKET_SAMPLES, np.float32), samples])
         self._expected_seq = (seq + 1) % 2 ** 16
-        heard = resample_poly(samples, HEARING_RATE // LINE_RATE, 1) \
-            .astype(np.float32)
-        self._heard = np.concatenate([self._heard, heard])
+        self._heard = np.concatenate([self._heard,
+                                      self._upsampler.push(samples)])
         while len(self._heard) >= VAD_FRAME_SAMPLES:
             frame = self._heard[:VAD_FRAME_SAMPLES]
             self._heard = self._heard[VAD_FRAME_SAMPLES:]
@@ -263,13 +264,15 @@ class RtpSession(asyncio.DatagramProtocol):
 
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` for the other side."""
-        line = resample_poly(chunk, LINE_RATE, SPEAKING_RATE)
-        self._outgoing.extend(line.tolist())
+        self._outgoing.extend(self._downsampler.push(chunk).tolist())
         self._is_playing = True
 
     def clear(self) -> None:
         """Drop the queued speech."""
         self._outgoing.clear()
+        # The next speech starts a new stream, without the tail of the
+        # speech that was cut off.
+        self._downsampler.reset()
         self._is_playing = False
 
     def _tick(self) -> None:
