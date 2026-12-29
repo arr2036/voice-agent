@@ -20,7 +20,8 @@ Keys on a call:
 
 Each key shows only while the key would change the call.
 
-On the list of calls, Ctrl-N opens the form for a new call. Backspace or
+On the list of calls, Ctrl-N opens the form for a new call, as Enter does
+on an empty list. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
 the call, once confirmed, and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
@@ -69,7 +70,11 @@ class CallSelectScreen(Screen):
     BINDINGS = [Binding("ctrl+n", "call_new", "New call"),
                 Binding("backspace,delete", "call_delete", "Delete call",
                         key_display="⌫"),
-                Binding("ctrl+q", "app.quit", "Quit")]
+                Binding("ctrl+q", "app.quit", "Quit"),
+                # The table takes Enter to open a call, and an empty table
+                # does nothing with Enter, so the screen sees Enter first.
+                Binding("enter", "enter", "Open", show=False,
+                        priority=True)]
 
     def __init__(self) -> None:
         self._summaries: dict[str, CallSummary] = {}
@@ -153,6 +158,15 @@ class CallSelectScreen(Screen):
             -> None:
         """Opens the call on the selected row."""
         self.app.push_screen(CallScreen(event.row_key.value))
+
+    def action_enter(self) -> None:
+        """Opens the selected call, or the form for a new call when the
+        list is empty."""
+        table = self.query_one(DataTable)
+        if table.row_count == 0:
+            self.action_call_new()
+        else:
+            table.action_select_cursor()
 
     def action_call_new(self) -> None:
         """Opens the form for a new call."""

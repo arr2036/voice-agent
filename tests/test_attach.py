@@ -268,6 +268,16 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await server.wait_closed()
             await self._screen_wait(pilot, app, WaitScreen)
 
+    async def test_enter_on_an_empty_list_starts_a_new_call(self) -> None:
+        (Path(self._folder.name) / ENDED_CALL_ID / "events.jsonl").unlink()
+        (Path(self._folder.name) / ENDED_CALL_ID).rmdir()
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            await pilot.pause()
+            await pilot.press("enter")
+            await self._screen_wait(pilot, app, NewCallScreen)
+
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
         # Each pause lets the app handle the connection and the file events
