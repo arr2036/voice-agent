@@ -16,6 +16,7 @@ microphone.
 
 import argparse
 import asyncio
+import faulthandler
 import json
 import secrets
 import sys
@@ -36,6 +37,10 @@ from .speech import (DEFAULT_VOICE, SPEAKING_RATE, SpeechEngine,
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
+
+# A call that takes longer than this to shut down prints where every thread
+# is and exits. A thread stuck in the audio driver ignores Ctrl-C.
+SHUTDOWN_LIMIT_S = 10
 
 
 async def _simulated_call(conversation: Conversation, speech: SpeechEngine,
@@ -97,6 +102,7 @@ async def _call_run(args: argparse.Namespace) -> None:
                           file=sys.stderr)
                     await _live_call(conversation, args)
             finally:
+                faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
                 if conversation.state is not CallState.ENDED:
                     conversation.hang_up()
                 await runner.cleanup()
@@ -148,6 +154,7 @@ def main() -> None:
         asyncio.run(_call_run(args))
     except KeyboardInterrupt:
         pass
+    faulthandler.cancel_dump_traceback_later()
     if args.check:
         # pylint: disable=import-outside-toplevel
         from .check import check_main
