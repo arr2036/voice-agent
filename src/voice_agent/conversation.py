@@ -59,6 +59,12 @@ PAUSE_FRAMES = 2
 END_MS = 600
 # After this much silence the turn ends, whatever the turn model says.
 FALLBACK_MS = 1200
+# The turn model scores a pause in the middle of a sentence below this, and
+# scores a turn that trails off with "uh" below this too. A turn scored this
+# low waits for more silence, so that the agent does not cut in
+# mid-sentence.
+UNFINISHED_PROBABILITY = 0.1
+UNFINISHED_FALLBACK_MS = 2000
 # Speech must last this long to interrupt the agent, so that a cough does not.
 INTERRUPT_FRAMES = 6
 # The phone of the other person plays the audio some time after the daemon
@@ -616,12 +622,13 @@ class Conversation:
             else:
                 self._prompted_reply_check()
             return
-        silence_ms = self._pause_detector.silence_ms
-        if silence_ms < END_MS:
-            return
-        is_finished = (reply.turn_probability >= SPEECH_THRESHOLD
-                       or reply.is_question or silence_ms >= FALLBACK_MS)
-        if is_finished:
+        if reply.turn_probability >= SPEECH_THRESHOLD or reply.is_question:
+            end_ms = END_MS
+        elif reply.turn_probability >= UNFINISHED_PROBABILITY:
+            end_ms = FALLBACK_MS
+        else:
+            end_ms = UNFINISHED_FALLBACK_MS
+        if self._pause_detector.silence_ms >= end_ms:
             self._commit(reply)
             self._reply = None
 

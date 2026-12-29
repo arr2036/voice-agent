@@ -755,7 +755,7 @@ The `latency` event records how long the agent took to reply, step by step. The 
 | Field | Type | Meaning |
 |---|---|---|
 | `said_seq` | integer | The `seq` of the first `said` event of the reply. |
-| `turn_probability` | number | How likely the turn model judged the turn to be finished, from 0 to 1. The reply to a turn below 0.5 plays after 1200 ms of silence instead of 600 ms, unless the transcript of the turn ends with a question mark. |
+| `turn_probability` | number | How likely the turn model judged the turn to be finished, from 0 to 1. The reply to a turn of 0.5 or more plays after 600 ms of silence, to a turn from 0.1 to 0.5 after 1200 ms, and to a turn below 0.1 after 2000 ms. The reply to a turn whose transcript ends with a question mark plays after 600 ms, whatever the probability. |
 | `latency_ms.first_sound` | integer or null | From the end of the other person's speech to the first sound of the reply. The other person hears the `first_sound` delay. |
 | `latency_ms.turn` | integer or null | The time that the turn model took to decide whether the other person finished the turn. |
 | `latency_ms.transcribe` | integer or null | The time that speech recognition took on the turn of the other person. |

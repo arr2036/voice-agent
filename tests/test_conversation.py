@@ -9,9 +9,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from voice_agent.brief import CallBrief
-from voice_agent.conversation import (HANG_UP_PAD_S, INTERRUPT_FRAMES,
+from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
+                                      HANG_UP_PAD_S, INTERRUPT_FRAMES,
                                       NOTHING_SAID, PAUSE_FRAMES,
-                                      PREROLL_FRAMES, CallState,
+                                      PREROLL_FRAMES,
+                                      UNFINISHED_FALLBACK_MS, CallState,
                                       Conversation)
 from voice_agent.events import EventBus
 from voice_agent.settings import CallSettings
@@ -43,6 +45,7 @@ class FakeSpeech:
     def __init__(self, heard: str = "") -> None:
         self.heard = heard
         self.turn_audio: list[np.ndarray] = []
+        self.probability = 1.0
         # Set by a test that holds every piece after the first.
         self.later_pieces_gate: asyncio.Event | None = None
         self._pieces = 0
@@ -52,9 +55,10 @@ class FakeSpeech:
         return FakeDetector()
 
     async def turn_probability(self, audio: np.ndarray) -> float:
-        """Record the audio of the turn, and call the turn finished."""
+        """Record the audio of the turn, and return the probability that
+        the test set."""
         self.turn_audio.append(audio)
-        return 1.0
+        return self.probability
 
     async def transcribe(self, _audio: np.ndarray) -> str:
         """Return the words that the test set."""
@@ -308,6 +312,45 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*asyncio.all_tasks() - {asyncio.current_task()})
         await self.conversation.run(frames_make([(False, 1)]))
         self.assertEqual(self.client.requests, [])
+
+
+    async def _silence_before_reply_ms(self, probability: float,
+                                       heard: str) -> float:
+        """Return the silence after which the reply to a turn plays."""
+        self.speech.probability = probability
+        self.speech.heard = heard
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        quiet_frames = PAUSE_FRAMES
+        while self.conversation.state is CallState.LISTENING:
+            await feed.feed([(False, 1)])
+            quiet_frames += 1
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+        return quiet_frames * FRAME_MS
+
+    async def test_a_finished_turn_ends_soon(self) -> None:
+        silence_ms = await self._silence_before_reply_ms(0.9, "That's all.")
+        self.assertGreaterEqual(silence_ms, END_MS)
+        self.assertLess(silence_ms, END_MS + FRAME_MS)
+
+    async def test_an_unsure_turn_waits_for_the_fallback(self) -> None:
+        silence_ms = await self._silence_before_reply_ms(0.3, "Maybe")
+        self.assertGreaterEqual(silence_ms, FALLBACK_MS)
+        self.assertLess(silence_ms, FALLBACK_MS + FRAME_MS)
+
+    async def test_a_turn_mid_sentence_waits_longer(self) -> None:
+        silence_ms = await self._silence_before_reply_ms(0.01, "It might")
+        self.assertGreaterEqual(silence_ms, UNFINISHED_FALLBACK_MS)
+        self.assertLess(silence_ms, UNFINISHED_FALLBACK_MS + FRAME_MS)
+
+    async def test_a_question_ends_the_turn_whatever_the_score(self) -> None:
+        silence_ms = await self._silence_before_reply_ms(0.01, "Are you there?")
+        self.assertLess(silence_ms, END_MS + FRAME_MS)
 
 
 if __name__ == "__main__":
