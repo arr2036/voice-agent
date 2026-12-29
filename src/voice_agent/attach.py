@@ -16,6 +16,8 @@ Keys on a call:
 - Ctrl-B hands the call back to the agent.
 - Ctrl-P pauses the agent, and resumes the agent.
 - Ctrl-C stops the call.
+- Ctrl-R plays the recording of every line of the transcript in order, and
+  Ctrl-R again stops the replay. A click on a line plays the line.
 - Escape goes back to the list of calls.
 
 Each key shows only while the key would change the call.
@@ -562,6 +564,7 @@ class CallScreen(Screen):
         Binding("ctrl+b", "audio('hand_back')", "Hand back", priority=True),
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
+        Binding("ctrl+r", "replay", "Replay", priority=True),
         Binding("escape", "back", "Calls")]
 
     def __init__(self, call_id: str) -> None:
@@ -574,6 +577,7 @@ class CallScreen(Screen):
         self._levels = {"input": 0.0, "output": 0.0, "is_speech": False}
         self._player: Process | None = None
         self._playing: TranscriptLine | None = None
+        self._is_replaying = False
         super().__init__()
 
     def compose(self) -> ComposeResult:
@@ -649,7 +653,7 @@ class CallScreen(Screen):
 
     def playback_toggle(self, line: TranscriptLine) -> None:
         """Plays the recording of `line`, or stops the recording when
-        `line` plays. Any other recording stops first."""
+        `line` plays. Any other playback, a replay included, stops first."""
         is_playing = line is self._playing
         self.playback_stop()
         if is_playing:
@@ -660,7 +664,34 @@ class CallScreen(Screen):
             self.notify("The recording of the line is not written yet, the "
                         "line is still playing on the call")
             return
-        self.run_worker(self._play(line), group="playback")
+        self._playback_run(self._play(line))
+
+    def action_replay(self) -> None:
+        """Plays the recording of every line in order, or stops the
+        replay."""
+        if self._is_replaying:
+            self.playback_stop()
+            return
+        self.playback_stop()
+        self._playback_run(self._replay())
+
+    def _playback_run(self, playback) -> None:
+        # One playback runs at a time, so a new playback stops the one
+        # before.
+        self.run_worker(playback, group="playback", exclusive=True)
+
+    async def _replay(self) -> None:
+        self._is_replaying = True
+        try:
+            # A line whose recording does not exist yet, such as the piece
+            # that plays on the call now, is left out.
+            for line in self.lines:
+                if line.audio_path is not None \
+                        and Path(line.audio_path).exists():
+                    line.scroll_visible()
+                    await self._play(line)
+        finally:
+            self._is_replaying = False
 
     async def _play(self, line: TranscriptLine) -> None:
         self._playing = line
@@ -670,15 +701,16 @@ class CallScreen(Screen):
                 *PLAYER, line.audio_path)
             await self._player.wait()
         finally:
+            # A stop cancels the playback here, and the player still plays.
+            if self._player is not None and self._player.returncode is None:
+                self._player.terminate()
             line.remove_class("-playing")
-            if self._playing is line:
-                self._playing = None
-                self._player = None
+            self._playing = None
+            self._player = None
 
     def playback_stop(self) -> None:
-        """Stops the recording that plays, if any."""
-        if self._player is not None and self._player.returncode is None:
-            self._player.terminate()
+        """Stops the recording that plays, and the replay, if any."""
+        self.workers.cancel_group(self, "playback")
 
     def on_unmount(self) -> None:
         """Stops the recording when the screen closes."""

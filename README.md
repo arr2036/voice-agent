@@ -102,6 +102,7 @@ Pass `--help` after a subcommand for the options of the subcommand.
 | Ctrl-B | Hand the call back to the agent. |
 | Ctrl-P | Pause or resume the agent. |
 | Ctrl-C | End the call. |
+| Ctrl-R | Replay the recording of every line of the transcript, in order. Ctrl-R again stops the replay. |
 | Escape | Go back to the list of calls. |
 
 Each key shows only while the key would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.

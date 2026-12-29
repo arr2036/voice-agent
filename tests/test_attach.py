@@ -300,6 +300,46 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             table.move_cursor(row=shown - 1)
             await self._rows_wait(pilot, table, shown + 1)
 
+    async def test_ctrl_r_replays_every_line_in_order(self) -> None:
+        folder = Path(self._folder.name)
+        played = folder / "played.txt"
+        lines = []
+        for seq in (16, 17, 18):
+            path = folder / f"{seq}.flac"
+            if seq != 17:
+                path.write_bytes(b"")
+            lines.append(TranscriptLine(Text(f"Line {seq}"), str(path)))
+        player = attach.PLAYER
+        self.addCleanup(setattr, attach, "PLAYER", player)
+        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallScreen)
+            screen = app.screen
+            for line in lines:
+                screen._line_add(line)
+            await pilot.pause()
+            # 1. The replay plays each recording in order, and leaves out
+            # the line whose recording does not exist yet. The player here
+            # notes the file and ends at once.
+            attach.PLAYER = ("sh", "-c", f'echo "$0" >> "{played}"')
+            await pilot.press("ctrl+r")
+            async with asyncio.timeout(5):
+                while screen._is_replaying or not played.exists():
+                    await pilot.pause()
+            self.assertEqual(played.read_text().split(),
+                             [str(folder / "16.flac"), str(folder / "18.flac")])
+            # 2. Ctrl-R during a replay stops the replay. tail -f plays until
+            # the screen stops the player.
+            attach.PLAYER = ("tail", "-f")
+            await pilot.press("ctrl+r")
+            async with asyncio.timeout(5):
+                while not lines[0].has_class("-playing"):
+                    await pilot.pause()
+            await pilot.press("ctrl+r")
+            async with asyncio.timeout(5):
+                while screen._is_replaying or lines[0].has_class("-playing"):
+                    await pilot.pause()
+
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
         # Each pause lets the app handle the connection and the file events
