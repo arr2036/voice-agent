@@ -64,6 +64,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(screen.query_one(Input).display)
             self.assertFalse(screen.check_action("stop", ()))
             self.assertFalse(screen.check_action("pause", ()))
+            self.assertFalse(screen.check_action("audio", ("take_over",)))
             await pilot.press("escape")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, CallScreen)
@@ -83,6 +84,17 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await call.closed.wait()
             while table.get_row_at(0)[1] != "ended":
                 await pilot.pause()
+
+    def test_the_audio_keys_show_only_when_the_keys_change_the_modes(
+            self) -> None:
+        screen = CallScreen("20261229T160000Z")
+        screen._state = "listening"
+        self.assertTrue(screen.check_action("audio", ("listen_in",)))
+        self.assertTrue(screen.check_action("audio", ("take_over",)))
+        self.assertFalse(screen.check_action("audio", ("hand_back",)))
+        screen._audio = {"input_mode": "agent+user", "output_mode": "user"}
+        self.assertFalse(screen.check_action("audio", ("take_over",)))
+        self.assertTrue(screen.check_action("audio", ("hand_back",)))
 
     @staticmethod
     async def _screen_workers_wait(screen) -> None:

@@ -10,9 +10,15 @@ shows no guidance box, and no keys that stop or pause the call.
 Keys on a call:
 
 - Enter sends the guidance in the box to the agent, as an `assist`.
+- Ctrl-L listens in: the user hears the call, and the agent talks.
+- Ctrl-T takes the call over: the user talks on the headset, and the agent
+  stays silent and follows the call.
+- Ctrl-B hands the call back to the agent.
 - Ctrl-P pauses the agent, and resumes the agent.
 - Ctrl-C stops the call.
-- Escape or Ctrl-L goes back to the list of calls.
+- Escape goes back to the list of calls.
+
+Each key shows only while the key would change the call.
 
 `voice-agent attach <call_id>` opens the call directly.
 """
@@ -33,6 +39,11 @@ from .events import time_parse
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
+
+# The input and output modes that each audio key switches to.
+_AUDIO_MODES = {"listen_in": ("agent+user", "agent"),
+                "take_over": ("agent+user", "user"),
+                "hand_back": ("agent", "agent")}
 
 # The events that change a `list` entry, which the list follows.
 _LIST_EVENTS = ["call", "state", "said", "audio", "assist_request", "assist"]
@@ -122,11 +133,14 @@ class CallSelectScreen(Screen):
 class CallScreen(Screen):
     """One call: the transcript, the meters, and the guidance box."""
 
+    # The keys have priority over the guidance box, which takes the focus.
     BINDINGS = [
-        Binding("ctrl+c", "stop", "Stop the call", priority=True),
+        Binding("ctrl+l", "audio('listen_in')", "Listen in", priority=True),
+        Binding("ctrl+t", "audio('take_over')", "Take over", priority=True),
+        Binding("ctrl+b", "audio('hand_back')", "Hand back", priority=True),
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
-        Binding("escape", "back", "Calls"),
-        Binding("ctrl+l", "back", "Calls", show=False, priority=True)]
+        Binding("ctrl+c", "stop", "Stop the call", priority=True),
+        Binding("escape", "back", "Calls")]
 
     def __init__(self, call_id: str) -> None:
         self.call_id = call_id
@@ -179,6 +193,7 @@ class CallScreen(Screen):
                     self._controls_hide()
             case "audio":
                 self._audio = event["audio"]
+                self.refresh_bindings()
         self._header_show()
         if self._started_at is None:
             return
@@ -194,10 +209,14 @@ class CallScreen(Screen):
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        """Leaves out the keys that steer the call once the call has
-        ended."""
-        if action in ("stop", "pause") and self._state == "ended":
+        """Leaves out the keys that steer the call once the call has ended,
+        and an audio key that would not change the modes."""
+        if action in ("stop", "pause", "audio") and self._state == "ended":
             return False
+        if action == "audio":
+            modes = _AUDIO_MODES[parameters[0]]
+            return modes != (self._audio["input_mode"],
+                             self._audio["output_mode"])
         return True
 
     def _header_show(self) -> None:
@@ -230,6 +249,12 @@ class CallScreen(Screen):
         if event.value.strip():
             await self._request("assist", text=event.value.strip())
         event.input.clear()
+
+    async def action_audio(self, name: str) -> None:
+        """Switches the audio modes: listen in, take over, or hand back."""
+        input_mode, output_mode = _AUDIO_MODES[name]
+        await self._request("assist", audio={"input_mode": input_mode,
+                                             "output_mode": output_mode})
 
     async def action_stop(self) -> None:
         """Stops the call."""
