@@ -138,13 +138,16 @@ class RtpSession(asyncio.DatagramProtocol):
     The session implements the audio side of the line interface: `frames()`
     for the audio of the other side, and `write()`, `clear()`,
     `is_playing`, and `underflows` for speech to the other side. The session
-    calls `on_drained` when the queued speech has all gone out.
+    calls `on_drained` when the queued speech has all gone out. With
+    `is_audio_kept`, `sent` keeps every sample that the session sent, at
+    `LINE_RATE`.
     """
 
-    def __init__(self, on_drained: Callable[[], None],
-                 meter: LevelMeter) -> None:
+    def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
+                 is_audio_kept: bool = False) -> None:
         self._on_drained = on_drained
         self._meter = meter
+        self.sent: list[np.ndarray] | None = [] if is_audio_kept else None
 
         self._loop: asyncio.AbstractEventLoop = None
         self._transport: asyncio.DatagramTransport = None
@@ -283,6 +286,8 @@ class RtpSession(asyncio.DatagramProtocol):
         for index in range(count):
             samples[index] = self._outgoing.popleft()
         self._send(samples)
+        if self.sent is not None:
+            self.sent.append(samples)
         self._meter.update(None, float(np.abs(samples).max()))
         if self._is_playing and not self._outgoing:
             self._is_playing = False

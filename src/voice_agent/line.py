@@ -29,7 +29,8 @@ from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
                     device_find, device_name)
 from .config import ConfigError, SipSettings, sip_password_read
 from .events import EventBus
-from .rtp import MediaAddress, RtpSession, sdp_answer_parse, sdp_offer
+from .rtp import (LINE_RATE, MediaAddress, RtpSession, sdp_answer_parse,
+                  sdp_offer)
 from .settings import AudioSettings, RequestError
 from .simulate import CallerLine, SimulatedSpeaker
 from .sip import SipAccount, SipCall, SipConnection, SipError
@@ -86,6 +87,12 @@ class AbstractLine(ABC):
     def rings(self) -> bool:
         """Whether the line rings the other person before the call starts."""
         return False
+
+    @property
+    def sent(self) -> tuple[int, list[np.ndarray]] | None:
+        """The rate and the audio that the line sent to the other person, for
+        a line that keeps the audio and codes the audio on the way out."""
+        return None
 
     async def answer_wait(self) -> None:
         """Return when the other person answers, or raise `LineFailure`.
@@ -255,7 +262,7 @@ class SipLine(AbstractLine):
         self._settings = settings
 
         self._connection = SipConnection(settings.proxy, settings.port)
-        self._rtp = RtpSession(on_drained, meter)
+        self._rtp = RtpSession(on_drained, meter, is_audio_kept)
         self._stack = contextlib.AsyncExitStack()
         self._call: SipCall | None = None
         self._media: MediaAddress | None = None
@@ -289,6 +296,10 @@ class SipLine(AbstractLine):
     @property
     def rings(self) -> bool:
         return True
+
+    @property
+    def sent(self) -> tuple[int, list[np.ndarray]] | None:
+        return None if self._rtp.sent is None else (LINE_RATE, self._rtp.sent)
 
     async def answer_wait(self) -> None:
         settings = self._settings

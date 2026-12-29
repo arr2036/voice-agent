@@ -249,7 +249,9 @@ class Call:
 
         The agent's audio and its pieces go in `.agent.wav` and
         `.agent.json`. The audio of the other person, as the speech detector
-        received the audio, goes in `.them.wav`.
+        received the audio, goes in `.them.wav`. A line that codes the
+        agent's audio on the way out, such as SIP, also gives `.line.wav`,
+        the audio exactly as the line sent the audio.
         """
         log_path = self.events.log_path
         recording = self.conversation.recording
@@ -262,6 +264,13 @@ class Call:
         wavfile.write(paths[".them.wav"], HEARING_RATE,
                       np.concatenate(heard) if heard
                       else np.zeros(0, dtype=np.float32))
+        sent = self.line.sent
+        if sent is not None:
+            rate, chunks = sent
+            paths[".line.wav"] = log_path.with_suffix(".line.wav")
+            wavfile.write(paths[".line.wav"], rate,
+                          np.concatenate(chunks) if chunks
+                          else np.zeros(0, dtype=np.float32))
         for path in paths.values():
             path.chmod(0o600)
 
