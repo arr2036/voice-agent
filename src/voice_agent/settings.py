@@ -95,6 +95,11 @@ def audio_settings_update(audio: AudioSettings, fields: dict,
     if fields.get("output_mode", audio.output_mode) not in OUTPUT_MODES:
         raise RequestError("audio.output_mode must be one of: "
                            + ", ".join(OUTPUT_MODES))
+    if fields.get("output_mode") == "agent+user":
+        # The line queues one voice, so two voices at once would need a
+        # mixer, which the daemon does not have yet.
+        raise RequestError("audio.output_mode agent+user is not supported "
+                           "yet")
     return dataclasses.replace(audio, **fields)
 
 

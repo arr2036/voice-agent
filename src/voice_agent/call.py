@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from .conversation import CallState, Conversation
 from .events import EventBus
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
+from .operator_audio import OperatorAudio, duplex_create
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
@@ -92,6 +93,8 @@ class Call:
         self.line: AbstractLine = None
         self._answer: asyncio.Task | None = None
         self._audio_task: asyncio.Task | None = None
+        self._operator: OperatorAudio | None = None
+        self._operator_stack = contextlib.AsyncExitStack()
         # The registry of the daemon replaces the check with one that refuses
         # the audio of this computer while another call holds the audio.
         self.local_audio_check: Callable[[Call, tuple[str, str]], None] = \
@@ -125,6 +128,7 @@ class Call:
 
     async def __aexit__(self, *exc) -> None:
         try:
+            await self._operator_stack.aclose()
             if self.conversation.state is not CallState.ENDED:
                 self.conversation.stop("daemon", "shutdown")
             if self.start.settings.audio.save:
@@ -153,7 +157,7 @@ class Call:
                     # A stop while the line rang: the call is over.
                     return
                 raise
-        agent = asyncio.create_task(self.conversation.run(self.line.frames()))
+        agent = asyncio.create_task(self.conversation.run(self._frames()))
         other = asyncio.create_task(self.line.hang_up_wait())
         try:
             done, _ = await asyncio.wait({agent, other},
@@ -164,6 +168,32 @@ class Call:
         finally:
             agent.cancel()
             other.cancel()
+
+    async def _frames(self) -> AsyncIterator[np.ndarray]:
+        """Yield the frames of the other person, which the user also hears
+        while the user listens in."""
+        async for frame in self.line.frames():
+            if self._operator is not None:
+                self._operator.other_hear(frame)
+            yield frame
+
+    async def _operator_update(self, audio: AudioSettings) -> None:
+        """Join the user to the call, or part the user from the call, as the
+        modes now need."""
+        is_needed = "user" in audio.input_mode or "user" in audio.output_mode
+        if is_needed and self._operator is None:
+            self._operator = await self._operator_stack.enter_async_context(
+                OperatorAudio(self.line, self._resources.speech, audio,
+                              duplex_create(audio), self._user_said))
+        elif is_needed:
+            self._operator.audio = audio
+        elif self._operator is not None:
+            self._operator = None
+            await self._operator_stack.aclose()
+
+    def _user_said(self, text: str) -> None:
+        self.events.publish("said", by="user", text=text)
+        self.conversation.notice(f"The user said to the other person: {text}")
 
     def _levels_publish(self) -> None:
         # Each audio block reports the peaks of the block. Every subscriber
@@ -274,6 +304,7 @@ class Call:
         # the change takes effect when the sentence that plays has finished.
         if not audio.is_agent_speaking:
             await self.conversation.playback_wait()
+        await self._operator_update(audio)
         self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
             "input_mode": audio.input_mode, "output_mode": audio.output_mode})
         message = mode_message(before, audio)
