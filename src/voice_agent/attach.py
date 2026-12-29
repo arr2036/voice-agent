@@ -29,12 +29,12 @@ starts the call and opens the call, and Escape goes back to the list.
 
 import argparse
 import asyncio
-import contextlib
 import functools
 from asyncio.subprocess import Process
 from pathlib import Path
 
 import sounddevice
+import watchfiles
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -643,8 +643,28 @@ class CallScreen(Screen):
         self.app.pop_screen()
 
 
+class WaitScreen(Screen):
+    """Shown while no daemon answers on the control socket."""
+
+    BINDINGS = [Binding("q", "app.quit", "Quit")]
+
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+        super().__init__()
+
+    def compose(self) -> ComposeResult:
+        """Lays out the reason, and what the screen waits for."""
+        yield Static(f"{self._reason}\n\nWaiting for the daemon on "
+                     f"{self.app.socket_path}. Start the daemon with "
+                     "voice-agent daemon, and the calls show here.",
+                     id="wait")
+        yield Footer()
+
+
 class AttachApp(App):
-    """Connects to the daemon as the user, and shows the calls."""
+    """Connects to the daemon as the user, and shows the calls. When no
+    daemon answers, or the daemon goes away, the app waits for the daemon
+    to create the control socket again, and then connects again."""
 
     TITLE = "voice-agent"
     # Ctrl-P pauses the agent, and the command palette would take Ctrl-P.
@@ -656,24 +676,52 @@ class AttachApp(App):
         self.socket_path = socket_path
 
         self.client: ControlClient = None
-        self._stack = contextlib.AsyncExitStack()
         super().__init__()
 
-    async def on_mount(self) -> None:
-        """Connects to the daemon, and shows the calls."""
-        try:
-            self.client = await self._stack.enter_async_context(
-                ControlClient("user", self.socket_path))
-        except ControlError as error:
-            self.exit(message=f"Exiting, {error}")
-            return
-        await self.push_screen(CallSelectScreen())
-        if self._call_id is not None:
-            await self.push_screen(CallScreen(self._call_id))
+    def on_mount(self) -> None:
+        """Starts connecting to the daemon."""
+        self.run_worker(self._connect_run(), exclusive=True,
+                        group="connection")
 
-    async def on_unmount(self) -> None:
-        """Closes the connection to the daemon."""
-        await self._stack.aclose()
+    async def _connect_run(self) -> None:
+        # Each pass of the loop is one connection to the daemon.
+        while True:
+            try:
+                async with ControlClient("user", self.socket_path) as client:
+                    self.client = client
+                    await self._screens_reset(CallSelectScreen())
+                    if self._call_id is not None:
+                        await self.push_screen(CallScreen(self._call_id))
+                        self._call_id = None
+                    await client.closed.wait()
+                reason = "The daemon closed the connection."
+            except ControlError as error:
+                reason = f"No daemon answers: {error}."
+            self.client = None
+            await self._screens_reset(WaitScreen(reason))
+            await self._socket_wait()
+
+    async def _screens_reset(self, screen: Screen) -> None:
+        # Every screen of the old connection goes, with the workers of the
+        # screen, which followed the calls on the old connection.
+        while len(self.screen_stack) > 1:
+            await self.pop_screen()
+        await self.push_screen(screen)
+
+    async def _socket_wait(self) -> None:
+        # The daemon creates the control socket once the daemon listens, so
+        # a socket that appears, or a stale socket that the daemon replaces,
+        # is the moment to connect again.
+        # File events name the resolved path, such as /private/var for
+        # /var on macOS, so both sides of the comparison are resolved.
+        socket_path = self.socket_path.resolve()
+        async for changes in watchfiles.awatch(self.socket_path.parent,
+                                               debounce=100):
+            if any(Path(path).resolve() == socket_path
+                   and change in (watchfiles.Change.added,
+                                  watchfiles.Change.modified)
+                   for change, path in changes):
+                return
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> None:

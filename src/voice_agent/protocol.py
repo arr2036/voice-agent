@@ -45,6 +45,8 @@ class ControlClient:
         # The stream of every call, while `calls_follow` runs.
         self._all_calls: asyncio.Queue | None = None
         self.version: str | None = None
+        # Set once the daemon has closed the connection.
+        self.closed = asyncio.Event()
 
     async def __aenter__(self) -> "ControlClient":
         try:
@@ -78,6 +80,7 @@ class ControlClient:
                 elif "call_id" in message and self._all_calls is not None:
                     self._all_calls.put_nowait(message)
         finally:
+            self.closed.set()
             # The daemon went away: every waiting request fails, and every
             # stream ends.
             for future in self._replies.values():

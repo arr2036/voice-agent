@@ -12,8 +12,9 @@ from textual.widgets import Checkbox, DataTable, Input, TextArea
 from rich.text import Text
 
 from voice_agent import attach
-from voice_agent.attach import (AttachApp, CallScreen, DeleteScreen, FactRow,
-                                NewCallScreen, TranscriptLine, to_address)
+from voice_agent.attach import (AttachApp, CallScreen, CallSelectScreen,
+                                DeleteScreen, FactRow, NewCallScreen,
+                                TranscriptLine, WaitScreen, to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -45,6 +46,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test() as pilot:
             await pilot.pause()
+            await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
             self.assertEqual(table.row_count, 1)
             self.assertEqual(table.get_row_at(0)[0], ENDED_CALL_ID)
@@ -78,6 +80,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_new_call_joins_the_list_by_itself(self) -> None:
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 1)
             call = FakeCall("20261229T160000Z", Path(self._folder.name))
@@ -202,6 +205,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         folder = Path(self._folder.name) / ENDED_CALL_ID
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 1)
             # 1. Enter on the dialog presses Cancel, which has the focus.
@@ -226,6 +230,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         await self.registry.run(call)
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test(notifications=True) as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 2)
             # The running call is first, under the cursor.
@@ -236,6 +241,43 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                                 for notification in app._notifications))
         call.end()
         await call.closed.wait()
+
+    async def test_attach_waits_for_the_daemon_and_connects_again(
+            self) -> None:
+        socket_path = Path(self._folder.name) / "later.sock"
+        app = AttachApp(socket_path=socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, WaitScreen)
+            # 1. A daemon starts, and the list of calls shows.
+            writers: list[asyncio.StreamWriter] = []
+
+            async def serve(reader, writer) -> None:
+                writers.append(writer)
+                await _serve(self.registry, reader, writer)
+
+            server = await asyncio.start_unix_server(serve,
+                                                     path=str(socket_path))
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            # 2. The daemon goes away, closing every connection, and attach
+            # waits again.
+            server.close()
+            for writer in writers:
+                writer.close()
+            await server.wait_closed()
+            await self._screen_wait(pilot, app, WaitScreen)
+
+    @staticmethod
+    async def _screen_wait(pilot, app, screen_class) -> None:
+        # Each pause lets the app handle the connection and the file events
+        # that have arrived.
+        try:
+            async with asyncio.timeout(10):
+                while not isinstance(app.screen, screen_class):
+                    await pilot.pause()
+        except TimeoutError as error:
+            raise AssertionError(f"still on {type(app.screen).__name__}, "
+                                 f"waiting for {screen_class.__name__}") \
+                from error
 
     @staticmethod
     async def _screen_workers_wait(screen) -> None:
