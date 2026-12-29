@@ -1,6 +1,6 @@
 """Terminal view of a call: the conversation as a log, and two level meters.
 
-The view subscribes to the `EventBus`, as the live page does, and prints one
+The view subscribes to the `EventBus` of the call, and prints one
 line for each event that a person follows the call by. The JSON log keeps
 every event, the debug events included.
 

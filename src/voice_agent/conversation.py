@@ -296,7 +296,7 @@ class Conversation:
         return self._brief.system_prompt()
 
     def debug(self, kind: str, **fields) -> None:
-        """Log a detail for diagnosis. The live page ignores the detail."""
+        """Log a detail for diagnosis."""
         self._events.publish("debug", detail=kind, **fields)
 
     @property

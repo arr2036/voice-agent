@@ -1,8 +1,8 @@
 """Practice call: the agent calls you, through the microphone and speakers.
 
 You play the other person. The agent follows the wrong-number brief from
-`scenarios.py`. The live page shows the transcript and the timings, and takes
-instructions for the agent.
+`scenarios.py`. The terminal shows the transcript, the timings, and the
+level meters.
 
 Run with headphones: without headphones, the microphone hears the agent, so
 pass --speakers, and the agent stops listening while the agent talks. The
@@ -17,12 +17,10 @@ microphone.
 import argparse
 import asyncio
 import faulthandler
-import secrets
 import sys
 from datetime import datetime, timezone
 
 import anthropic
-from aiohttp import web
 
 from .call import Call, CallResources
 from .console import CallConsole
@@ -30,7 +28,6 @@ from .line import LineSpec
 from .paths import CALLS_PATH
 from .scenarios import WRONG_NUMBER
 from .speech import DEFAULT_VOICE, SpeechEngine
-from .web import app_create
 
 
 # A call that takes longer than this to shut down prints where every thread
@@ -40,7 +37,6 @@ SHUTDOWN_LIMIT_S = 10
 
 async def _call_run(args: argparse.Namespace) -> None:
     call_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    token = secrets.token_urlsafe(16)
     spec = LineSpec("simulated" if args.simulate else "local",
                     microphone=args.mic, speaker=args.speaker,
                     is_separate=args.separate, is_half_duplex=args.speakers)
@@ -55,12 +51,7 @@ async def _call_run(args: argparse.Namespace) -> None:
             Call(call_id, WRONG_NUMBER, spec,
                  CallResources(speech, client, CALLS_PATH),
                  is_audio_saved) as call:
-        runner = web.AppRunner(app_create(call.conversation, call.events,
-                                          token))
-        await runner.setup()
-        await web.TCPSite(runner, "127.0.0.1", args.port).start()
-        print(f"Live page: http://127.0.0.1:{args.port}/?token={token}\n"
-              f"Log: {call.events.log_path}", file=sys.stderr)
+        print(f"Log: {call.events.log_path}", file=sys.stderr)
         if not args.simulate:
             print("Say hello to start. Ctrl-C ends the call.",
                   file=sys.stderr)
@@ -69,7 +60,6 @@ async def _call_run(args: argparse.Namespace) -> None:
                 await call.run()
         finally:
             faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
-            await runner.cleanup()
             print(f"Speaker dropouts: {call.line.underflows}",
                   file=sys.stderr)
     if is_audio_saved:
@@ -107,8 +97,6 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
                              "with the speaker at full quality")
     parser.add_argument("--http1", action="store_true",
                         help="use HTTP/1.1 for the Claude API")
-    parser.add_argument("--port", type=int, default=8765,
-                        help="port of the live page (default: 8765)")
     args = parser.parse_args(argv)
     try:
         asyncio.run(_call_run(args))
