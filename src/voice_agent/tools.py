@@ -1,0 +1,117 @@
+"""The tools of the agent on a call, as the Claude API takes the tools."""
+
+from .keypad import KEYS
+
+# The codes with which the agent can end a call, as the `stop` event reports
+# the codes.
+END_CALL_CODES = ("completed", "not_completed", "voicemail")
+
+# The modes in which the agent can ask for help, as `assist_request` events
+# report the modes.
+ASSIST_MODES = ("text", "listen_in", "take_over")
+
+# The agent asks a person for help with this tool, when the brief allows.
+# The tool needs no result: an answer arrives as guidance.
+ASSIST_TOOL = {
+    "name": "user_assist_request",
+    "description": ("Ask a person for help during the call. text: ask for "
+                    "facts or a decision, and keep the other person on the "
+                    "line. listen_in: a person listens while you carry on. "
+                    "take_over: a person speaks instead of you, after you "
+                    "tell the other person in the same reply."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": list(ASSIST_MODES)},
+            "reason": {"type": "string",
+                       "description": "Why you ask, for the person"},
+            "needed": {"type": "array", "items": {"type": "string"},
+                       "description": ("text mode: each fact you need, "
+                                       "named as a short description")},
+        },
+        "required": ["mode", "reason", "needed"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+# The agent ends the call with this tool. The call ends when the reply that
+# carries the tool call has finished playing, so that the goodbye is heard.
+END_CALL_TOOL = {
+    "name": "end_call",
+    "description": ("Hang up the phone. Use in the same reply as your "
+                     "goodbye, after the goal is done or the other person "
+                     "says goodbye."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "enum": list(END_CALL_CODES),
+                     "description": ("completed: the goal is met. "
+                                     "not_completed: the goal cannot be met. "
+                                     "voicemail: an answering machine or "
+                                     "voicemail answered.")},
+            "reason": {"type": "string",
+                       "description": "Why the call is over"},
+        },
+        "required": ["code", "reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+
+PRESS_KEYS_TOOL = {
+    "name": "press_keys",
+    "description": ("Press keys on the phone keypad, to answer an automated "
+                     "phone menu, such as 'press 1 for English', or to enter "
+                     "a number that a menu asks for. Write no text before "
+                     "the call: a menu hears any text as an answer."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "keys": {"type": "string",
+                     "description": ("The keys to press, in order: digits, "
+                                     "*, #, and A to D, at most 32 keys")},
+            "reason": {"type": "string",
+                       "description": "What the keys choose"},
+        },
+        "required": ["keys", "reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+STAY_SILENT_TOOL = {
+    "name": "stay_silent",
+    "description": ("Say nothing this turn: the other side is an automated "
+                     "menu, a recording, or hold music, which cannot hear "
+                     "you, and asks nothing that keys answer. Write no text "
+                     "before the call."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "reason": {"type": "string",
+                       "description": "What the other side is"},
+        },
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+    "eager_input_streaming": True,
+}
+
+# The tools for an automated menu, a recording, or hold music. While the last
+# turn of the agent called one of these tools, the call is in a menu.
+MENU_TOOLS = ("press_keys", "stay_silent")
+
+# The most keys that one press_keys or assist presses.
+KEYS_MAX = 32
+
+
+def keys_check(keys) -> bool:
+    """Whether `keys` are keys of the keypad that one press may hold."""
+    return isinstance(keys, str) and 0 < len(keys) <= KEYS_MAX \
+        and all(key in KEYS for key in keys)

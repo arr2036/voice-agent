@@ -27,8 +27,7 @@ import numpy as np
 
 from .audio import LevelMeter
 from .brief import CallBrief
-from .conversation import (DEFAULT_MODEL, KEYS_MAX, MODELS, CallState,
-                           Conversation, keys_check)
+from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
 from .events import EventBus
 from .keypad import KEYS
 from .config import SipSettings
@@ -39,6 +38,7 @@ from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
+from .tools import KEYS_MAX, keys_check
 
 
 def _local_audio_free(_call: "Call", _modes: tuple[str, str]) -> None:

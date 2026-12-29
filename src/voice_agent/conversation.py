@@ -22,12 +22,14 @@ from .brief import CallBrief
 from .chunker import SpeechChunker, pause_after
 from .events import EventBus
 from .history import History
-from .keypad import KEYS
 from .music import HoldTracker, is_music
 from .pronunciation import pronunciation_fix
 from .recordings import CallRecordings
 from .settings import CallSettings
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
+from .tools import (ASSIST_MODES, ASSIST_TOOL, END_CALL_CODES, END_CALL_TOOL,
+                    MENU_TOOLS, PRESS_KEYS_TOOL, STAY_SILENT_TOOL,
+                    keys_check)
 from .turn import PauseDetector, TurnEvent
 
 # If the model refuses, the API runs the same request on a fallback model
@@ -83,10 +85,6 @@ PREROLL_FRAMES = 10
 # How a system message names the sender of each instruction.
 _SUPERVISORS = {"user": "the user", "claude": "Claude", "daemon": "the daemon"}
 
-# The codes with which the agent can end a call, as the `stop` event reports
-# the codes.
-END_CALL_CODES = ("completed", "not_completed", "voicemail")
-
 # The user message of a prompted reply, which answers no turn of the other
 # person.
 NOTHING_SAID = "(The other person has said nothing since your last reply.)"
@@ -108,112 +106,6 @@ NOTHING_SPOKEN = CUT_MARK.strip()
 HOLD_NOTICE = ("Hold music is playing, so you are on hold. Recorded "
                "announcements may play over the music. Use stay_silent for "
                "a recording, and answer when a person greets you.")
-
-# The modes in which the agent can ask for help, as `assist_request` events
-# report the modes.
-ASSIST_MODES = ("text", "listen_in", "take_over")
-
-# The agent asks a person for help with this tool, when the brief allows.
-# The tool needs no result: an answer arrives as guidance.
-ASSIST_TOOL = {
-    "name": "user_assist_request",
-    "description": ("Ask a person for help during the call. text: ask for "
-                    "facts or a decision, and keep the other person on the "
-                    "line. listen_in: a person listens while you carry on. "
-                    "take_over: a person speaks instead of you, after you "
-                    "tell the other person in the same reply."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "mode": {"type": "string", "enum": list(ASSIST_MODES)},
-            "reason": {"type": "string",
-                       "description": "Why you ask, for the person"},
-            "needed": {"type": "array", "items": {"type": "string"},
-                       "description": ("text mode: each fact you need, "
-                                       "named as a short description")},
-        },
-        "required": ["mode", "reason", "needed"],
-        "additionalProperties": False,
-    },
-    "strict": True,
-    "eager_input_streaming": True,
-}
-
-# The agent ends the call with this tool. The call ends when the reply that
-# carries the tool call has finished playing, so that the goodbye is heard.
-END_CALL_TOOL = {
-    "name": "end_call",
-    "description": ("Hang up the phone. Use in the same reply as your "
-                     "goodbye, after the goal is done or the other person "
-                     "says goodbye."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "code": {"type": "string", "enum": list(END_CALL_CODES),
-                     "description": ("completed: the goal is met. "
-                                     "not_completed: the goal cannot be met. "
-                                     "voicemail: an answering machine or "
-                                     "voicemail answered.")},
-            "reason": {"type": "string",
-                       "description": "Why the call is over"},
-        },
-        "required": ["code", "reason"],
-        "additionalProperties": False,
-    },
-    "strict": True,
-    "eager_input_streaming": True,
-}
-
-
-PRESS_KEYS_TOOL = {
-    "name": "press_keys",
-    "description": ("Press keys on the phone keypad, to answer an automated "
-                     "phone menu, such as 'press 1 for English', or to enter "
-                     "a number that a menu asks for. The keys go out after "
-                     "the words of the same reply."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "keys": {"type": "string",
-                     "description": ("The keys to press, in order: digits, "
-                                     "*, #, and A to D, at most 32 keys")},
-            "reason": {"type": "string",
-                       "description": "What the keys choose"},
-        },
-        "required": ["keys", "reason"],
-        "additionalProperties": False,
-    },
-    "strict": True,
-    "eager_input_streaming": True,
-}
-
-STAY_SILENT_TOOL = {
-    "name": "stay_silent",
-    "description": ("Say nothing this turn: the other side is an automated "
-                     "menu, a recording, or hold music, which cannot hear "
-                     "you, and asks nothing that keys answer."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "reason": {"type": "string",
-                       "description": "What the other side is"},
-        },
-        "required": ["reason"],
-        "additionalProperties": False,
-    },
-    "strict": True,
-    "eager_input_streaming": True,
-}
-
-# The most keys that one press_keys or assist presses.
-KEYS_MAX = 32
-
-
-def keys_check(keys) -> bool:
-    """Whether `keys` are keys of the keypad that one press may hold."""
-    return isinstance(keys, str) and 0 < len(keys) <= KEYS_MAX \
-        and all(key in KEYS for key in keys)
-
 
 async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
     yield chunk
@@ -240,7 +132,8 @@ class Reply:
 
     def __init__(self, conversation: "Conversation",
                  audio: np.ndarray | None, instructions: list[str],
-                 hold: HoldTracker | None = None) -> None:
+                 hold: HoldTracker | None = None,
+                 is_menu: bool = False) -> None:
         self._conversation = conversation
         self._hold = hold
         self._loop = asyncio.get_running_loop()
@@ -270,7 +163,7 @@ class Reply:
             else asyncio.create_task(self._music_check(hold.window()))
         self.turn_known = asyncio.Event()
         self.heard_known = asyncio.Event()
-        self.task = asyncio.create_task(self._run(audio))
+        self.task = asyncio.create_task(self._run(audio, is_menu))
 
     @property
     def is_question(self) -> bool:
@@ -280,7 +173,7 @@ class Reply:
     def _mark(self, name: str) -> None:
         self.times.setdefault(name, self._loop.time())
 
-    async def _run(self, audio: np.ndarray) -> None:
+    async def _run(self, audio: np.ndarray, is_menu: bool) -> None:
         conversation = self._conversation
         try:
             # 1. Ask the turn model whether the speaker sounds finished. A
@@ -315,27 +208,9 @@ class Reply:
             self._mark("ask")
 
             # 5. Stream the reply, and render each piece as the piece arrives.
-            chunker = SpeechChunker(
-                openers=conversation.speech.opener_words)
-            async with conversation.claude_stream(
-                    max_tokens=1024, system=conversation.system,
-                    messages=conversation.messages_for(self.heard,
-                                                       self.instructions),
-                    tools=conversation.tools) as stream:
-                async for text in stream.text_stream:
-                    self._mark("first_word")
-                    if not await self._heard_confirm():
-                        return
-                    conversation.debug("claude_text", text=text,
-                                       at=self._elapsed())
-                    self.text += text
-                    for piece in chunker.push(text):
-                        await self._speak(piece)
-                message = await stream.get_final_message()
-            if not await self._heard_confirm():
+            message = await self._stream(is_menu)
+            if message is None:
                 return
-            for piece in chunker.flush():
-                await self._speak(piece)
             match message.stop_reason:
                 case "tool_use":
                     self._tools_find(message)
@@ -350,6 +225,49 @@ class Reply:
             self.heard_known.set()
             conversation.speech.turn_end(self)
             self.chunks.put_nowait(None)
+
+    async def _stream(self, is_menu: bool):
+        """Stream the reply from Claude, render the speech, and return the
+        final message, or None for a turn that was music.
+
+        A menu hears any words as an answer, and Claude can write a note to
+        itself before a tool call, such as "None of the options match, so".
+        In a menu, the pieces wait for the whole reply, and a reply that
+        calls a tool of `MENU_TOOLS` says nothing.
+        """
+        conversation = self._conversation
+        chunker = SpeechChunker(openers=conversation.speech.opener_words)
+        held: list[str] = []
+        async with conversation.claude_stream(
+                max_tokens=1024, system=conversation.system,
+                messages=conversation.messages_for(self.heard,
+                                                   self.instructions),
+                tools=conversation.tools) as stream:
+            async for text in stream.text_stream:
+                self._mark("first_word")
+                if not await self._heard_confirm():
+                    return None
+                conversation.debug("claude_text", text=text,
+                                   at=self._elapsed())
+                self.text += text
+                for piece in chunker.push(text):
+                    if is_menu:
+                        held.append(piece)
+                    else:
+                        await self._speak(piece)
+            message = await stream.get_final_message()
+        if not await self._heard_confirm():
+            return None
+        pieces = held + list(chunker.flush())
+        if is_menu and any(block.type == "tool_use"
+                           and block.name in MENU_TOOLS
+                           for block in message.content):
+            if self.text:
+                conversation.debug("menu_text_dropped", text=self.text)
+            pieces = []
+        for piece in pieces:
+            await self._speak(piece)
+        return message
 
     async def _music_check(self, window: np.ndarray) -> bool:
         conversation = self._conversation
@@ -557,7 +475,8 @@ class Conversation:
                     and not self._pause_detector.has_speech)
         if is_ready:
             self._want_reply = False
-            self._commit(Reply(self, None, list(self._instructions)))
+            self._commit(Reply(self, None, list(self._instructions),
+                               is_menu=self._is_menu))
 
     async def playback_wait(self) -> None:
         """Return when no reply plays."""
@@ -668,7 +587,7 @@ class Conversation:
         self._reply_drop()
         self._reply = Reply(self, np.concatenate(self._frames),
                             list(self._instructions),
-                            self._speech_detector.hold)
+                            self._speech_detector.hold, self._is_menu)
 
     def _reply_drop(self) -> None:
         if self._reply is not None:
@@ -707,6 +626,14 @@ class Conversation:
         if self._pause_detector.silence_ms >= end_ms:
             self._commit(reply)
             self._reply = None
+
+    @property
+    def _is_menu(self) -> bool:
+        """Whether the other side is an automated menu, a recording, or hold
+        music: the last turn of the agent called a tool of `MENU_TOOLS`, or
+        the call is on hold."""
+        return bool(self._history.last_tool_names & set(MENU_TOOLS)) \
+            or self._speech_detector.hold.is_on_hold
 
     @property
     def _is_last_reply_cut(self) -> bool:

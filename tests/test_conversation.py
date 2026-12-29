@@ -637,6 +637,46 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         feed.end()
         await run
 
+    async def _menu_enter(self, speaker: "FakeSpeaker") -> None:
+        """Make the agent stay silent for a recording, which puts the call
+        in a menu."""
+        self.conversation.speaker = speaker
+        self.client = FakeClient("")
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="stay_silent",
+            input={"reason": "A recording"})
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("A recording plays.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+
+    async def test_in_a_menu_a_reply_that_presses_keys_says_nothing(
+            self) -> None:
+        speaker = FakeSpeaker()
+        await self._menu_enter(speaker)
+        # Claude writes a note to itself before the tool call.
+        self.client._text = "None of the options match, so"
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_2", name="press_keys",
+            input={"keys": "4", "reason": "Anything else"})
+        self.conversation.instruct("For anything else, press 4.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        self.assertNotIn("said", self._types())
+        self.assertEqual(speaker.keys, ["4"])
+
+    async def test_in_a_menu_a_reply_of_words_is_spoken(self) -> None:
+        await self._menu_enter(FakeSpeaker())
+        # A person answers, and the agent answers in words.
+        self.client._text = "Hi, I'm calling about an order."
+        self.client.tool_use = None
+        self.conversation.instruct("A person says hello.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        said = [event["text"] for event in self.events.backlog
+                if event["type"] == "said" and event["by"] == "agent"]
+        self.assertEqual(" ".join(said), "Hi, I'm calling about an order.")
+
     async def test_a_silent_reply_is_not_a_cut_reply(self) -> None:
         self.client = FakeClient("")
         self.client.tool_use = SimpleNamespace(
