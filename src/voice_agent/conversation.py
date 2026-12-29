@@ -185,7 +185,6 @@ class Reply:
         self.chunks: asyncio.Queue = asyncio.Queue()
         self.turn_known = asyncio.Event()
         self.heard_known = asyncio.Event()
-        self.go = asyncio.Event()
         self.task = asyncio.create_task(self._run(audio))
 
     @property
@@ -214,10 +213,10 @@ class Reply:
                     len(audio) * 1000 / HEARING_RATE))
                 return
 
-            # 3. A speaker who sounds unfinished gets until the fallback
-            # silence (step 1) before the agent asks Claude.
-            if self.turn_probability < SPEECH_THRESHOLD and not self.is_question:
-                await self.go.wait()
+            # 3. Ask Claude at once, whether or not the speaker sounds
+            # finished, so that Claude thinks while the agent waits for the
+            # end of the turn. Only the playback waits for the end of the
+            # turn, and a speaker who carries on drops the reply.
             self._mark("ask")
 
             # 4. Stream the reply, and render each piece as the piece arrives.
@@ -472,7 +471,6 @@ class Conversation:
     def _commit(self) -> None:
         reply, self._reply = self._reply, None
         reply.times["commit"] = asyncio.get_running_loop().time()
-        reply.go.set()
         self._turn_reset()
         self._playing = reply
         self._spoken = []
@@ -571,7 +569,9 @@ class Conversation:
                 return None
             return round((times[end] - times[start]) * 1000)
 
-        self._events.publish("latency", said_seq=reply.said_seq, latency_ms={
+        self._events.publish("latency", said_seq=reply.said_seq,
+                             turn_probability=round(reply.turn_probability, 2),
+                             latency_ms={
             "first_sound": round((times["played"] - speech_end) * 1000),
             "turn": step_ms("pause", "turn"),
             "transcribe": step_ms("turn", "heard"),
