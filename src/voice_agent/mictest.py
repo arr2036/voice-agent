@@ -57,7 +57,7 @@ async def _call_run(args: argparse.Namespace) -> None:
             print("Say hello to start. Ctrl-C ends the call.",
                   file=sys.stderr)
         try:
-            async with CallConsole(call.events, call.meter, call.line.names):
+            async with CallConsole(call.events, call.line.names):
                 await call.run()
         finally:
             faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)

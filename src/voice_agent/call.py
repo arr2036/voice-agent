@@ -29,7 +29,8 @@ from .brief import CallBrief
 from .conversation import CallState, Conversation
 from .events import EventBus
 from .line import AbstractLine, LineContext, line_create
-from .settings import CallSettings
+from .settings import (AudioSettings, CallSettings, RequestError,
+                       audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 
 
@@ -98,6 +99,7 @@ class Call:
                 self._resources.speech, self.events, start.settings.audio,
                 start.settings.audio.save))
             await self._stack.enter_async_context(self.line)
+            self.meter.on_change = self._levels_publish
         except BaseException:
             await self._stack.aclose()
             raise
@@ -127,6 +129,84 @@ class Call:
             agent.cancel()
             other.cancel()
 
+    def _levels_publish(self) -> None:
+        # Each audio block reports the peaks of the block. Every subscriber
+        # combines the peaks at the resolution and rate that the subscriber
+        # asked for, so the peaks go out unchanged.
+        input_peak, output_peak = self.meter.read()
+        self.events.publish_transient(
+            "levels", input=round(input_peak, 4), output=round(output_peak, 4),
+            is_speech=self.conversation.is_speech)
+
+    def assist(self, by: str, request: dict) -> int:
+        """Apply an `assist` command, and return the `seq` of the `assist`
+        event.
+
+        `request` holds the fields of the command after `call_id`. Every
+        field is checked before any change, so a refused command changes
+        nothing.
+        """
+        fields_check(request, ("assist_id", "text", "brief", "audio",
+                               "debug"))
+        assist_id = request.get("assist_id")
+        text = request.get("text")
+        if not any(request.get(name) is not None
+                   for name in ("text", "brief", "audio", "debug")):
+            raise RequestError("assist needs text, brief, audio, or debug")
+        if assist_id is not None and not any(
+                event["type"] == "assist_request"
+                and event["assist_id"] == assist_id
+                for event in self.events.backlog):
+            raise RequestError(f'unknown assist "{assist_id}"')
+        if text is not None and not isinstance(text, str):
+            raise RequestError("text has the wrong type")
+        brief = brief_update(self.start.brief, request["brief"]) \
+            if request.get("brief") is not None else None
+        audio = audio_settings_update(self.start.settings.audio,
+                                      request["audio"], is_running=True) \
+            if request.get("audio") is not None else None
+        debug = request.get("debug")
+        if debug is not None and not isinstance(debug, bool):
+            raise RequestError("debug has the wrong type")
+
+        seq = self.events.publish(
+            "assist", by=by, assist_id=assist_id, text=text,
+            brief=request.get("brief"), audio=request.get("audio"),
+            debug=debug)
+        if brief is not None:
+            self.start.brief = brief
+            self.conversation.brief = brief
+        if text:
+            self.conversation.instruct(text, by)
+        if audio is not None:
+            self._audio_set(audio, by, seq)
+        if debug is not None:
+            self.start.settings.debug = debug
+            if debug:
+                # The first speech event after the switch states the
+                # detector's state, so that the event is not read as a change.
+                self.events.publish(
+                    "speech", is_speech=self.conversation.is_speech,
+                    probability=round(self.conversation.speech_probability, 2))
+        return seq
+
+    def _audio_set(self, audio: AudioSettings, by: str, assist_seq: int) \
+            -> None:
+        modes_before = (self.start.settings.audio.input_mode,
+                        self.start.settings.audio.output_mode)
+        self.start.settings.audio = audio
+        if (audio.input_mode, audio.output_mode) != modes_before:
+            self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
+                "input_mode": audio.input_mode,
+                "output_mode": audio.output_mode})
+
+    @property
+    def is_local_audio_used(self) -> bool:
+        """Whether the call uses the audio of this computer."""
+        audio = self.start.settings.audio
+        return self.start.to.startswith("local:") \
+            or "user" in audio.input_mode or "user" in audio.output_mode
+
     def stop(self, by: str, code: str, reason: str = "") -> int | None:
         """End the call, and return the `seq` of the `stop` event, or None
         if the call had already ended."""
@@ -152,3 +232,43 @@ class Call:
                       else np.zeros(0, dtype=np.float32))
         for path in paths.values():
             path.chmod(0o600)
+
+
+def call_summary(call_id: str, events: list[dict]) -> dict:
+    """Return the `list` entry of a call, from the events of the call.
+
+    The same events give the entry of a running call, from the event bus,
+    and of an ended call, from the log, so the two cannot disagree. A log
+    from before the `call` event existed gives null for `to` and `goal`.
+    """
+    summary = {"call_id": call_id, "to": None, "state": "listening",
+               "start_time": events[0]["time"] if events else None,
+               "end_time": None, "goal": None,
+               "audio": {"input_mode": "agent", "output_mode": "agent"},
+               "assist_open": [], "last_said": None}
+    assist_open: dict[int, dict] = {}
+    for event in events:
+        match event["type"]:
+            case "call":
+                summary["to"] = event["to"]
+                summary["goal"] = event["brief"]["goal"]
+                summary["audio"] = {name: event["audio"][name]
+                                    for name in ("input_mode", "output_mode")}
+            case "state":
+                summary["state"] = event["state"]
+                if event["state"] == "ended":
+                    summary["end_time"] = event["time"]
+            case "audio":
+                summary["audio"] = dict(event["audio"])
+            case "assist_request" if event["mode"] == "text":
+                assist_open[event["assist_id"]] = {
+                    name: event[name]
+                    for name in ("assist_id", "mode", "reason", "needed")}
+            case "assist" if event["assist_id"] is not None:
+                assist_open.pop(event["assist_id"], None)
+            case "said":
+                summary["last_said"] = {"by": event["by"],
+                                        "text": event["text"]}
+    if summary["state"] != "ended":
+        summary["assist_open"] = list(assist_open.values())
+    return summary

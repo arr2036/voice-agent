@@ -313,17 +313,20 @@ class SpeechDetector:
         self._context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
         self.is_speech = False
         self.has_changed = False
+        self.probability = 0.0
 
     async def push(self, frame: np.ndarray) -> float:
         """Return how likely `frame` is to contain speech, from 0 to 1.
 
-        `is_speech` then says whether the frame counts as speech, and
-        `has_changed` whether `is_speech` differs from the frame before.
+        `is_speech` then says whether the frame counts as speech,
+        `has_changed` whether `is_speech` differs from the frame before, and
+        `probability` holds the return value.
         """
         probability = await self._run(self._probability, frame)
         is_speech = probability >= self._threshold
         self.has_changed = is_speech != self.is_speech
         self.is_speech = is_speech
+        self.probability = probability
         return probability
 
     def _probability(self, frame: np.ndarray) -> float:

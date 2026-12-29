@@ -332,6 +332,27 @@ class Conversation:
         self._state = CallState.LISTENING
 
     @property
+    def brief(self) -> CallBrief:
+        """The brief that the agent follows. `assist` can replace the brief
+        during the call."""
+        return self._brief
+
+    @brief.setter
+    def brief(self, brief: CallBrief) -> None:
+        self._brief = brief
+
+    @property
+    def is_speech(self) -> bool:
+        """Whether the latest frame from the other person counts as speech."""
+        return self._speech_detector.is_speech
+
+    @property
+    def speech_probability(self) -> float:
+        """The speech probability of the latest frame from the other
+        person."""
+        return self._speech_detector.probability
+
+    @property
     def system(self) -> str:
         """The system prompt for the conversation model."""
         return self._brief.system_prompt()

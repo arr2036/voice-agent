@@ -4,23 +4,22 @@ The view subscribes to the `EventBus` of the call, and prints one
 line for each event that a person follows the call by. The JSON log keeps
 every event, the debug events included.
 
-The meters stay below the log. The audio callbacks report each block to a
-`LevelMeter`, and each report redraws the meters. Because the callbacks
-report every 32 ms, a redraw happens at most every `REDRAW_INTERVAL_S`, and
-the meters show the loudest sample since the previous redraw.
+The meters stay below the log. The call publishes a `levels` event for each
+block of audio, and each event redraws the meters. Because a block lasts
+32 ms, a redraw happens at most every `REDRAW_INTERVAL_S`, and the meters
+show the loudest sample since the previous redraw.
 """
 
 import asyncio
 import contextlib
-from datetime import datetime
 import math
 import time
+from datetime import datetime
 
 from rich.console import Console, Group
 from rich.live import Live
 from rich.text import Text
 
-from .audio import LevelMeter
 from .events import EventBus, time_parse
 
 REDRAW_INTERVAL_S = 0.05
@@ -106,10 +105,8 @@ def log_text(event: dict, seconds: float) -> Text | None:
 class CallConsole:
     """Shows the log and the meters of one call, from entry to exit."""
 
-    def __init__(self, events: EventBus, meter: LevelMeter,
-                 devices: tuple[str, str]) -> None:
+    def __init__(self, events: EventBus, devices: tuple[str, str]) -> None:
         self._events = events
-        self._meter = meter
         self._devices = devices
 
         self._console = Console(stderr=True)
@@ -118,7 +115,7 @@ class CallConsole:
         self._task: asyncio.Task = None
         self._state = "starting"
         self._is_speech = False
-        self._peaks = (0.0, 0.0)
+        self._peaks = [0.0, 0.0]
         self._redrawn_at = 0.0
         self._started_at: datetime = None
 
@@ -126,13 +123,11 @@ class CallConsole:
         self._live = Live(self._render(), console=self._console,
                           auto_refresh=False, redirect_stderr=True)
         self._live.start()
-        self._meter.on_change = self._levels_changed
         self._queue = self._events.subscribe()
         self._task = asyncio.create_task(self._run())
         return self
 
     async def __aexit__(self, *exc) -> None:
-        self._meter.on_change = None
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._task
@@ -142,23 +137,27 @@ class CallConsole:
     async def _run(self) -> None:
         while True:
             event = await self._queue.get()
+            if event["type"] == "levels":
+                self._levels_add(event)
+                continue
             if self._started_at is None:
                 self._started_at = time_parse(event["time"])
-            match event["type"]:
-                case "state":
-                    self._state = event["state"]
-                case "speech":
-                    self._is_speech = event["is_speech"]
+            if event["type"] == "state":
+                self._state = event["state"]
             elapsed = time_parse(event["time"]) - self._started_at
             line = log_text(event, elapsed.total_seconds())
             if line:
                 self._live.console.print(line)
             self._redraw()
 
-    def _levels_changed(self) -> None:
+    def _levels_add(self, event: dict) -> None:
+        # The meters show the loudest sample since the previous redraw.
+        self._peaks = [max(self._peaks[0], event["input"]),
+                       max(self._peaks[1], event["output"])]
+        self._is_speech = event["is_speech"]
         if time.monotonic() - self._redrawn_at >= REDRAW_INTERVAL_S:
-            self._peaks = self._meter.read()
             self._redraw()
+            self._peaks = [0.0, 0.0]
 
     def _redraw(self) -> None:
         self._live.update(self._render(), refresh=True)

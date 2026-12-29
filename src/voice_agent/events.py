@@ -58,6 +58,12 @@ class EventBus:
         return self._log_path
 
     @property
+    def backlog(self) -> list[dict]:
+        """Every logged event so far, oldest first. Callers must not change
+        the list."""
+        return self._backlog
+
+    @property
     def seq(self) -> int:
         """The `seq` of the newest event, or 0 before the first event."""
         return len(self._backlog)
