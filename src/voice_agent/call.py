@@ -173,7 +173,12 @@ class Call:
                                          return_when=asyncio.FIRST_COMPLETED)
             if other in done:
                 self.conversation.stop("other", "hung_up")
-            await agent
+                # The agent sees the end of the call at the next frame, and
+                # no frame arrives once the other person has hung up.
+                agent.cancel()
+                await asyncio.wait({agent})
+            else:
+                await agent
         finally:
             agent.cancel()
             other.cancel()

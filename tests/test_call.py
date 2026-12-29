@@ -1,9 +1,17 @@
-"""Tests for what the daemon tells the agent when the audio modes change."""
+"""Tests for the call: the end of a call, and what the daemon tells the
+agent when the audio modes change."""
 
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 
-from voice_agent.call import mode_message
-from voice_agent.settings import AudioSettings
+from voice_agent.brief import CallBrief
+from voice_agent.call import Call, CallResources, CallStart, mode_message
+from voice_agent.conversation import Conversation
+from voice_agent.settings import AudioSettings, CallSettings
+
+from test_conversation import FakeClient, FakeSpeaker, FakeSpeech
 
 
 def _modes(input_mode: str, output_mode: str) -> AudioSettings:
@@ -30,3 +38,49 @@ class ModeMessageTest(unittest.TestCase):
     def test_no_message_when_nothing_changes_for_the_agent(self) -> None:
         self.assertIsNone(mode_message(_modes("agent+user", "agent"),
                                        _modes("agent", "agent")))
+
+
+class SilentLine:
+    """A line whose other person hangs up, after which no audio arrives, as
+    on a SIP call after the BYE."""
+
+    rings = False
+
+    def __init__(self) -> None:
+        self.hung_up = asyncio.Event()
+        self._never = asyncio.Event()
+
+    async def frames(self):
+        """Yield no frame, ever."""
+        await self._never.wait()
+        yield None
+
+    async def hang_up_wait(self) -> None:
+        """Return once the other person hangs up."""
+        await self.hung_up.wait()
+
+
+class CallEndTest(unittest.IsolatedAsyncioTestCase):
+    """How a call ends."""
+
+    async def test_a_hang_up_ends_the_call_without_more_audio(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        start = CallStart("simulated:", CallBrief(goal="Test"),
+                          CallSettings(), "user")
+        call = Call("20261229T180000Z", start,
+                    CallResources(None, None, Path(folder.name)))
+        with call.events:
+            call.conversation = Conversation(
+                FakeSpeech(), FakeClient("Hi.").stream, start.brief,
+                call.events, start.settings)
+            call.conversation.speaker = FakeSpeaker()
+            call.line = SilentLine()
+            run = asyncio.create_task(call.run())
+            call.line.hung_up.set()
+            # The call ends without waiting for a frame that never comes.
+            await asyncio.wait_for(run, 5)
+        stop = [event for event in call.events.backlog
+                if event["type"] == "stop"]
+        self.assertEqual([(event["by"], event["code"]) for event in stop],
+                         [("other", "hung_up")])
