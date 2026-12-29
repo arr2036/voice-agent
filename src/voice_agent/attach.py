@@ -762,7 +762,7 @@ class WaitScreen(Screen):
         """Lays out the reason, and what the screen waits for."""
         yield Static(f"{self._reason}\n\nWaiting for the daemon on "
                      f"{self.app.socket_path}. Start the daemon with "
-                     "voice-agent daemon, and the calls show here.",
+                     "voice-agent daemon, and the calls will appear here.",
                      id="wait")
         yield Footer()
 
