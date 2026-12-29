@@ -47,6 +47,8 @@ still stops a running call.
 import argparse
 import asyncio
 import functools
+import os
+import sys
 import time
 from asyncio.subprocess import Process
 from pathlib import Path
@@ -65,7 +67,8 @@ from .folderwatch import FolderWatch
 from .newcall import NewCallScreen, start_request
 from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
-from .protocol import ControlClient, ControlError, DaemonAbsentError
+from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
+                       DaemonAbsentError)
 
 
 # The most seconds between two presses of Ctrl-C that quit the app.
@@ -795,6 +798,10 @@ class CallScreen(Screen):
         self.app.pop_screen()
 
 
+class _DaemonOldError(ControlError):
+    """The daemon speaks an older protocol than attach."""
+
+
 class WaitScreen(Screen):
     """Shown while no daemon answers on the control socket."""
 
@@ -831,6 +838,8 @@ class AttachApp(App):
         self.socket_path = socket_path
 
         self.client: ControlClient = None
+        # Set when attach exits to run again as the newer code on disk.
+        self.is_restart = False
         self._interrupted_at = -float("inf")
         super().__init__()
 
@@ -866,6 +875,18 @@ class AttachApp(App):
                 try:
                     async with ControlClient("user",
                                              self.socket_path) as client:
+                        # A daemon with newer messages needs the newer
+                        # attach, which the code on disk holds.
+                        if client.protocol > PROTOCOL_VERSION:
+                            self.is_restart = True
+                            self.exit()
+                            return
+                        if client.protocol < PROTOCOL_VERSION:
+                            raise _DaemonOldError(
+                                f"The daemon speaks protocol "
+                                f"{client.protocol}, older than protocol "
+                                f"{PROTOCOL_VERSION} of attach. Restart the "
+                                "daemon.")
                         self.client = client
                         await self._screens_reset(CallSelectScreen())
                         if self._call_id is not None:
@@ -875,6 +896,8 @@ class AttachApp(App):
                     reason = "The daemon closed the connection."
                 except DaemonAbsentError:
                     reason = "No daemon answers."
+                except _DaemonOldError as error:
+                    reason = str(error)
                 except ControlError as error:
                     reason = f"The daemon refused the connection: {error}."
                 self.client = None
@@ -918,4 +941,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     parser.add_argument("call_id", nargs="?",
                         help="open this call directly")
     args = parser.parse_args(argv)
-    AttachApp(args.call_id).run()
+    app = AttachApp(args.call_id)
+    app.run()
+    if app.is_restart:
+        # Textual has restored the terminal, so the new process starts on a
+        # clean screen.
+        os.execv(sys.executable, [sys.executable, *sys.argv])

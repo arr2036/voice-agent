@@ -37,6 +37,7 @@ from .events import time_now
 from .line import line_scheme_check
 from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
+from .protocol import PROTOCOL_VERSION
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_create, fields_check)
 from .speech import DEFAULT_VOICE, SpeechEngine
@@ -613,7 +614,8 @@ class ClientConnection:
         if self._party is not None and client != self._party:
             raise RequestError(f'client is already "{self._party}"')
         self._party = client
-        return {"version": version("voice-agent")}
+        return {"version": version("voice-agent"),
+                "protocol": PROTOCOL_VERSION}
 
     async def _start(self, _request_id, request: dict) -> dict:
         call = self._registry.start(request, self._party)

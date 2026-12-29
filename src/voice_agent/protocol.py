@@ -21,6 +21,14 @@ from .paths import SOCKET_PATH
 _LINE_LIMIT_BYTES = 4 * 1024 * 1024
 
 
+# The version of the messages that the daemon and its clients exchange.
+# Raise the version when a message changes so that a peer that is one
+# version behind would misread the message, such as a field that a client
+# needs and an older daemon leaves out. A daemon before the version sends
+# no `protocol` in the reply to `ping`, which a client reads as 0.
+PROTOCOL_VERSION = 1
+
+
 class ControlError(Exception):
     """The daemon refused a request. The message is the daemon's error."""
 
@@ -49,6 +57,7 @@ class ControlClient:
         # The stream of every call, while `calls_follow` runs.
         self._all_calls: asyncio.Queue | None = None
         self.version: str | None = None
+        self.protocol: int | None = None
         # Set once the daemon has closed the connection.
         self.closed = asyncio.Event()
 
@@ -61,8 +70,9 @@ class ControlClient:
                 f"no daemon answers on {self._socket_path}, start the "
                 "daemon with voice-agent daemon") from error
         self._reader_task = asyncio.create_task(self._read_run())
-        self.version = (await self.request("ping",
-                                           client=self._party))["version"]
+        reply = await self.request("ping", client=self._party)
+        self.version = reply["version"]
+        self.protocol = reply.get("protocol", 0)
         return self
 
     async def __aexit__(self, *exc) -> None:

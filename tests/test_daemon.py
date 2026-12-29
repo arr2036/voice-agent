@@ -17,7 +17,8 @@ from pathlib import Path
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry, ClientConnection, _Levels
 from voice_agent.events import EventBus
-from voice_agent.protocol import ControlClient, ControlError
+from voice_agent.protocol import (PROTOCOL_VERSION, ControlClient,
+                                 ControlError)
 
 ENDED_CALL_ID = "20261229T014508Z"
 
@@ -166,6 +167,10 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         await connection.send("ping", client="user")
         self.assertEqual((await connection.read())["response"], "ok")
         return connection
+
+    async def test_ping_names_the_protocol(self) -> None:
+        async with self._client() as client:
+            self.assertEqual(client.protocol, PROTOCOL_VERSION)
 
     async def test_subscribe_without_call_id_follows_every_call(self) -> None:
         connection = await self._connect()

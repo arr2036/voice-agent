@@ -123,7 +123,8 @@ A `ping` request declares the party of the connection. `ping` must be the first 
 {
   "response_id": 1,
   "response": "ok",
-  "version": "0.2.0"
+  "version": "0.2.0",
+  "protocol": 1
 }
 ```
 
@@ -134,6 +135,7 @@ A `ping` request declares the party of the connection. `ping` must be the first 
 | Reply field | Type | Meaning |
 |---|---|---|
 | `version` | string | The version of the daemon. A client that needs a newer daemon can report that the daemon is too old, instead of failing on an `unknown field` error. |
+| `protocol` | integer | The version of the messages that the daemon sends and takes. The daemon raises `protocol` when a message changes so that a client one version behind would misread the message. A daemon that sends no `protocol` speaks protocol 0. `voice-agent attach` restarts itself when the daemon speaks a newer protocol than `attach`, and waits for a restart of the daemon when the daemon speaks an older protocol. |
 
 | `error` | Cause |
 |---|---|

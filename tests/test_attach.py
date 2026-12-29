@@ -16,6 +16,7 @@ from voice_agent import attach
 from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
                                 CallSelectScreen, DeleteScreen,
                                 TranscriptLine, WaitScreen)
+from voice_agent.protocol import PROTOCOL_VERSION
 from voice_agent.settings import HEADSET_GAIN_DB_MAX
 from voice_agent.newcall import (FactRow, NewCallScreen, start_request,
                                  to_address)
@@ -318,6 +319,24 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 writer.close()
             await server.wait_closed()
             await self._screen_wait(pilot, app, WaitScreen)
+
+    async def test_a_newer_daemon_restarts_attach(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        with unittest.mock.patch("voice_agent.attach.PROTOCOL_VERSION",
+                                 PROTOCOL_VERSION - 1):
+            async with app.run_test() as pilot:
+                while app.is_running:
+                    await pilot.pause()
+        self.assertTrue(app.is_restart)
+
+    async def test_an_older_daemon_waits_for_a_restart(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        with unittest.mock.patch("voice_agent.attach.PROTOCOL_VERSION",
+                                 PROTOCOL_VERSION + 1):
+            async with app.run_test() as pilot:
+                await self._screen_wait(pilot, app, WaitScreen)
+                self.assertIn("Restart the daemon", app.screen._reason)
+        self.assertFalse(app.is_restart)
 
     async def test_enter_on_an_empty_list_starts_a_new_call(self) -> None:
         (Path(self._folder.name) / ENDED_CALL_ID / "events.jsonl").unlink()
