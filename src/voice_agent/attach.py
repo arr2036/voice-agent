@@ -25,7 +25,8 @@ Each key shows only while the key would change the call.
 On the list of calls, Ctrl-N opens the form for a new call, as Enter does
 on an empty list. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
-the call, once confirmed, and Ctrl-Q quits. Ctrl-S on the form starts the
+the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
+and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
 
 `voice-agent attach <call_id>` opens the call directly.
@@ -62,6 +63,9 @@ _AUDIO_MODES = {"listen_in": ("agent+user", "agent"),
 # The width at which the goal of a call wraps in the list of calls.
 _GOAL_WIDTH = 40
 
+# The calls that one request reads while Ctrl-D counts every ended call.
+_DELETE_PAGE = 200
+
 # The fewest calls that one page of the list loads, for a window that has
 # not been measured yet.
 _PAGE_MIN = 10
@@ -79,6 +83,7 @@ class CallSelectScreen(Screen):
     BINDINGS = [Binding("ctrl+n", "call_new", "New call"),
                 Binding("backspace,delete", "call_delete", "Delete call",
                         key_display="⌫"),
+                Binding("ctrl+d", "calls_delete", "Delete all"),
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
                 # does nothing with Enter, so the screen sees Enter first.
@@ -264,33 +269,68 @@ class CallSelectScreen(Screen):
     def action_call_delete(self) -> None:
         """Asks before the selected call, its transcript, and its recordings
         are deleted."""
-        table = self.query_one(DataTable)
-        if table.row_count == 0:
+        call_id = self._selected()
+        if call_id is None:
             return
-        call_id = table.coordinate_to_cell_key(table.cursor_coordinate) \
-            .row_key.value
         call = self._summaries[call_id].entry
         if call["state"] != "ended":
             self.notify("Stop the call before you delete the call",
                         severity="warning")
             return
         self.app.push_screen(
-            DeleteScreen(call_id, call["to"] or "?"),
-            functools.partial(self._call_delete, call_id))
+            DeleteScreen(f"Delete call {call_id} to {call['to'] or '?'}? "
+                         "This erases the transcript and every recording of "
+                         "the call, and cannot be undone."),
+            functools.partial(self._calls_delete, [call_id]))
 
-    async def _call_delete(self, call_id: str, is_confirmed: bool) -> None:
+    def _selected(self) -> str | None:
+        table = self.query_one(DataTable)
+        if table.row_count == 0:
+            return None
+        return table.coordinate_to_cell_key(table.cursor_coordinate) \
+            .row_key.value
+
+    def action_calls_delete(self) -> None:
+        """Asks before every ended call is deleted."""
+        if self._client is not None:
+            self.run_worker(self._calls_delete_ask(), group="delete-all")
+
+    async def _calls_delete_ask(self) -> None:
+        # The list holds only the calls that fit the window, so the IDs of
+        # every ended call come from the daemon, page by page.
+        call_ids: list[str] = []
+        fields = {"limit": _DELETE_PAGE}
+        while True:
+            reply = await self._client.request("list", **fields)
+            call_ids += [entry["call_id"] for entry in reply["call"]
+                         if entry["state"] == "ended"]
+            if not reply["more"]:
+                break
+            fields["before"] = reply["call"][-1]["call_id"]
+        if not call_ids:
+            self.notify("No ended call to delete")
+            return
+        self.app.push_screen(
+            DeleteScreen(f"Delete all {len(call_ids)} ended calls, with "
+                         "every transcript and every recording? Running "
+                         "calls stay. This cannot be undone."),
+            functools.partial(self._calls_delete, call_ids))
+
+    async def _calls_delete(self, call_ids: list[str],
+                            is_confirmed: bool) -> None:
         if not is_confirmed:
             return
-        # The row goes when the daemon reports the deletion to every list.
-        try:
-            await self.app.client.request("delete", call_id=call_id)
-        except ControlError as error:
-            self.notify(str(error), severity="error")
+        # Each row goes when the daemon reports the deletion to every list.
+        for call_id in call_ids:
+            try:
+                await self.app.client.request("delete", call_id=call_id)
+            except ControlError as error:
+                self.notify(str(error), severity="error")
 
 
 class DeleteScreen(ModalScreen[bool]):
-    """Asks whether to delete a call. Delete has the focus, so that Delete
-    and then Enter deletes the call, and Escape cancels."""
+    """Asks whether to delete calls. Delete has the focus, so that Delete
+    and then Enter deletes the calls, and Escape cancels."""
 
     DEFAULT_CSS = """
     DeleteScreen { align: center middle; }
@@ -304,9 +344,8 @@ class DeleteScreen(ModalScreen[bool]):
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, call_id: str, to: str) -> None:
-        self._call_id = call_id
-        self._to = to
+    def __init__(self, question: str) -> None:
+        self._question = question
         super().__init__()
 
     def compose(self) -> ComposeResult:
@@ -315,9 +354,7 @@ class DeleteScreen(ModalScreen[bool]):
             # A Label takes the width of the text and crops a long
             # question, and a Static takes the width of the dialog and
             # wraps the question.
-            yield Static(f"Delete call {self._call_id} to {self._to}? This "
-                         "erases the transcript and every recording of the "
-                         "call, and cannot be undone.", id="question")
+            yield Static(self._question, id="question")
             with Horizontal():
                 yield Button("Cancel", id="cancel")
                 yield Button("Delete", id="delete", variant="error")

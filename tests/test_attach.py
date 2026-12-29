@@ -340,6 +340,31 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 while screen._is_replaying or lines[0].has_class("-playing"):
                     await pilot.pause()
 
+    async def test_ctrl_d_deletes_every_ended_call(self) -> None:
+        for hour in range(25):
+            folder = Path(self._folder.name) / f"20261228T{hour:02d}0000Z"
+            folder.mkdir()
+            (folder / "events.jsonl").write_text(
+                "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            await pilot.press("ctrl+d")
+            await self._screen_wait(pilot, app, DeleteScreen)
+            self.assertIn("Delete all 26 ended calls",
+                          str(app.screen.query_one("#question").render()))
+            # Delete has the focus.
+            await pilot.press("enter")
+            async with asyncio.timeout(10):
+                while len(list(Path(self._folder.name).glob("2026*"))) > 1:
+                    await pilot.pause()
+        # The running call stays.
+        self.assertTrue((Path(self._folder.name) / call.call_id).exists())
+        call.end()
+        await call.closed.wait()
+
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
         # Each pause lets the app handle the connection and the file events
