@@ -25,6 +25,10 @@ class ControlError(Exception):
     """The daemon refused a request. The message is the daemon's error."""
 
 
+class DaemonAbsentError(ControlError):
+    """No daemon listens on the control socket."""
+
+
 class ControlClient:
     """One connection to the daemon, as one party: "user" or "claude".
 
@@ -53,9 +57,9 @@ class ControlClient:
             self._reader, self._writer = await asyncio.open_unix_connection(
                 self._socket_path, limit=_LINE_LIMIT_BYTES)
         except (FileNotFoundError, ConnectionRefusedError) as error:
-            raise ControlError(f"no daemon answers on {self._socket_path}, "
-                               "start the daemon with voice-agent daemon") \
-                from error
+            raise DaemonAbsentError(
+                f"no daemon answers on {self._socket_path}, start the "
+                "daemon with voice-agent daemon") from error
         self._reader_task = asyncio.create_task(self._read_run())
         self.version = (await self.request("ping",
                                            client=self._party))["version"]

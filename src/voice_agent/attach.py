@@ -64,7 +64,7 @@ from .folderwatch import FolderWatch
 from .newcall import NewCallScreen
 from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
-from .protocol import ControlClient, ControlError
+from .protocol import ControlClient, ControlError, DaemonAbsentError
 
 
 # The most seconds between two presses of Ctrl-C that quit the app.
@@ -789,9 +789,9 @@ class WaitScreen(Screen):
     def compose(self) -> ComposeResult:
         """Lays out the reason, and what the screen waits for."""
         yield Static(f"{self._reason}\n\nWaiting for the daemon on "
-                     f"{self.app.socket_path}. Start the daemon with "
-                     "voice-agent daemon, and the calls will appear here.",
-                     id="wait")
+                     f"`{self.app.socket_path}`. Start the daemon with "
+                     "`voice-agent daemon`, and the calls will appear here.",
+                     id="wait", markup=False)
         yield Footer()
 
 
@@ -855,8 +855,10 @@ class AttachApp(App):
                             self._call_id = None
                         await client.closed.wait()
                     reason = "The daemon closed the connection."
+                except DaemonAbsentError:
+                    reason = "No daemon answers."
                 except ControlError as error:
-                    reason = f"No daemon answers: {error}."
+                    reason = f"The daemon refused the connection: {error}."
                 self.client = None
                 await self._screens_reset(WaitScreen(reason))
                 await watch.changed()
