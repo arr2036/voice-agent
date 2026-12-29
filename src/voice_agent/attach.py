@@ -34,12 +34,16 @@ the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
 Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
 
+On any screen, Ctrl-C twice within `QUIT_WINDOW_S` quits. The first Ctrl-C
+still stops a running call.
+
 `voice-agent attach <call_id>` opens the call directly.
 """
 
 import argparse
 import asyncio
 import functools
+import time
 from asyncio.subprocess import Process
 from pathlib import Path
 
@@ -58,6 +62,9 @@ from .newcall import NewCallScreen
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
+
+# The most seconds between two presses of Ctrl-C that quit the app.
+QUIT_WINDOW_S = 1.0
 
 # The input and output modes of each audio mode of a call.
 _AUDIO_MODES = {"agent": ("agent", "agent"),
@@ -314,7 +321,9 @@ class CallSelectScreen(Screen):
         return True
 
     async def action_call_stop(self) -> None:
-        """Stops the selected call."""
+        """Stops the selected call, or quits on a second Ctrl-C."""
+        if self.app.interrupt_press():
+            return
         try:
             await self.app.client.request("stop", call_id=self._selected(),
                                           reason="stopped from the terminal")
@@ -724,7 +733,9 @@ class CallScreen(Screen):
                                  self.app.call_open)
 
     async def action_stop(self) -> None:
-        """Stops the call."""
+        """Stops the call, or quits on a second Ctrl-C."""
+        if self.app.interrupt_press():
+            return
         await self._request("stop", reason="stopped from the terminal")
 
     async def action_pause(self) -> None:
@@ -764,6 +775,9 @@ class AttachApp(App):
     TITLE = "voice-agent"
     # Ctrl-P pauses the agent, and the command palette would take Ctrl-P.
     ENABLE_COMMAND_PALETTE = False
+    # A screen key on Ctrl-C, such as the stop key, goes first. Ctrl-C comes
+    # here on a screen where Ctrl-C has nothing to stop.
+    BINDINGS = [Binding("ctrl+c", "interrupt", "Quit", show=False)]
 
     def __init__(self, call_id: str | None = None,
                  socket_path: Path = SOCKET_PATH) -> None:
@@ -771,7 +785,23 @@ class AttachApp(App):
         self.socket_path = socket_path
 
         self.client: ControlClient = None
+        self._interrupted_at = -float("inf")
         super().__init__()
+
+    def interrupt_press(self) -> bool:
+        """Count a press of Ctrl-C, and quit on the second press within
+        `QUIT_WINDOW_S`. Return whether the app quits."""
+        now = time.monotonic()
+        is_quit = now - self._interrupted_at <= QUIT_WINDOW_S
+        self._interrupted_at = now
+        if is_quit:
+            self.exit()
+        return is_quit
+
+    def action_interrupt(self) -> None:
+        """Quits on a second Ctrl-C, and says so on the first."""
+        if not self.interrupt_press():
+            self.notify("Press Ctrl-C again to quit")
 
     def on_mount(self) -> None:
         """Starts connecting to the daemon."""

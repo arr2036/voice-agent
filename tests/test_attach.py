@@ -5,6 +5,7 @@ import functools
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from textual.widgets import Checkbox, DataTable, Input, TextArea
@@ -59,6 +60,22 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Them:  Hello?", transcript)
             self.assertIn("Agent: Goodbye.", transcript)
             self.assertIn("Stopped by agent (completed): done", transcript)
+
+    async def test_ctrl_c_twice_quits(self) -> None:
+        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        async with app.run_test(notifications=True) as pilot:
+            await pilot.pause()
+            await self._screen_workers_wait(app.screen)
+            with unittest.mock.patch.object(app, "exit") as app_exit:
+                # An ended call has nothing to stop, so the first Ctrl-C
+                # only says how to quit.
+                await pilot.press("ctrl+c")
+                app_exit.assert_not_called()
+                self.assertEqual([notification.message for notification
+                                  in app._notifications],
+                                 ["Press Ctrl-C again to quit"])
+                await pilot.press("ctrl+c")
+                app_exit.assert_called_once()
 
     async def test_an_ended_call_hides_the_controls(self) -> None:
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
