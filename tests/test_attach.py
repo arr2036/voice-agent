@@ -278,6 +278,28 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await self._screen_wait(pilot, app, NewCallScreen)
 
+    async def test_the_list_fits_the_window_and_loads_more(self) -> None:
+        for hour in range(30):
+            folder = Path(self._folder.name) / f"20261228T{hour:02d}0000Z"
+            folder.mkdir()
+            (folder / "events.jsonl").write_text(
+                "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(size=(120, 20)) as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self._rows_wait(pilot, table, 1)
+            await pilot.pause()
+            shown = table.row_count
+            # 1. The first page fills the window, and leaves older calls.
+            self.assertLess(shown, 31)
+            self.assertEqual(str(screen.query_one("#count").render()),
+                             f"Showing {shown} of 31 calls")
+            # 2. The cursor on the last row loads the next page.
+            table.move_cursor(row=shown - 1)
+            await self._rows_wait(pilot, table, shown + 1)
+
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
         # Each pause lets the app handle the connection and the file events

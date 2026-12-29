@@ -272,6 +272,33 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                          f"{call_id}.jsonl")
         self.assertTrue((folder / "notes.txt").exists())
 
+    def _ended_calls_add(self, count: int) -> list[str]:
+        """Add ended calls older than the ended call of the fixture, and
+        return the IDs, newest first."""
+        call_ids = [f"20261228T{hour:02d}0000Z" for hour in range(count)]
+        for call_id in call_ids:
+            events = [dict(event) for event in ENDED_CALL]
+            folder = Path(self._folder.name) / call_id
+            folder.mkdir()
+            (folder / "events.jsonl").write_text(
+                "".join(json.dumps(event) + "\n" for event in events))
+        return sorted(call_ids, reverse=True)
+
+    async def test_list_pages_through_every_call_with_before(self) -> None:
+        call_ids = [ENDED_CALL_ID] + self._ended_calls_add(5)
+        seen: list[str] = []
+        async with self._client() as client:
+            reply = await client.request("list", limit=4)
+            self.assertEqual((reply["more"], reply["total"]), (True, 6))
+            seen += [entry["call_id"] for entry in reply["call"]]
+            reply = await client.request("list", limit=4, before=seen[-1])
+            self.assertEqual((reply["more"], reply["total"]), (False, 6))
+            seen += [entry["call_id"] for entry in reply["call"]]
+            with self.assertRaisesRegex(ControlError, "before must be"):
+                await client.request("list", before="../x")
+        # Every call shows once, newest first.
+        self.assertEqual(seen, call_ids)
+
     async def _raw(self, *requests: dict) -> list[dict]:
         """Send requests without the client's ping, and return the replies."""
         reader, writer = await asyncio.open_unix_connection(self.socket_path)

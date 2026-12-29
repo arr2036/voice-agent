@@ -342,32 +342,41 @@ class CallRegistry:
         return [json.loads(line)
                 for line in self.log_path(call_id).read_text().splitlines()]
 
-    def summaries(self, include_ended: bool, limit: int) -> list[dict]:
-        """Return the `list` entries: running calls first, then ended calls,
-        each newest first."""
-        entries = [call_summary(call_id, call.events.backlog)
-                   for call_id, call in sorted(self._calls.items(),
-                                               reverse=True)]
-        if include_ended:
-            # The folder of a deleted call, waiting to be erased, has a name
-            # that is no call ID.
-            call_ids = sorted(
-                (path.parent.name for path in self._resources.calls_path
-                 .glob(f"*/{CALL_LOG_NAME}")
-                 if CALL_ID.fullmatch(path.parent.name)), reverse=True)
-            for call_id in call_ids:
-                if len(entries) >= limit:
-                    break
-                if call_id in self._calls:
-                    continue
-                try:
-                    entries.append(call_summary(call_id,
-                                                self.log_read(call_id)))
-                except (OSError, ValueError, KeyError):
-                    # One damaged log must not fail the whole list.
-                    LOG.warning("Skipping the log %s, the log is unreadable",
-                                self.log_path(call_id))
-        return entries[:limit]
+    def summaries(self, include_ended: bool, limit: int,
+                  before: str | None = None) -> tuple[list[dict], bool, int]:
+        """Return the `list` entries, whether older calls follow, and how many
+        calls there are in all.
+
+        Without `before`, the entries are the running calls, then the ended
+        calls, each newest first. With `before`, a call ID, the entries are
+        the ended calls older than that call, newest first: the running
+        calls came on the first page.
+        """
+        entries = [] if before is not None else [
+            call_summary(call_id, call.events.backlog)
+            for call_id, call in sorted(self._calls.items(), reverse=True)]
+        if not include_ended:
+            return entries[:limit], len(entries) > limit, len(self._calls)
+        # Only a folder named after a call ID holds a call. A call ID is the
+        # start time, so the IDs sort by age.
+        ended_ids = [path.parent.name for path in self._resources.calls_path
+                     .glob(f"*/{CALL_LOG_NAME}")
+                     if CALL_ID.fullmatch(path.parent.name)
+                     and path.parent.name not in self._calls]
+        total = len(self._calls) + len(ended_ids)
+        call_ids = sorted((call_id for call_id in ended_ids
+                           if before is None or call_id < before),
+                          reverse=True)
+        for call_id in call_ids:
+            if len(entries) >= limit:
+                return entries, True, total
+            try:
+                entries.append(call_summary(call_id, self.log_read(call_id)))
+            except (OSError, ValueError, KeyError):
+                # One damaged log must not fail the whole list.
+                LOG.warning("Skipping the log %s, the log is unreadable",
+                            self.log_path(call_id))
+        return entries, False, total
 
     async def close(self) -> None:
         """Stop every running call, and wait until every call has closed."""
@@ -601,14 +610,20 @@ class ClientConnection:
         return {"path": str(self._registry.calls_path / call_id)}
 
     async def _list(self, _request_id, request: dict) -> dict:
-        fields_check(request, ("include_ended", "limit"))
+        fields_check(request, ("include_ended", "limit", "before"))
         include_ended = request.get("include_ended", True)
         limit = request.get("limit", 20)
+        before = request.get("before")
         if not isinstance(include_ended, bool):
             raise RequestError("include_ended has the wrong type")
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
             raise RequestError("limit must be at least 1")
-        return {"call": self._registry.summaries(include_ended, limit)}
+        if before is not None and (not isinstance(before, str)
+                                   or not CALL_ID.fullmatch(before)):
+            raise RequestError("before must be a call ID")
+        entries, is_more, total = self._registry.summaries(
+            include_ended, limit, before)
+        return {"call": entries, "more": is_more, "total": total}
 
     @staticmethod
     def _seq_pos_check(request: dict, is_required: bool) -> int:

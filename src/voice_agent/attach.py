@@ -57,6 +57,13 @@ _AUDIO_MODES = {"listen_in": ("agent+user", "agent"),
                 "take_over": ("agent+user", "user"),
                 "hand_back": ("agent", "agent")}
 
+# The width at which the goal of a call wraps in the list of calls.
+_GOAL_WIDTH = 40
+
+# The fewest calls that one page of the list loads, for a window that has
+# not been measured yet.
+_PAGE_MIN = 10
+
 # The events that change a `list` entry, which the list follows.
 _LIST_EVENTS = ["call", "state", "said", "audio", "assist_request", "assist"]
 
@@ -76,20 +83,38 @@ class CallSelectScreen(Screen):
                 Binding("enter", "enter", "Open", show=False,
                         priority=True)]
 
+    DEFAULT_CSS = """
+    CallSelectScreen #calls { height: 1fr; }
+    """
+
     def __init__(self) -> None:
         self._summaries: dict[str, CallSummary] = {}
+        self._client: ControlClient | None = None
+        # Whether the daemon has older calls than the oldest row, and how
+        # many calls the daemon has in all.
+        self._is_more = False
+        self._total = 0
+        self._paging = asyncio.Lock()
         super().__init__()
 
     def compose(self) -> ComposeResult:
-        """Lays out the title, the table of calls, and the keys."""
+        """Lays out the title, the count, the table of calls, and the
+        keys."""
         yield Static("Calls: Enter opens a call", id="title")
+        yield Static(id="count")
         yield DataTable(cursor_type="row", id="calls")
         yield Footer()
 
     def on_mount(self) -> None:
         """Sets up the table, and starts following the calls."""
-        self.query_one(DataTable).add_columns(
-            "call", "state", "to", "goal", "assist", "last said")
+        table = self.query_one(DataTable)
+        for label in ("call", "state", "to"):
+            table.add_column(label)
+        table.add_column("goal", width=_GOAL_WIDTH)
+        for label in ("assist", "last said"):
+            table.add_column(label)
+        # Scrolling to the end of the table loads older calls.
+        self.watch(table, "scroll_y", self._scroll_check, init=False)
         # The worker belongs to the screen, and keeps the list up to date
         # while a call screen covers the list.
         self.run_worker(self._follow(), exclusive=True)
@@ -99,51 +124,113 @@ class CallSelectScreen(Screen):
         # the list has a connection of its own.
         async with ControlClient("user", self.app.socket_path) as client, \
                 client.calls_follow(_LIST_EVENTS) as messages:
-            # 1. The list request goes out after the subscription, so no
-            # call that starts in between is missed. An event that the
-            # entry already holds changes nothing when applied again.
-            for entry in (await client.request("list"))["call"]:
-                self._summaries[entry["call_id"]] = \
-                    CallSummary.from_entry(entry)
-                self._row_show(entry["call_id"])
-            self._rows_sort()
+            self._client = client
+            # 1. The first page goes out after the subscription, so no call
+            # that starts in between is missed. An event that an entry
+            # already holds changes nothing when applied again.
+            await self._page_load()
+            await self._fill()
             # 2. Each event updates the entry of the call, and a `call`
             # event adds a call that started after the list.
             async for message in messages:
                 call_id = message["call_id"]
                 if message.get("deleted"):
                     self._row_remove(call_id)
+                    self._total -= 1
+                    self._count_show()
+                    await self._fill()
                     continue
                 if "event" not in message:
                     continue
                 is_new = call_id not in self._summaries
                 if is_new:
                     self._summaries[call_id] = CallSummary(call_id)
+                    self._total += 1
+                    self._count_show()
                 self._summaries[call_id].apply(message["event"])
                 self._row_show(call_id)
                 if is_new or message["event"]["type"] == "state":
                     self._rows_sort()
+
+    async def _page_load(self) -> None:
+        """Load the next page of older calls: as many rows as the table
+        shows at once."""
+        async with self._paging:
+            table = self.query_one(DataTable)
+            fields = {"limit": max(table.size.height, _PAGE_MIN)}
+            if self._summaries:
+                # Running calls come on the first page, so the oldest row
+                # is the cursor for the ended calls older than every row.
+                fields["before"] = min(self._summaries)
+            reply = await self._client.request("list", **fields)
+            for entry in reply["call"]:
+                self._summaries[entry["call_id"]] = \
+                    CallSummary.from_entry(entry)
+                self._row_show(entry["call_id"])
+            self._is_more = reply["more"]
+            self._total = reply["total"]
+            self._rows_sort()
+            self._count_show()
+
+    async def _fill(self) -> None:
+        """Load older calls until the rows fill the table, or no older call
+        is left."""
+        table = self.query_one(DataTable)
+        while self._is_more:
+            # The table measures the height of new rows at the next refresh.
+            await self.wait_for_refresh()
+            if table.virtual_size.height > table.size.height:
+                return
+            await self._page_load()
+
+    def _scroll_check(self) -> None:
+        table = self.query_one(DataTable)
+        if self._is_more and self._client is not None \
+                and table.scroll_y >= table.max_scroll_y:
+            self.run_worker(self._page_load(), group="paging")
+
+    def on_resize(self) -> None:
+        """Loads more calls when the window grows taller than the rows."""
+        if self._client is not None:
+            self.run_worker(self._fill(), group="paging")
+
+    def on_data_table_row_highlighted(
+            self, event: DataTable.RowHighlighted) -> None:
+        """Loads older calls when the cursor reaches the last row."""
+        table = self.query_one(DataTable)
+        if self._is_more and self._client is not None \
+                and event.cursor_row == table.row_count - 1:
+            self.run_worker(self._page_load(), group="paging")
+
+    def _count_show(self) -> None:
+        self.query_one("#count", Static).update(
+            f"Showing {self.query_one(DataTable).row_count} of "
+            f"{self._total} calls")
 
     def _row_show(self, call_id: str) -> None:
         call = self._summaries[call_id].entry
         last_said = call["last_said"] or {"by": "", "text": ""}
         assist_count = len(call["assist_open"])
         cells = (call["call_id"], call["state"], call["to"] or "?",
-                 call["goal"] or "?", str(assist_count) if assist_count else "",
+                 Text(call["goal"] or "?"),
+                 str(assist_count) if assist_count else "",
                  f'{last_said["by"]}: {last_said["text"]}'
                  if last_said["text"] else "")
         table = self.query_one(DataTable)
         if call_id not in table.rows:
-            table.add_row(*cells, key=call_id)
+            # The row takes the height of the goal, wrapped to the width of
+            # the goal column.
+            table.add_row(*cells, key=call_id, height=None)
             return
         for column, value in zip(table.columns, cells):
-            table.update_cell(call_id, column, value)
+            table.update_cell(call_id, column, value, update_width=False)
 
     def _row_remove(self, call_id: str) -> None:
         self._summaries.pop(call_id, None)
         table = self.query_one(DataTable)
         if call_id in table.rows:
             table.remove_row(call_id)
+        self._count_show()
 
     def _rows_sort(self) -> None:
         # Running calls first, then the newest first. A call ID is the start

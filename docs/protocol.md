@@ -232,7 +232,8 @@ A `list` request returns the running calls and the recent calls, so that a clien
   "request_id": 3,
   "command": "list",
   "include_ended": true,
-  "limit": 20
+  "limit": 20,
+  "before": "20261229T020000Z"
 }
 ```
 ```json
@@ -264,7 +265,9 @@ A `list` request returns the running calls and the recent calls, so that a clien
         "text": "One moment, let me check that for you."
       }
     }
-  ]
+  ],
+  "more": true,
+  "total": 85
 }
 ```
 
@@ -272,6 +275,13 @@ A `list` request returns the running calls and the recent calls, so that a clien
 |---|---|---|
 | `include_ended` | boolean | When true, the reply also lists ended calls. The daemon reads the ended calls from the call logs. Default: true. |
 | `limit` | integer | The largest number of calls in the reply. Running calls count towards the limit. Default: 20. |
+| `before` | string | A call ID, usually the ID of the oldest call that the client already shows. When the request sets `before`, the reply holds only the ended calls older than the call that `before` names. Without `before`, the reply starts with the running calls and the newest ended calls. |
+
+| Reply field | Type | Meaning |
+|---|---|---|
+| `call` | array | One entry for each call, as the table below describes. |
+| `more` | boolean | True when calls older than the call in the last entry exist. To get the next page of older calls, send `list` again with `before` set to the `call_id` of the last entry. |
+| `total` | integer | When `include_ended` is true, `total` counts every running call and every ended call. When `include_ended` is false, `total` counts only the running calls. |
 
 | Field of each `call` entry | Type | Meaning |
 |---|---|---|
@@ -286,11 +296,14 @@ A `list` request returns the running calls and the recent calls, so that a clien
 | `last_said.by` | string | `agent`, `user`, or `other`. |
 | `last_said.text` | string or null | The text of the latest `said` event of the call. Null before any party speaks. |
 
-The reply lists the running calls first, newest first, then the ended calls, newest first. The daemon skips a call log that the daemon cannot read, so that one damaged call log does not fail the whole `list` request. The daemon names each skipped call log in the daemon log.
+The reply to a `list` request without `before` (the first page) lists the running calls before the ended calls. The reply lists each group newest first. The reply to a `list` request with `before` lists only ended calls, because the first page already listed every running call. Because a call ID holds the start time of the call, `before` stays correct while calls start and the user deletes calls. A count of calls to skip would not stay correct while calls start and the user deletes calls.
+
+The daemon skips a call log that the daemon cannot read, so that one damaged call log does not fail the whole `list` request. The daemon names each skipped call log in the daemon log.
 
 | `error` | Cause |
 |---|---|
 | `limit must be at least 1` | `limit` is 0 or negative. |
+| `before must be a call ID` | `before` does not have the form of a call ID, such as `20261229T014508Z`. |
 | `unknown field "<name>"` | The request holds a field that the daemon does not know. |
 
 ### subscribe
