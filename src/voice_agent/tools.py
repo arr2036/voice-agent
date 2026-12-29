@@ -89,10 +89,10 @@ STAY_SILENT_TOOL = {
     "name": "stay_silent",
     "description": ("Say nothing this turn. Use this tool when the other "
                      "side is an automated menu, a recording, or hold music, "
-                     "and the other side does not ask for a key. A recording "
-                     "and hold music cannot hear you, and an automated menu "
-                     "takes any words as an answer. Do not write text before "
-                     "calling this tool."),
+                     "and the other side asks for neither a key nor words. A "
+                     "recording and hold music cannot hear you, and an "
+                     "automated menu takes any words as an answer. Do not "
+                     "write text before calling this tool."),
     "input_schema": {
         "type": "object",
         "properties": {
