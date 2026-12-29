@@ -12,10 +12,12 @@ Keys on a call:
 - Enter sends the guidance in the box to the agent, as an `assist`. A line
   that starts with `#keys`, such as `#keys 1`, presses keys on the phone
   keypad instead.
-- Ctrl-L listens in: the user hears the call, and the agent talks.
+- Ctrl-L listens in: the user hears the call, and the agent talks. Ctrl-L
+  again stops listening. On a call that the user has taken over, Ctrl-L
+  hands the call back to the agent, and the user keeps listening.
 - Ctrl-T takes the call over: the user talks on the headset, and the agent
-  stays silent and follows the call.
-- Ctrl-B hands the call back to the agent.
+  stays silent and follows the call. Ctrl-T again hands the call back to
+  the agent.
 - Ctrl-P pauses the agent, and resumes the agent.
 - Ctrl-C stops the call.
 - Ctrl-R plays the recording of every line of the transcript in order, and
@@ -57,10 +59,15 @@ from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
 
-# The input and output modes that each audio key switches to.
-_AUDIO_MODES = {"listen_in": ("agent+user", "agent"),
-                "take_over": ("agent+user", "user"),
-                "hand_back": ("agent", "agent")}
+# The input and output modes of each audio mode of a call.
+_AUDIO_MODES = {"agent": ("agent", "agent"),
+                "listen_in": ("agent+user", "agent"),
+                "take_over": ("agent+user", "user")}
+
+# The audio modes that Ctrl-L and Ctrl-T switch to, from each audio mode.
+_AUDIO_KEYS = {"agent": {"ctrl+l": "listen_in", "ctrl+t": "take_over"},
+               "listen_in": {"ctrl+l": "agent", "ctrl+t": "take_over"},
+               "take_over": {"ctrl+l": "listen_in", "ctrl+t": "agent"}}
 
 # The width at which the goal and the last words of a call wrap in the list
 # of calls.
@@ -467,9 +474,16 @@ class CallScreen(Screen):
 
     # The keys have priority over the guidance box, which takes the focus.
     BINDINGS = [
-        Binding("ctrl+l", "audio('listen_in')", "Listen in", priority=True),
-        Binding("ctrl+t", "audio('take_over')", "Take over", priority=True),
-        Binding("ctrl+b", "audio('hand_back')", "Hand back", priority=True),
+        # One key, several labels: the screen shows the binding that fits
+        # the audio mode of the call.
+        Binding("ctrl+l", "audio('ctrl+l', 'listen_in')", "Listen in",
+                priority=True),
+        Binding("ctrl+l", "audio('ctrl+l', 'agent')", "Stop listening",
+                priority=True),
+        Binding("ctrl+t", "audio('ctrl+t', 'take_over')", "Take over",
+                priority=True),
+        Binding("ctrl+t", "audio('ctrl+t', 'agent')", "Hand back",
+                priority=True),
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
         # One key, two labels: the screen shows the binding that fits.
@@ -645,10 +659,18 @@ class CallScreen(Screen):
         if action == "replay_stop":
             return self._is_replaying
         if action == "audio":
-            modes = _AUDIO_MODES[parameters[0]]
-            return modes != (self._audio["input_mode"],
-                             self._audio["output_mode"])
+            key, target = parameters
+            return _AUDIO_KEYS[self._audio_mode()][key] == target
         return True
+
+    def _audio_mode(self) -> str:
+        # The user talks only on a call that the user has taken over, and
+        # hears every call that the user listens in on.
+        if self._audio["output_mode"] == "user":
+            return "take_over"
+        if "user" in self._audio["input_mode"]:
+            return "listen_in"
+        return "agent"
 
     def _header_show(self) -> None:
         goal = self._details.get("brief", {}).get("goal", "")
@@ -686,9 +708,12 @@ class CallScreen(Screen):
             await self._request("assist", text=text)
         event.input.clear()
 
-    async def action_audio(self, name: str) -> None:
-        """Switches the audio modes: listen in, take over, or hand back."""
-        input_mode, output_mode = _AUDIO_MODES[name]
+    async def action_audio(self, _key: str, target: str) -> None:
+        """Switches the audio mode: agent only, listen in, or take over.
+
+        `_key` names the key of the binding, for `check_action`.
+        """
+        input_mode, output_mode = _AUDIO_MODES[target]
         await self._request("assist", audio={"input_mode": input_mode,
                                              "output_mode": output_mode})
 

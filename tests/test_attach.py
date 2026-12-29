@@ -94,16 +94,24 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             while table.get_row_at(0)[1] != "ended":
                 await pilot.pause()
 
-    def test_the_audio_keys_show_only_when_the_keys_change_the_modes(
-            self) -> None:
+    def test_the_audio_keys_switch_by_the_audio_mode(self) -> None:
         screen = CallScreen("20261229T160000Z")
         screen._state = "listening"
-        self.assertTrue(screen.check_action("audio", ("listen_in",)))
-        self.assertTrue(screen.check_action("audio", ("take_over",)))
-        self.assertFalse(screen.check_action("audio", ("hand_back",)))
-        screen._audio = {"input_mode": "agent+user", "output_mode": "user"}
-        self.assertFalse(screen.check_action("audio", ("take_over",)))
-        self.assertTrue(screen.check_action("audio", ("hand_back",)))
+        cases = [
+            ({"input_mode": "agent", "output_mode": "agent"},
+             {("ctrl+l", "listen_in"), ("ctrl+t", "take_over")}),
+            ({"input_mode": "agent+user", "output_mode": "agent"},
+             {("ctrl+l", "agent"), ("ctrl+t", "take_over")}),
+            ({"input_mode": "agent+user", "output_mode": "user"},
+             {("ctrl+l", "listen_in"), ("ctrl+t", "agent")})]
+        bindings = {("ctrl+l", "listen_in"), ("ctrl+l", "agent"),
+                    ("ctrl+t", "take_over"), ("ctrl+t", "agent")}
+        for audio, shown in cases:
+            with self.subTest(audio=audio):
+                screen._audio = audio
+                self.assertEqual(
+                    {binding for binding in bindings
+                     if screen.check_action("audio", binding)}, shown)
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")
