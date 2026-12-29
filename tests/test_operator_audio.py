@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from voice_agent.operator_audio import OperatorAudio
+from voice_agent.operator_audio import OperatorAudio, _limit
 from voice_agent.settings import AudioSettings
 
 LOUD = np.full(512, 0.3, dtype=np.float32)
@@ -103,6 +103,29 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(line.sent, [])
         self.assertEqual(said, [])
         self.assertEqual(len(duplex.played), 1)
+
+    async def test_the_headset_gain_raises_the_other_person(self) -> None:
+        duplex = FakeDuplex([])
+        operator = OperatorAudio(
+            FakeLine(), FakeSpeech(),
+            AudioSettings(input_mode="agent+user", headset_gain_db=12.0),
+            duplex, lambda _text, _turn: None)
+        quiet = np.full(512, 0.05, dtype=np.float32)
+        for _ in range(4):
+            operator.other_hear(quiet)
+        # The resampler settles after the first frame. 12 dB is about 3.98
+        # times the level.
+        self.assertAlmostEqual(float(np.median(duplex.played[-1])),
+                               0.05 * 10 ** (12 / 20), places=2)
+
+    def test_the_limiter_keeps_loud_audio_under_full_scale(self) -> None:
+        samples = np.array([-4.0, -0.5, 0.0, 0.5, 0.8, 4.0], dtype=np.float32)
+        limited = _limit(samples)
+        # Below the knee the limiter leaves the audio alone.
+        np.testing.assert_allclose(limited[1:4], samples[1:4])
+        self.assertTrue(np.all(np.abs(limited) <= 1.0))
+        self.assertGreater(limited[4], 0.7)
+        self.assertLess(limited[4], 0.8)
 
     async def test_without_listening_the_speaker_stays_quiet(self) -> None:
         _, duplex, _ = await self._run(("agent", "user"), [QUIET])

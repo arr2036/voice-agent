@@ -33,6 +33,22 @@ from .turn import PauseDetector
 # person does.
 _TURN_END_MS = 600
 _SPEECH_THRESHOLD = 0.5
+# A gain above 0 dB can push a loud burst of the other person past full
+# scale. `_limit()` leaves a sample with a magnitude up to `_LIMIT_KNEE`
+# unchanged, and compresses a larger sample smoothly towards full scale, so
+# that the voice of the other person alone never reaches full scale.
+_LIMIT_KNEE = 0.7
+
+
+def _limit(samples: np.ndarray) -> np.ndarray:
+    """Return a copy of `samples`, with each sample whose magnitude exceeds
+    `_LIMIT_KNEE` compressed smoothly towards 1 by tanh, keeping the sign."""
+    size = np.abs(samples)
+    over = size > _LIMIT_KNEE
+    room = 1.0 - _LIMIT_KNEE
+    size[over] = _LIMIT_KNEE + room * np.tanh((size[over] - _LIMIT_KNEE)
+                                              / room)
+    return np.copysign(size, samples).astype(np.float32)
 
 
 class OperatorAudio:
@@ -64,6 +80,8 @@ class OperatorAudio:
         # into the frames of the other person that the user hears.
         self._agent: deque[float] = deque()
         self._agent_to_hearing = StreamResampler(2, 3)
+        self._gain = 1.0
+        self.gain_set(audio.headset_gain_db)
 
     async def __aenter__(self) -> "OperatorAudio":
         await self._stack.enter_async_context(self._duplex)
@@ -87,6 +105,16 @@ class OperatorAudio:
     @audio.setter
     def audio(self, audio: AudioSettings) -> None:
         self._audio = audio
+
+    def gain_set(self, gain_db: float) -> None:
+        """Set the gain, in decibels, on the voice of the other person in the
+        headset of the user.
+
+        The speech of the agent in the headset does not take the gain.
+        Because setting `audio` does not change the gain, a caller that
+        changes `headset_gain_db` must call `gain_set()`.
+        """
+        self._gain = 10 ** (gain_db / 20)
 
     def agent_hear(self, chunk: np.ndarray) -> None:
         """Take speech of the agent at `SPEAKING_RATE`, as the line takes the
@@ -114,7 +142,7 @@ class OperatorAudio:
         for index in range(count):
             agent[index] = self._agent.popleft()
         self._duplex.write(self._to_speaker.push(
-            np.clip(frame + agent, -1.0, 1.0)))
+            np.clip(_limit(frame * self._gain) + agent, -1.0, 1.0)))
 
     async def _microphone_run(self) -> None:
         # The turns of the user: speech, then a pause of `_TURN_END_MS`.

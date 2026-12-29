@@ -16,6 +16,10 @@ OUTPUT_MODES = ("agent", "user", "agent+user", "none")
 
 # Fields that would reopen the audio of this computer during a call.
 _AUDIO_FIXED = ("input_device", "output_device", "separate_streams")
+# The range of `headset_gain_db`. A quiet line needs a gain of up to about
+# 20 dB, and a loud line needs a gain below 0 dB.
+HEADSET_GAIN_DB_MIN = -20.0
+HEADSET_GAIN_DB_MAX = 30.0
 
 
 class RequestError(Exception):
@@ -33,6 +37,9 @@ class AudioSettings:
     input_mode: str = "agent"
     output_mode: str = "agent"
     save: bool = False
+    # The gain, in dB, on the voice of the other person in the headset of
+    # the user.
+    headset_gain_db: float = 0.0
 
     @property
     def is_agent_hearing(self) -> bool:
@@ -84,7 +91,8 @@ def audio_settings_update(audio: AudioSettings, fields: dict,
     fields_check(fields, names, "audio.")
     for name, value in fields.items():
         expected = (str, type(None)) if name.endswith("_device") \
-            else str if name.endswith("_mode") else bool
+            else str if name.endswith("_mode") \
+            else (int, float) if name.endswith("_db") else bool
         _type_check(f"audio.{name}", value, expected)
         if is_running and name in _AUDIO_FIXED \
                 and value != getattr(audio, name):
@@ -95,6 +103,11 @@ def audio_settings_update(audio: AudioSettings, fields: dict,
     if fields.get("output_mode", audio.output_mode) not in OUTPUT_MODES:
         raise RequestError("audio.output_mode must be one of: "
                            + ", ".join(OUTPUT_MODES))
+    gain_db = fields.get("headset_gain_db", audio.headset_gain_db)
+    if not HEADSET_GAIN_DB_MIN <= gain_db <= HEADSET_GAIN_DB_MAX:
+        raise RequestError(f"audio.headset_gain_db must be between "
+                           f"{HEADSET_GAIN_DB_MIN:g} and "
+                           f"{HEADSET_GAIN_DB_MAX:g}")
     if fields.get("output_mode") == "agent+user":
         # The line queues one voice, so two voices at once would need a
         # mixer, which the daemon does not have yet.

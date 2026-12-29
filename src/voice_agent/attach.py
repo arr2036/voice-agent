@@ -18,6 +18,9 @@ Keys on a call:
 - Ctrl-T takes the call over: the user talks on the headset, and the agent
   stays silent and follows the call. Ctrl-T again hands the call back to
   the agent.
+- Ctrl-U makes the voice of the other person louder in the headset of the
+  user, and Ctrl-D makes the voice of the other person quieter, by
+  `GAIN_STEP_DB` for each press.
 - Ctrl-P pauses the agent, and resumes the agent.
 - Ctrl-C stops the call.
 - Ctrl-R plays the recording of every line of the transcript in order, and
@@ -59,12 +62,16 @@ from .transcript import log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .newcall import NewCallScreen
+from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
 
 # The most seconds between two presses of Ctrl-C that quit the app.
 QUIT_WINDOW_S = 1.0
+
+# The change of the headset gain for each press of Ctrl-U or Ctrl-D.
+GAIN_STEP_DB = 3.0
 
 # The input and output modes of each audio mode of a call.
 _AUDIO_MODES = {"agent": ("agent", "agent"),
@@ -493,6 +500,8 @@ class CallScreen(Screen):
                 priority=True),
         Binding("ctrl+t", "audio('ctrl+t', 'agent')", "Hand back",
                 priority=True),
+        Binding("ctrl+u", f"gain({GAIN_STEP_DB})", "Louder", priority=True),
+        Binding("ctrl+d", f"gain({-GAIN_STEP_DB})", "Quieter", priority=True),
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
         # One key, two labels: the screen shows the binding that fits.
@@ -547,8 +556,10 @@ class CallScreen(Screen):
                 return
             case "call":
                 self._details = event
-                self._audio = {name: event["audio"][name]
-                               for name in ("input_mode", "output_mode")}
+                # A call that an older daemon logged has no headset gain.
+                self._audio = {name: event["audio"].get(name)
+                               for name in ("input_mode", "output_mode",
+                                            "headset_gain_db")}
                 self._started_at = time_parse(event["time"])
             case "state":
                 self._state = event["state"]
@@ -661,8 +672,11 @@ class CallScreen(Screen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         """Leaves out the keys that steer the call once the call has ended,
         and an audio key that would not change the modes."""
-        if action in ("stop", "pause", "audio") and self._state == "ended":
+        if action in ("stop", "pause", "audio", "gain") \
+                and self._state == "ended":
             return False
+        if action == "gain":
+            return self._gain_is_allowed(parameters[0])
         if action == "replay":
             return not self._is_replaying
         if action == "replay_stop":
@@ -671,6 +685,12 @@ class CallScreen(Screen):
             key, target = parameters
             return _AUDIO_KEYS[self._audio_mode()][key] == target
         return True
+
+    def _gain_is_allowed(self, step_db: float) -> bool:
+        # A call that an older daemon logged has no headset gain to change.
+        gain_db = self._audio.get("headset_gain_db")
+        return gain_db is not None \
+            and HEADSET_GAIN_DB_MIN <= gain_db + step_db <= HEADSET_GAIN_DB_MAX
 
     def _audio_mode(self) -> str:
         # The user talks only on a call that the user has taken over, and
@@ -683,11 +703,13 @@ class CallScreen(Screen):
 
     def _header_show(self) -> None:
         goal = self._details.get("brief", {}).get("goal", "")
+        gain_db = self._audio.get("headset_gain_db")
+        gain = "" if gain_db is None else f", headset {gain_db:+g} dB"
         self.query_one("#header", Static).update(Text.assemble(
             (f"{self.call_id}  ", "bold"), (self._state, "bold yellow"),
             f"  to {self._details.get('to', '?')}  ",
             (f"in {self._audio['input_mode']}, "
-             f"out {self._audio['output_mode']}", "dim"),
+             f"out {self._audio['output_mode']}{gain}", "dim"),
             f"\n{goal}"))
 
     def _meters_show(self) -> None:
@@ -725,6 +747,12 @@ class CallScreen(Screen):
         input_mode, output_mode = _AUDIO_MODES[target]
         await self._request("assist", audio={"input_mode": input_mode,
                                              "output_mode": output_mode})
+
+    async def action_gain(self, step_db: float) -> None:
+        """Raises or lowers the headset gain on the voice of the other person
+        by `step_db`."""
+        await self._request("assist", audio={
+            "headset_gain_db": self._audio["headset_gain_db"] + step_db})
 
     def action_retry(self) -> None:
         """Opens the form for a new call, filled from this call."""

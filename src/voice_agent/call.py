@@ -203,6 +203,9 @@ class Call:
             self._operator = await self._operator_stack.enter_async_context(
                 OperatorAudio(self.line, self._resources.speech, audio,
                               duplex_create(audio), self._user_said))
+            # A gain that changed while the modes waited is newer than the
+            # gain of `audio`.
+            self._operator.gain_set(self.start.settings.audio.headset_gain_db)
         elif is_needed:
             self._operator.audio = audio
         elif self._operator is not None:
@@ -320,8 +323,21 @@ class Call:
                    assist_seq: int | None, want_reply: bool = False) -> None:
         before = self.start.settings.audio
         self.start.settings.audio = audio
+        # Because only a change of mode waits for the sentence that plays, a
+        # change of the headset gain takes effect at once, even beside a
+        # change of mode.
+        is_gain_changed = audio.headset_gain_db != before.headset_gain_db
+        if is_gain_changed and self._operator is not None:
+            self._operator.gain_set(audio.headset_gain_db)
         if (audio.input_mode, audio.output_mode) == (before.input_mode,
                                                      before.output_mode):
+            # A change of mode that still waits publishes the `audio` event,
+            # with the gain in force by then.
+            is_mode_pending = self._audio_task is not None \
+                and not self._audio_task.done()
+            if is_gain_changed and not is_mode_pending:
+                self.events.publish("audio", by=by, assist_seq=assist_seq,
+                                    audio=_audio_event(audio))
             if want_reply:
                 self.conversation.reply_request()
             return
@@ -339,8 +355,8 @@ class Call:
         if not audio.is_agent_speaking:
             await self.conversation.playback_wait()
         await self._operator_update(audio)
-        self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
-            "input_mode": audio.input_mode, "output_mode": audio.output_mode})
+        self.events.publish("audio", by=by, assist_seq=assist_seq,
+                            audio=_audio_event(self.start.settings.audio))
         message = mode_message(before, audio)
         if message is not None:
             self.conversation.notice(message)
@@ -403,6 +419,15 @@ class Call:
             recordings.write(recordings.whole_path("line"),
                              np.concatenate(chunks) if chunks
                              else np.zeros(0, dtype=np.float32), rate)
+
+
+def _audio_event(audio: AudioSettings) -> dict:
+    """Return the `audio` field of an `audio` event.
+
+    The field holds the input mode, the output mode, and the headset gain.
+    """
+    return {"input_mode": audio.input_mode, "output_mode": audio.output_mode,
+            "headset_gain_db": audio.headset_gain_db}
 
 
 class _CallSpeaker:

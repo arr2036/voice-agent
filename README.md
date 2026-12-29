@@ -99,12 +99,13 @@ Pass `--help` after a subcommand for the options of the subcommand.
 |---|---|
 | Ctrl-L | Listen in. You hear the call, and the agent keeps talking. Press Ctrl-L again to stop listening. On a call that you have taken over, Ctrl-L hands the call back to the agent, and you keep listening. |
 | Ctrl-T | Take over. You talk on your headset, and the agent stays silent and follows the call. Press Ctrl-T again to hand the call back to the agent. |
+| Ctrl-U, Ctrl-D | Ctrl-U makes the voice of the other person in your headset louder by 3 decibels (dB). Ctrl-D makes the voice of the other person quieter by 3 dB. The call header shows the headset gain. |
 | Ctrl-P | Pause or resume the agent. |
 | Ctrl-C | End the call. Press Ctrl-C twice within a second, on any screen, to quit `attach`. |
 | Ctrl-R | Replay the recording of every line of the transcript, in order. Ctrl-R again stops the replay. |
+| Escape | Go back to the list of calls. |
 
 To press keys on the phone keypad, such as for an automated menu, type `#keys` and the keys in the guidance box, for example `#keys 1`, and press Enter. The agent also presses keys by itself when a menu asks.
-| Escape | Go back to the list of calls. |
 
 Each key shows only while the key would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
 

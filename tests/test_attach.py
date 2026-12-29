@@ -13,8 +13,10 @@ from textual.widgets import Checkbox, DataTable, Input, TextArea
 from rich.text import Text
 
 from voice_agent import attach
-from voice_agent.attach import (AttachApp, CallScreen, CallSelectScreen,
-                                DeleteScreen, TranscriptLine, WaitScreen)
+from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
+                                CallSelectScreen, DeleteScreen,
+                                TranscriptLine, WaitScreen)
+from voice_agent.settings import HEADSET_GAIN_DB_MAX
 from voice_agent.newcall import FactRow, NewCallScreen, to_address
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
@@ -129,6 +131,19 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {binding for binding in bindings
                      if screen.check_action("audio", binding)}, shown)
+
+    def test_the_gain_keys_stay_inside_the_range(self) -> None:
+        screen = CallScreen("20261229T160000Z")
+        screen._state = "listening"
+        screen._audio = {"input_mode": "agent+user", "output_mode": "agent",
+                         "headset_gain_db": 0.0}
+        self.assertTrue(screen.check_action("gain", (GAIN_STEP_DB,)))
+        self.assertTrue(screen.check_action("gain", (-GAIN_STEP_DB,)))
+        screen._audio["headset_gain_db"] = HEADSET_GAIN_DB_MAX
+        self.assertFalse(screen.check_action("gain", (GAIN_STEP_DB,)))
+        # A call that an older daemon logged has no gain to change.
+        screen._audio["headset_gain_db"] = None
+        self.assertFalse(screen.check_action("gain", (-GAIN_STEP_DB,)))
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")

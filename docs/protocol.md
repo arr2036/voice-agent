@@ -166,7 +166,8 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
     "mute_while_speaking": false,
     "input_mode": "agent",
     "output_mode": "agent",
-    "save": false
+    "save": false,
+    "headset_gain_db": 0
   },
   "debug": false
 }
@@ -192,6 +193,7 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
 | `audio.mute_while_speaking` | boolean | When true, the agent stops listening while the agent speaks. Set `mute_while_speaking` when the microphone records the sound from the speaker, for example when the user does not wear headphones. Default: false. |
 | `audio.input_mode` | string | Who hears the other person: `agent`, `user`, or `agent+user`. Default: `agent`. |
 | `audio.output_mode` | string | Whose voice the other person hears: `agent`, `user`, `agent+user`, or `none`. Default: `agent`. |
+| `audio.headset_gain_db` | number | The gain, in decibels, on the voice of the other person in the headset of the user, from -20 to 30. The gain applies while the user listens in or has taken over. The gain changes only what the user hears. The agent, the meters, and the recordings receive the audio of the line unchanged. A limiter keeps a loud burst of the voice of the other person below the loudest level that the audio output can play, at every gain. Default: 0. |
 | `audio.save` | boolean | When true, the daemon saves a recording of each `said` event (see `audio_path` in [said](#said)), and saves each side of the whole call as a Free Lossless Audio Codec (FLAC) file in the call folder, for example `calls/<call_id>/agent.flac`. Default: false. |
 | `debug` | boolean | When true, the daemon publishes and logs the diagnostic events `speech` and `debug`. Default: false. |
 
@@ -569,6 +571,7 @@ The following table lists what an `assist` does to each field from `start` durin
 | `brief.agent_request_user_assist` | Gives or withdraws the `user_assist_request` tool. |
 | `audio.input_mode`, `audio.output_mode` | Change the modes. See [audio mode changes](#audio-mode-changes). |
 | `audio.mute_while_speaking` | Takes effect on the next frame of audio. |
+| `audio.headset_gain_db` | Takes effect at once, even in an `assist` that also changes a mode. The daemon publishes an `audio` event at once, unless a change of mode still waits. The `audio` event of the change of mode then holds the new gain. |
 | `audio.save` | Starts or stops saving when the daemon applies the change. |
 | `debug` | Takes effect at once. When an `assist` turns `debug` on, the daemon publishes one `speech` event with the current state of the speech detector. |
 | `audio.input_device`, `audio.output_device`, `audio.separate_streams` | Cannot change, because a change would make the daemon reopen the local audio during the call. |
@@ -713,7 +716,7 @@ The fields of an event nest in the same way as the fields of the command that ca
 | [`latency`](#latency) | A reply starts to play. |
 | [`assist_request`](#assist_request) | The agent asks for help. |
 | [`assist`](#assist-event) | An `assist` command arrives. |
-| [`audio`](#audio) | The audio modes change. |
+| [`audio`](#audio) | The audio modes or the headset gain change. |
 | [`stop`](#stop-event) | The call ends. |
 | [`error`](#error) | Something fails without ending the call. |
 | [`levels`](#levels) | The levels change, for a subscriber that asked for `levels`. The daemon does not log `levels` events. |
@@ -747,7 +750,8 @@ The `call` event records the settings that the call started with. The `call` eve
     "mute_while_speaking": false,
     "input_mode": "agent",
     "output_mode": "agent",
-    "save": false
+    "save": false,
+    "headset_gain_db": 0
   },
   "debug": false
 }
@@ -978,7 +982,7 @@ Because the daemon sets each field that the command did not hold to null, every 
 
 ### audio
 
-The `audio` event records that the audio modes changed. The daemon publishes the `audio` event when the change takes effect. For a take-over, the change takes effect after the agent finishes the sentence that is playing.
+The `audio` event records that the audio modes or the headset gain changed. The daemon publishes the `audio` event when the change takes effect. For a take-over, the change takes effect after the agent finishes the sentence that is playing.
 
 ```json
 {
@@ -989,7 +993,8 @@ The `audio` event records that the audio modes changed. The daemon publishes the
   "assist_seq": 66,
   "audio": {
     "input_mode": "agent+user",
-    "output_mode": "user"
+    "output_mode": "user",
+    "headset_gain_db": 0
   }
 }
 ```
@@ -1000,13 +1005,15 @@ The `audio` event records that the audio modes changed. The daemon publishes the
 | `assist_seq` | integer or null | The `seq` of the `assist` event that asked for the change. Null when the agent asked. |
 | `audio.input_mode` | string | The input mode now in force. |
 | `audio.output_mode` | string | The output mode now in force. |
+| `audio.headset_gain_db` | number | The headset gain now in force, in decibels. |
 
-Both modes are always present, even when only one mode changed.
+Every `audio` event holds both modes and the headset gain, even when only one of the three settings changed.
 
 | Case | Result |
 |---|---|
-| The call ends before the agent finishes the sentence that is playing | The daemon does not publish an `audio` event. The `assist` event stays in the call log, and the daemon does not apply the mode change. |
+| The call ends before the agent finishes the sentence that is playing | The daemon does not publish an `audio` event. The `assist` event stays in the call log, and the daemon does not apply the change of the modes. A change of the headset gain in the same `assist` has already taken effect. |
 | A second `assist` changes the modes before the daemon applies the first `assist` | The daemon applies only the second `assist`, and publishes one `audio` event with `assist_seq` set to the `seq` of the second `assist` event. |
+| A second `assist` changes only the headset gain before the daemon applies the first `assist` | The gain takes effect at once. The daemon publishes one `audio` event, when the change of the modes takes effect, and the event holds the new gain. |
 
 ### stop event
 

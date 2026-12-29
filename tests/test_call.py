@@ -84,3 +84,64 @@ class CallEndTest(unittest.IsolatedAsyncioTestCase):
                 if event["type"] == "stop"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
                          [("other", "hung_up")])
+
+
+class FakeOperator:
+    """Records each gain that the call sets on the audio of the user."""
+
+    def __init__(self) -> None:
+        self.gains: list[float] = []
+        self.audio: AudioSettings | None = None
+
+    def gain_set(self, gain_db: float) -> None:
+        """Record the gain."""
+        self.gains.append(gain_db)
+
+
+class HeadsetGainTest(unittest.IsolatedAsyncioTestCase):
+    """The headset gain takes effect at once, and every `audio` event holds
+    the gain in force."""
+
+    async def asyncSetUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        listening = CallSettings(audio=_modes("agent+user", "agent"))
+        start = CallStart("simulated:", CallBrief(goal="Test"), listening,
+                          "user")
+        self.call = Call("20261229T180000Z", start,
+                         CallResources(None, None, Path(folder.name)))
+        self.call.events.__enter__()
+        self.addCleanup(self.call.events.__exit__, None, None, None)
+        self.call.conversation = Conversation(
+            FakeSpeech(), FakeClient("Hi.").stream, start.brief,
+            self.call.events, start.settings)
+        self.call.conversation.speaker = FakeSpeaker()
+        self.operator = FakeOperator()
+        self.call._operator = self.operator
+
+    def _audio_events(self) -> list[dict]:
+        return [event["audio"] for event in self.call.events.backlog
+                if event["type"] == "audio"]
+
+    async def test_a_gain_beside_a_change_of_mode_takes_effect(self) -> None:
+        self.call.assist("user", {"audio": {"output_mode": "user",
+                                            "headset_gain_db": 9}})
+        self.assertEqual(self.operator.gains, [9])
+        await self.call._audio_task
+        self.assertEqual(self._audio_events(), [
+            {"input_mode": "agent+user", "output_mode": "user",
+             "headset_gain_db": 9}])
+
+    async def test_a_gain_while_a_change_of_mode_waits_is_kept(self) -> None:
+        # 1. A take-over waits for the task that applies the take-over.
+        self.call.assist("user", {"audio": {"output_mode": "user"}})
+        # 2. A gain arrives before the take-over takes effect.
+        self.call.assist("user", {"audio": {"headset_gain_db": 6}})
+        self.assertEqual(self.operator.gains, [6])
+        self.assertEqual(self._audio_events(), [])
+        await self.call._audio_task
+        # One event, with the modes of the take-over and the newer gain.
+        self.assertEqual(self._audio_events(), [
+            {"input_mode": "agent+user", "output_mode": "user",
+             "headset_gain_db": 6}])
+        self.assertEqual(self.operator.gains, [6])
