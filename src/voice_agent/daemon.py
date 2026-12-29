@@ -435,6 +435,16 @@ class ClientConnection:
                 self._send({"call_id": call_id, "event": event})
             self._send({"call_id": call_id, "end": True})
             return None
+        if call.is_ended:
+            # The ended event is in the past, so no event would end a queue:
+            # the backlog replays, and `end` follows once the call closes.
+            self._send({"response_id": request_id, "response": "ok",
+                        "seq_pos": call.events.seq})
+            for event in call.events.backlog[seq_pos:]:
+                self._send({"call_id": call_id, "event": event})
+            await call.closed.wait()
+            self._send({"call_id": call_id, "end": True})
+            return None
         queue = call.events.subscribe(seq_pos)
         # The reply goes into the outbox before the first event, so the
         # client sees the reply first.
@@ -490,6 +500,10 @@ class ClientConnection:
                 self._send({"call_id": call.call_id, "event": event})
                 if event["type"] == "state" and event["state"] == "ended":
                     break
+            # `end` means that the call has closed, with the recordings
+            # saved, not only that the last event went out.
+            call.events.unsubscribe(queue)
+            await call.closed.wait()
         finally:
             if meter is not None:
                 meter.close()

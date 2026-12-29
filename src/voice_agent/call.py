@@ -78,6 +78,8 @@ class Call:
         self.events = EventBus(resources.calls_path / f"{call_id}.jsonl")
 
         self.meter = LevelMeter()
+        # Set once the call has saved the recordings and closed the log.
+        self.closed = asyncio.Event()
         self.conversation: Conversation = None
         self.line: AbstractLine = None
         self._stack = contextlib.AsyncExitStack()
@@ -114,6 +116,7 @@ class Call:
                 self._recording_save()
         finally:
             await self._stack.aclose()
+            self.closed.set()
 
     async def run(self) -> None:
         """Run the call until the agent or the other person hangs up."""
@@ -199,6 +202,11 @@ class Call:
             self.events.publish("audio", by=by, assist_seq=assist_seq, audio={
                 "input_mode": audio.input_mode,
                 "output_mode": audio.output_mode})
+
+    @property
+    def is_ended(self) -> bool:
+        """Whether the call has published `state` `ended`."""
+        return self.conversation.state is CallState.ENDED
 
     @property
     def is_local_audio_used(self) -> bool:
