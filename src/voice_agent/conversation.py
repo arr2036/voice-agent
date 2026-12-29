@@ -539,6 +539,10 @@ class Conversation:
             self._recording.add(chunk, loop.time(), piece, reply.piece_seq)
             self.speaker.write(chunk)
             item = await reply.chunks.get()
+        # The task puts the end of the chunks before the task finishes, so
+        # the playback waits for the task, or an exception would go unseen.
+        if not is_cut:
+            await asyncio.wait({reply.task})
         if reply.task.done() and not reply.task.cancelled() \
                 and reply.task.exception() is not None:
             self._reply_error(reply)
