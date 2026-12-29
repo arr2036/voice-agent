@@ -122,7 +122,7 @@ The daemon writes the following files to `~/Library/Application Support/voice-ag
 
 - `calls/<call_id>.jsonl` is the call log, with one event per line.
 - `calls/<call_id>.agent.flac` and `calls/<call_id>.them.flac` are the recordings of the whole call, one file for the agent and one file for the other person. A SIP call also has `calls/<call_id>.line.flac`, the audio exactly as the line sent the audio.
-- `calls/<call_id>/<seq>.flac` is the recording of one thing that a party said, named after the `seq` of the `said` event: the `said` event with `seq` 16 writes `calls/<call_id>/16.flac`.
+- `calls/<call_id>/<seq>.flac` is the recording of one thing that a party said, named after the `seq` of the `said` event: the `said` event with `seq` 16 writes `calls/<call_id>/16.flac`. To play the recording of one line, click the line in the transcript of `voice-agent attach`.
 - `daemon.log` is the daemon log, when `voice-agent setup` runs the daemon.
 - `daemon.sock` is the control socket, the file through which a program sends commands to the daemon. Only your user account can open the control socket.
 

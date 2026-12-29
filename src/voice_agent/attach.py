@@ -27,7 +27,9 @@ starts the call and opens the call, and Escape goes back to the list.
 """
 
 import argparse
+import asyncio
 import contextlib
+from asyncio.subprocess import Process
 from pathlib import Path
 
 import sounddevice
@@ -37,7 +39,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import (Button, Checkbox, DataTable, Footer, Input,
-                             Label, RichLog, Select, Static, TextArea)
+                             Label, Select, Static, TextArea)
 
 from .summary import CallSummary
 from .transcript import log_text, meter_text
@@ -316,6 +318,50 @@ class NewCallScreen(Screen):
         self.app.pop_screen()
 
 
+# The program that plays a recording, on the default output of the Mac.
+PLAYER = ("afplay",)
+
+
+class TranscriptLine(Horizontal):
+    """One line of the transcript. A line of something said plays the
+    recording of the line when clicked, and shows a stop button while the
+    recording plays."""
+
+    DEFAULT_CSS = """
+    TranscriptLine { height: auto; }
+    TranscriptLine Static { width: 1fr; }
+    TranscriptLine.-has-audio Static:hover { background: $boost; }
+    TranscriptLine .stop { display: none; min-width: 5; width: 5;
+                           height: 1; border: none; }
+    TranscriptLine.-playing .stop { display: block; }
+    """
+
+    def __init__(self, text: Text, audio_path: str | None = None) -> None:
+        self.audio_path = audio_path
+        self._text = text
+        super().__init__(classes="-has-audio" if audio_path else "")
+
+    def compose(self) -> ComposeResult:
+        """Lays out the text and the stop button."""
+        yield Static(self._text)
+        yield Button("■", classes="stop")
+
+    @property
+    def text(self) -> str:
+        """The plain text of the line."""
+        return self._text.plain
+
+    def on_click(self) -> None:
+        """Plays the recording of the line, or stops the recording."""
+        if self.audio_path is not None:
+            self.screen.playback_toggle(self)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Stops the recording."""
+        event.stop()
+        self.screen.playback_stop()
+
+
 class CallScreen(Screen):
     """One call: the transcript, the meters, and the guidance box."""
 
@@ -336,13 +382,15 @@ class CallScreen(Screen):
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
         self._started_at = None
         self._levels = {"input": 0.0, "output": 0.0, "is_speech": False}
+        self._player: Process | None = None
+        self._playing: TranscriptLine | None = None
         super().__init__()
 
     def compose(self) -> ComposeResult:
         """Lays out the call details, the transcript, the meters, and the
         guidance box."""
         yield Static(id="header")
-        yield RichLog(wrap=True, id="transcript")
+        yield VerticalScroll(id="transcript")
         yield Static(id="meters")
         yield Input(placeholder="Guidance for the agent. Enter sends.")
         yield Footer()
@@ -360,7 +408,7 @@ class CallScreen(Screen):
         async for event in self.app.client.subscribe(self.call_id,
                                                      levels={}):
             self._event_show(event)
-        self.query_one(RichLog).write(Text("The stream ended.", "dim"))
+        self._line_add(TranscriptLine(Text("The stream ended.", "dim")))
 
     def _event_show(self, event: dict) -> None:
         match event["type"]:
@@ -392,7 +440,59 @@ class CallScreen(Screen):
             .total_seconds()
         line = log_text(event, seconds)
         if line is not None:
-            self.query_one(RichLog).write(line)
+            self._line_add(TranscriptLine(line, event.get("audio_path")))
+
+    def _line_add(self, line: TranscriptLine) -> None:
+        # A reader who has scrolled up keeps the place, and a reader at the
+        # end follows the new lines.
+        transcript = self.query_one("#transcript", VerticalScroll)
+        is_at_end = transcript.scroll_y >= transcript.max_scroll_y
+        transcript.mount(line)
+        if is_at_end:
+            transcript.call_after_refresh(transcript.scroll_end,
+                                          animate=False)
+
+    @property
+    def lines(self) -> list[TranscriptLine]:
+        """The lines of the transcript, oldest first."""
+        return list(self.query(TranscriptLine))
+
+    def playback_toggle(self, line: TranscriptLine) -> None:
+        """Plays the recording of `line`, or stops the recording when
+        `line` plays. Any other recording stops first."""
+        is_playing = line is self._playing
+        self.playback_stop()
+        if is_playing:
+            return
+        # The recording of a piece of the agent exists once the piece has
+        # played.
+        if not Path(line.audio_path).exists():
+            self.notify("The recording of the line is not written yet, the "
+                        "line is still playing on the call")
+            return
+        self.run_worker(self._play(line), group="playback")
+
+    async def _play(self, line: TranscriptLine) -> None:
+        self._playing = line
+        line.add_class("-playing")
+        try:
+            self._player = await asyncio.create_subprocess_exec(
+                *PLAYER, line.audio_path)
+            await self._player.wait()
+        finally:
+            line.remove_class("-playing")
+            if self._playing is line:
+                self._playing = None
+                self._player = None
+
+    def playback_stop(self) -> None:
+        """Stops the recording that plays, if any."""
+        if self._player is not None and self._player.returncode is None:
+            self._player.terminate()
+
+    def on_unmount(self) -> None:
+        """Stops the recording when the screen closes."""
+        self.playback_stop()
 
     def _controls_hide(self) -> None:
         # An ended call takes no guidance, and cannot stop or pause.

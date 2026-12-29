@@ -7,10 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textual.widgets import Checkbox, DataTable, Input, RichLog, TextArea
+from textual.widgets import Checkbox, DataTable, Input, TextArea
 
+from rich.text import Text
+
+from voice_agent import attach
 from voice_agent.attach import (AttachApp, CallScreen, FactRow, NewCallScreen,
-                                to_address)
+                                TranscriptLine, to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -48,8 +51,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsInstance(app.screen, CallScreen)
             await self._screen_workers_wait(app.screen)
-            lines = [str(line.text) for line in
-                     app.screen.query_one(RichLog).lines]
+            lines = [line.text for line in app.screen.lines]
             transcript = "\n".join(lines)
             self.assertIn("Them:  Hello?", transcript)
             self.assertIn("Agent: Goodbye.", transcript)
@@ -158,6 +160,42 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, NewCallScreen)
+
+    async def test_a_line_plays_the_recording_and_stops(self) -> None:
+        recording = Path(self._folder.name) / "16.flac"
+        recording.write_bytes(b"")
+        line = TranscriptLine(Text("Agent: Hi."), str(recording))
+        missing = TranscriptLine(Text("Agent: Bye."),
+                                 str(Path(self._folder.name) / "17.flac"))
+        # tail -f runs until the screen stops the player, as afplay does
+        # for the length of a recording, and makes no sound.
+        player = attach.PLAYER
+        attach.PLAYER = ("tail", "-f")
+        self.addCleanup(setattr, attach, "PLAYER", player)
+        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        async with app.run_test(notifications=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            screen._line_add(line)
+            screen._line_add(missing)
+            await pilot.pause()
+            # 1. A click plays the recording, and shows the stop button.
+            screen.playback_toggle(line)
+            async with asyncio.timeout(5):
+                while screen._player is None:
+                    await pilot.pause()
+            self.assertTrue(line.has_class("-playing"))
+            # 2. A second click stops the recording.
+            screen.playback_toggle(line)
+            async with asyncio.timeout(5):
+                while line.has_class("-playing"):
+                    await pilot.pause()
+            # 3. A line whose recording does not exist yet says so.
+            screen.playback_toggle(missing)
+            await pilot.pause()
+            self.assertFalse(missing.has_class("-playing"))
+            self.assertTrue(any("not written yet" in notification.message
+                                for notification in app._notifications))
 
     @staticmethod
     async def _screen_workers_wait(screen) -> None:
