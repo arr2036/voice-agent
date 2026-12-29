@@ -84,6 +84,13 @@ class FakeCall:
         """End the call."""
         self._end.set()
 
+    def stop(self, by: str, code: str, reason: str = "") -> int:
+        """End the call, as a `stop` request does, and return the `seq` of
+        the `stop` event."""
+        seq = self.events.publish("stop", by=by, code=code, reason=reason)
+        self._end.set()
+        return seq
+
 
 class RawConnection:
     """A connection that sends requests and reads every message in order,
@@ -298,6 +305,22 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 await client.request("list", before="../x")
         # Every call shows once, newest first.
         self.assertEqual(seen, call_ids)
+
+    async def test_a_call_that_no_daemon_ended_lists_as_ended(self) -> None:
+        # A daemon stopped in the middle of the call, so the log holds no
+        # end of the call.
+        call_id = "20261228T010000Z"
+        folder = Path(self._folder.name) / call_id
+        folder.mkdir()
+        (folder / "events.jsonl").write_text(
+            "".join(json.dumps(event) + "\n" for event in ENDED_CALL[:4]))
+        async with self._client() as client:
+            entry = next(entry for entry in
+                         (await client.request("list"))["call"]
+                         if entry["call_id"] == call_id)
+        self.assertEqual(entry["state"], "ended")
+        self.assertEqual(entry["end_time"], ENDED_CALL[3]["time"])
+        self.assertEqual(entry["assist_open"], [])
 
     async def _raw(self, *requests: dict) -> list[dict]:
         """Send requests without the client's ping, and return the replies."""

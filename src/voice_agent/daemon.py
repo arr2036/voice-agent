@@ -371,11 +371,21 @@ class CallRegistry:
             if len(entries) >= limit:
                 return entries, True, total
             try:
-                entries.append(call_summary(call_id, self.log_read(call_id)))
+                events = self.log_read(call_id)
+                entry = call_summary(call_id, events)
             except (OSError, ValueError, KeyError):
                 # One damaged log must not fail the whole list.
                 LOG.warning("Skipping the log %s, the log is unreadable",
                             self.log_path(call_id))
+                continue
+            # A daemon that stopped in the middle of a call left the call
+            # without an end in the log. No daemon runs the call any more, so
+            # the call has ended, at the last event of the log.
+            if entry["state"] != "ended":
+                entry["state"] = "ended"
+                entry["end_time"] = events[-1]["time"] if events else None
+                entry["assist_open"] = []
+            entries.append(entry)
         return entries, False, total
 
     async def close(self) -> None:
