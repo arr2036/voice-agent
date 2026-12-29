@@ -17,6 +17,7 @@ SUBCOMMANDS = {
                                        "microphone and speakers"),
     "check": ("voice_agent.check", "check the agent's speech in a "
                                    "recorded call"),
+    "daemon": ("voice_agent.daemon", "run the daemon that runs every call"),
 }
 
 

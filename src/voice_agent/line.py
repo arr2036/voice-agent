@@ -238,16 +238,25 @@ _LINE_CREATE = {"tel": _sip_create, "sip": _sip_create, "sips": _sip_create,
                 "local": _local_create, "simulated": _simulated_create}
 
 
-def line_create(to: str, context: LineContext) -> AbstractLine:
-    """Return the line that the scheme of the URI `to` names.
-
-    An unknown scheme, or a SIP URI, raises `RequestError`. A device name
-    that matches no device raises `RequestError` too.
-    """
+def line_scheme_check(to: str) -> str:
+    """Return the scheme of the URI `to`, or raise `RequestError` for a
+    scheme that no line handles."""
     scheme, colon, _ = to.partition(":")
     if not colon or scheme not in _LINE_CREATE:
         raise RequestError(f'unknown scheme "{scheme}", choose one of: '
                            f"{', '.join(_LINE_CREATE)}")
+    if _LINE_CREATE[scheme] is _sip_create:
+        raise RequestError("SIP calls are not supported yet")
+    return scheme
+
+
+def line_create(to: str, context: LineContext) -> AbstractLine:
+    """Return the line that the scheme of the URI `to` names.
+
+    A scheme that `line_scheme_check` refuses raises `RequestError`, and so
+    does a device name that matches no device.
+    """
+    scheme = line_scheme_check(to)
     try:
         return _LINE_CREATE[scheme](context)
     except LookupError as error:

@@ -1,0 +1,656 @@
+"""The voice-agent daemon: runs every call, and serves the control socket.
+
+The daemon loads the speech models once, and keeps the models for every
+call. Clients connect to the control socket in `paths.SOCKET_PATH`, and
+speak the protocol that docs/protocol.md describes. Everything on the socket
+is asyncio: one reader coroutine per connection, one task per request, and
+one writer task per connection that drains an outbox queue, so nothing
+blocks and nothing polls.
+
+Run `voice-agent daemon` to start the daemon by hand.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import functools
+import json
+import logging
+import math
+import os
+import signal
+from datetime import datetime, timezone
+from importlib.metadata import version
+
+import anthropic
+
+from .call import Call, CallResources, CallStart, call_summary
+from .events import time_now
+from .line import line_scheme_check
+from .paths import CALLS_PATH, SOCKET_PATH
+from .settings import (AudioSettings, CallSettings, RequestError,
+                       audio_settings_update, brief_create, fields_check)
+from .speech import DEFAULT_VOICE, SpeechEngine
+
+LOG = logging.getLogger("voice_agent.daemon")
+
+PARTIES = ("user", "claude")
+
+EVENT_TYPES = ("call", "state", "said", "interrupt", "latency",
+               "assist_request", "assist", "audio", "stop", "error", "levels",
+               "speech", "debug")
+
+WAIT_TIMEOUT_MAX_S = 300
+
+# A connection whose unsent output exceeds this many bytes is falling
+# behind, so the daemon drops `levels` events for the connection.
+_LEVELS_BACKLOG_BYTES = 64 * 1024
+
+# The levels of a meter below this count as silence.
+_SILENCE_DB = -60
+
+
+def _db(peak: float) -> float:
+    return 20 * math.log10(peak) if peak > 0 else -math.inf
+
+
+class CallRegistry:
+    """Every call of the daemon: the running calls, and the logs of ended
+    calls.
+
+    The registry checks a `start` request, runs each call as a task, and
+    lets only one call at a time use the audio of this computer.
+    """
+
+    def __init__(self, resources: CallResources) -> None:
+        self._resources = resources
+        self._calls: dict[str, Call] = {}
+        self._tasks: set[asyncio.Task] = set()
+
+    def start(self, request: dict, by: str) -> Call:
+        """Check a `start` request, and return the call, not yet opened."""
+        fields_check(request, ("to", "brief", "audio", "debug"))
+        to = request.get("to")
+        if not isinstance(to, str) or not to:
+            raise RequestError("to is required")
+        line_scheme_check(to)
+        brief = request.get("brief")
+        if not isinstance(brief, dict):
+            raise RequestError("brief.goal is required")
+        audio = request.get("audio", {})
+        if not isinstance(audio, dict):
+            raise RequestError("audio has the wrong type")
+        settings = CallSettings(
+            audio=audio_settings_update(AudioSettings(), audio,
+                                        is_running=False),
+            debug=request.get("debug", False))
+        if not isinstance(settings.debug, bool):
+            raise RequestError("debug has the wrong type")
+        if to.startswith("local:") and settings.audio.input_mode != "agent":
+            raise RequestError("a local: call takes audio.input_mode agent, "
+                               "because the user is the other person")
+        if not settings.audio.is_agent_speaking:
+            raise RequestError("audio.output_mode must include the agent at "
+                               "the start of a call")
+        call = Call(self._call_id_create(),
+                    CallStart(to, brief_create(brief), settings, by),
+                    self._resources)
+        self.local_audio_check(call)
+        return call
+
+    async def run(self, call: Call) -> None:
+        """Open the call, and run the call in a task of the registry.
+
+        A line that cannot open raises before the call joins the registry.
+        """
+        stack = contextlib.AsyncExitStack()
+        await stack.enter_async_context(call)
+        self._calls[call.call_id] = call
+        task = asyncio.create_task(self._call_run(call, stack))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _call_run(self, call: Call,
+                        stack: contextlib.AsyncExitStack) -> None:
+        try:
+            await call.run()
+        except Exception:  # pylint: disable=broad-exception-caught
+            # One failed call must not take the daemon or the other calls
+            # down, so the failure ends this call only.
+            LOG.exception("Stopping call %s, the call failed", call.call_id)
+            call.stop("daemon", "call_dropped", "the call failed")
+        finally:
+            try:
+                await stack.aclose()
+            finally:
+                del self._calls[call.call_id]
+
+    def _call_id_create(self) -> str:
+        call_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        # Two calls that start in the same second get a counter.
+        base, count = call_id, 1
+        while call_id in self._calls \
+                or (self._resources.calls_path / f"{call_id}.jsonl").exists():
+            count += 1
+            call_id = f"{base}-{count}"
+        return call_id
+
+    def local_audio_check(self, call: Call,
+                          modes: tuple[str, str] | None = None) -> None:
+        """Refuse a call that needs the audio of this computer while another
+        call holds the audio.
+
+        `modes`, the input and output modes that an `assist` would set,
+        replace the modes of the call in the check.
+        """
+        audio = call.start.settings.audio
+        input_mode, output_mode = modes or (audio.input_mode,
+                                            audio.output_mode)
+        if not (call.start.to.startswith("local:") or "user" in input_mode
+                or "user" in output_mode):
+            return
+        for other in self._calls.values():
+            if other is not call and other.is_local_audio_used:
+                raise RequestError(f"the local audio is in use by call "
+                                   f"{other.call_id}")
+
+    @property
+    def running_count(self) -> int:
+        """How many calls run."""
+        return len(self._calls)
+
+    def running(self, call_id: str) -> Call:
+        """Return a running call. An ended or unknown call raises."""
+        if call_id in self._calls:
+            return self._calls[call_id]
+        if self.log_path(call_id).exists():
+            raise RequestError(f'call "{call_id}" has ended')
+        raise RequestError(f'unknown call "{call_id}"')
+
+    def log_path(self, call_id: str):
+        """Return the path of the log of a call."""
+        return self._resources.calls_path / f"{call_id}.jsonl"
+
+    def find(self, call_id: str) -> Call | None:
+        """Return the running call, None for an ended call, or raise for an
+        unknown call."""
+        if call_id in self._calls:
+            return self._calls[call_id]
+        if self.log_path(call_id).exists():
+            return None
+        raise RequestError(f'unknown call "{call_id}"')
+
+    def log_read(self, call_id: str) -> list[dict]:
+        """Return the events of an ended call, from the log of the call."""
+        return [json.loads(line)
+                for line in self.log_path(call_id).read_text().splitlines()]
+
+    def summaries(self, include_ended: bool, limit: int) -> list[dict]:
+        """Return the `list` entries: running calls first, then ended calls,
+        each newest first."""
+        entries = [call_summary(call_id, call.events.backlog)
+                   for call_id, call in sorted(self._calls.items(),
+                                               reverse=True)]
+        if include_ended:
+            for path in sorted(self._resources.calls_path.glob("*.jsonl"),
+                               reverse=True):
+                if len(entries) >= limit:
+                    break
+                if path.stem in self._calls:
+                    continue
+                try:
+                    entries.append(call_summary(path.stem,
+                                                self.log_read(path.stem)))
+                except (OSError, ValueError, KeyError):
+                    # One damaged log must not fail the whole list.
+                    LOG.warning("Skipping the log %s, the log is unreadable",
+                                path)
+        return entries[:limit]
+
+    async def close(self) -> None:
+        """Stop every running call, and wait until every call has closed."""
+        for call in list(self._calls.values()):
+            call.stop("daemon", "shutdown")
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+class _Levels:
+    """The `levels` events of one subscription, at the subscriber's
+    resolution and rate.
+
+    The call publishes the peaks of every block of audio. The subscription
+    keeps the loudest peaks since the last event that went out, and sends
+    an event when the levels change by `resolution_db`, or `is_speech`
+    flips, at most `max_refresh_hz` times a second. A change that arrives
+    too soon goes out when a timer fires, so nothing polls.
+    """
+
+    def __init__(self, resolution_db: float, max_refresh_hz: float,
+                 send) -> None:
+        self._resolution_db = resolution_db
+        self._interval_s = 1 / max_refresh_hz
+        self._send = send
+
+        self._loop = asyncio.get_running_loop()
+        self._peaks = [0.0, 0.0]
+        self._is_speech = False
+        self._sent: tuple[float, float, bool] | None = None
+        self._sent_at = -math.inf
+        self._timer: asyncio.TimerHandle | None = None
+
+    def add(self, event: dict) -> None:
+        """Take the peaks of one block of audio."""
+        self._peaks = [max(self._peaks[0], event["input"]),
+                       max(self._peaks[1], event["output"])]
+        self._is_speech = event["is_speech"]
+        if not self._is_changed() or self._timer is not None:
+            return
+        due = self._sent_at + self._interval_s
+        if self._loop.time() >= due:
+            self._flush()
+        else:
+            self._timer = self._loop.call_at(due, self._flush)
+
+    def _is_changed(self) -> bool:
+        if self._sent is None:
+            return True
+        sent_input, sent_output, sent_is_speech = self._sent
+        if self._is_speech != sent_is_speech:
+            return True
+        levels = (_db(self._peaks[0]), _db(self._peaks[1]))
+        sent = (_db(sent_input), _db(sent_output))
+        if all(level < _SILENCE_DB for level in levels):
+            # One event announces the silence, then nothing until a change.
+            return not all(level < _SILENCE_DB for level in sent)
+        return any(abs(max(level, _SILENCE_DB) - max(previous, _SILENCE_DB))
+                   >= self._resolution_db
+                   for level, previous in zip(levels, sent))
+
+    def _flush(self) -> None:
+        self._timer = None
+        self._sent = (self._peaks[0], self._peaks[1], self._is_speech)
+        self._sent_at = self._loop.time()
+        self._send({"type": "levels", "time": time_now(),
+                    "input": self._peaks[0], "output": self._peaks[1],
+                    "is_speech": self._is_speech})
+        self._peaks = [0.0, 0.0]
+
+    def close(self) -> None:
+        """Cancel a pending event."""
+        if self._timer is not None:
+            self._timer.cancel()
+
+
+class ClientConnection:
+    """One client on the control socket.
+
+    The connection reads one request per line and handles each request in a
+    task of its own, so that a `wait_for_event` that blocks does not hold up
+    the requests after the request. Every message out goes through one
+    outbox queue and one writer task, so that two messages never interleave
+    on the socket.
+    """
+
+    def __init__(self, registry: CallRegistry, reader: asyncio.StreamReader,
+                 writer: asyncio.StreamWriter) -> None:
+        self._registry = registry
+        self._reader = reader
+        self._writer = writer
+
+        self._party: str | None = None
+        self._outbox: asyncio.Queue = asyncio.Queue()
+        self._subscriptions: dict[str, asyncio.Task] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._handlers = {
+            "ping": self._ping, "start": self._start, "list": self._list,
+            "subscribe": self._subscribe, "unsubscribe": self._unsubscribe,
+            "wait_for_event": self._wait_for_event, "assist": self._assist,
+            "stop": self._stop}
+
+    async def run(self) -> None:
+        """Serve the client until the client disconnects."""
+        writer_task = asyncio.create_task(self._write_run())
+        try:
+            async for line in self._reader:
+                self._request_handle(line)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            for task in list(self._subscriptions.values()) + list(self._tasks):
+                task.cancel()
+            writer_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, ConnectionError):
+                await writer_task
+            self._writer.close()
+
+    async def _write_run(self) -> None:
+        while True:
+            message = await self._outbox.get()
+            self._writer.write(json.dumps(message).encode() + b"\n")
+            await self._writer.drain()
+
+    def _send(self, message: dict) -> None:
+        self._outbox.put_nowait(message)
+
+    def _request_handle(self, line: bytes) -> None:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            self._send({"response_id": None, "response": "error",
+                        "error": "the request is not JSON"})
+            return
+        if not isinstance(request, dict):
+            self._send({"response_id": None, "response": "error",
+                        "error": "the request is not a JSON object"})
+            return
+        request_id = request.pop("request_id", None)
+        command = request.pop("command", None)
+        if command != "ping" and self._party is None:
+            self._error(request_id, "ping must be the first command")
+            return
+        if command not in self._handlers:
+            self._error(request_id, f'unknown command "{command}"')
+            return
+        task = asyncio.create_task(
+            self._handle(self._handlers[command], request_id, request))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _handle(self, handler, request_id, request: dict) -> None:
+        try:
+            reply = await handler(request_id, request)
+        except RequestError as error:
+            self._error(request_id, str(error))
+            return
+        except Exception:  # pylint: disable=broad-exception-caught
+            # The client must get a reply to every request, even when the
+            # daemon fails, or the client waits forever.
+            LOG.exception("Refusing a request, the handler failed")
+            self._error(request_id, "the daemon failed, see the daemon log")
+            return
+        if reply is not None:
+            self._send({"response_id": request_id, "response": "ok", **reply})
+
+    def _error(self, request_id, text: str) -> None:
+        self._send({"response_id": request_id, "response": "error",
+                    "error": text})
+
+    async def _ping(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("client",))
+        client = request.get("client")
+        if client not in PARTIES:
+            raise RequestError(f'unknown client "{client}"')
+        if self._party is not None and client != self._party:
+            raise RequestError(f'client is already "{self._party}"')
+        self._party = client
+        return {"version": version("voice-agent")}
+
+    async def _start(self, _request_id, request: dict) -> dict:
+        call = self._registry.start(request, self._party)
+        await self._registry.run(call)
+        return {"call_id": call.call_id}
+
+    async def _list(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("include_ended", "limit"))
+        include_ended = request.get("include_ended", True)
+        limit = request.get("limit", 20)
+        if not isinstance(include_ended, bool):
+            raise RequestError("include_ended has the wrong type")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise RequestError("limit must be at least 1")
+        return {"call": self._registry.summaries(include_ended, limit)}
+
+    @staticmethod
+    def _seq_pos_check(request: dict, is_required: bool) -> int:
+        if is_required and "seq_pos" not in request:
+            raise RequestError("seq_pos is required")
+        seq_pos = request.get("seq_pos", 0)
+        if not isinstance(seq_pos, int) or isinstance(seq_pos, bool) \
+                or seq_pos < 0:
+            raise RequestError("seq_pos must be 0 or more")
+        return seq_pos
+
+    @staticmethod
+    def _call_id_check(request: dict) -> str:
+        call_id = request.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise RequestError("call_id is required")
+        return call_id
+
+    async def _subscribe(self, request_id, request: dict) -> None:
+        fields_check(request, ("call_id", "seq_pos", "levels"))
+        call_id = self._call_id_check(request)
+        seq_pos = self._seq_pos_check(request, is_required=False)
+        levels = self._levels_check(request.get("levels"))
+        call = self._registry.find(call_id)
+        if call_id in self._subscriptions:
+            raise RequestError(f'already subscribed to call "{call_id}" on '
+                               "this connection")
+        if call is None:
+            events = self._registry.log_read(call_id)
+            self._send({"response_id": request_id, "response": "ok",
+                        "seq_pos": len(events)})
+            for event in events[seq_pos:]:
+                self._send({"call_id": call_id, "event": event})
+            self._send({"call_id": call_id, "end": True})
+            return None
+        queue = call.events.subscribe(seq_pos)
+        # The reply goes into the outbox before the first event, so the
+        # client sees the reply first.
+        self._send({"response_id": request_id, "response": "ok",
+                    "seq_pos": call.events.seq})
+        self._subscriptions[call_id] = asyncio.create_task(
+            self._forward(call, queue, levels))
+        return None
+
+    @staticmethod
+    def _levels_check(levels) -> tuple[float, float] | None:
+        if levels is None:
+            return None
+        if not isinstance(levels, dict):
+            raise RequestError("levels has the wrong type")
+        fields_check(levels, ("resolution_db", "max_refresh_hz"), "levels.")
+        resolution_db = levels.get("resolution_db", 1.0)
+        max_refresh_hz = levels.get("max_refresh_hz", 20)
+        if not isinstance(resolution_db, (int, float)) \
+                or isinstance(resolution_db, bool) \
+                or not 0.1 <= resolution_db <= 60:
+            raise RequestError("levels.resolution_db must be between 0.1 "
+                               "and 60")
+        if not isinstance(max_refresh_hz, (int, float)) \
+                or isinstance(max_refresh_hz, bool) \
+                or not 1 <= max_refresh_hz <= 31:
+            raise RequestError("levels.max_refresh_hz must be between 1 "
+                               "and 31")
+        return resolution_db, max_refresh_hz
+
+    def _levels_send(self, call_id: str, event: dict) -> None:
+        # A connection that falls behind loses meter readings, never logged
+        # events, so that a stalled client cannot grow the daemon's memory.
+        if self._writer.transport.get_write_buffer_size() \
+                > _LEVELS_BACKLOG_BYTES:
+            return
+        self._send({"call_id": call_id, "event": event})
+
+    async def _forward(self, call: Call, queue: asyncio.Queue,
+                       levels: tuple[float, float] | None) -> None:
+        meter = None
+        if levels is not None:
+            meter = _Levels(levels[0], levels[1],
+                            functools.partial(self._levels_send,
+                                              call.call_id))
+        try:
+            while True:
+                event = await queue.get()
+                if event["type"] == "levels":
+                    if meter is not None:
+                        meter.add(event)
+                    continue
+                self._send({"call_id": call.call_id, "event": event})
+                if event["type"] == "state" and event["state"] == "ended":
+                    break
+        finally:
+            if meter is not None:
+                meter.close()
+            call.events.unsubscribe(queue)
+            self._subscriptions.pop(call.call_id, None)
+            self._send({"call_id": call.call_id, "end": True})
+
+    async def _unsubscribe(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("call_id",))
+        call_id = self._call_id_check(request)
+        task = self._subscriptions.get(call_id)
+        if task is None:
+            raise RequestError(f'not subscribed to call "{call_id}"')
+        task.cancel()
+        # The forwarder sends `end` as the forwarder stops, which puts `end`
+        # in the outbox before this reply.
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return {}
+
+    async def _wait_for_event(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("call_id", "seq_pos", "timeout_s", "event"))
+        call_id = self._call_id_check(request)
+        seq_pos = self._seq_pos_check(request, is_required=True)
+        timeout_s = request.get("timeout_s", 60)
+        types = request.get("event")
+        if not isinstance(timeout_s, (int, float)) \
+                or isinstance(timeout_s, bool) \
+                or not 0 <= timeout_s <= WAIT_TIMEOUT_MAX_S:
+            raise RequestError(f"timeout_s must be between 0 and "
+                               f"{WAIT_TIMEOUT_MAX_S}")
+        if types is not None:
+            if not isinstance(types, list):
+                raise RequestError("event has the wrong type")
+            for kind in types:
+                if kind not in EVENT_TYPES:
+                    raise RequestError(f'unknown event type "{kind}"')
+
+        def matches(events: list[dict]) -> list[dict]:
+            return [event for event in events
+                    if types is None or event["type"] in types]
+
+        call = self._registry.find(call_id)
+        if call is None:
+            events = self._registry.log_read(call_id)
+            return {"seq_pos": max(seq_pos, len(events)),
+                    "event": matches(events[seq_pos:])}
+        # 1. Take every event after seq_pos as the events arrive, until one
+        # matches, the call ends, or the time limit passes.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        found: list[dict] = []
+        while not found:
+            try:
+                events = await asyncio.wait_for(
+                    call.events.wait(seq_pos),
+                    max(deadline - loop.time(), 0))
+            except TimeoutError:
+                break
+            seq_pos = events[-1]["seq"]
+            found = matches(events)
+            if events[-1]["type"] == "state" \
+                    and events[-1]["state"] == "ended":
+                break
+        # 2. seq_pos is the last event scanned, matched or not, so the next
+        # request does not scan the skipped events again.
+        return {"seq_pos": seq_pos, "event": found}
+
+    async def _assist(self, _request_id, request: dict) -> dict:
+        call_id = self._call_id_check(request)
+        call = self._registry.running(call_id)
+        fields = {name: value for name, value in request.items()
+                  if name != "call_id"}
+        audio = fields.get("audio")
+        if isinstance(audio, dict):
+            current = call.start.settings.audio
+            self._registry.local_audio_check(call, (
+                str(audio.get("input_mode", current.input_mode)),
+                str(audio.get("output_mode", current.output_mode))))
+        return {"seq": call.assist(self._party, fields)}
+
+    async def _stop(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("call_id", "reason"))
+        call_id = self._call_id_check(request)
+        call = self._registry.running(call_id)
+        reason = request.get("reason", "")
+        if not isinstance(reason, str):
+            raise RequestError("reason has the wrong type")
+        seq = call.stop(self._party, "requested", reason)
+        if seq is None:
+            raise RequestError(f'call "{call_id}" has already ended')
+        return {"seq": seq}
+
+
+async def _socket_prepare() -> None:
+    """Refuse to start beside a running daemon, and remove a stale socket."""
+    SOCKET_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not SOCKET_PATH.exists():
+        return
+    try:
+        _, writer = await asyncio.open_unix_connection(SOCKET_PATH)
+    except (ConnectionRefusedError, FileNotFoundError):
+        # Nothing listens: a daemon that stopped without cleaning up left
+        # the socket.
+        SOCKET_PATH.unlink()
+        return
+    writer.close()
+    raise SystemExit(f"Exiting, a daemon already answers on {SOCKET_PATH}")
+
+
+async def _connection_serve(registry: CallRegistry,
+                            connections: set[asyncio.Task],
+                            reader: asyncio.StreamReader,
+                            writer: asyncio.StreamWriter) -> None:
+    # The server calls this function for each new connection. The set of
+    # connection tasks lets a shutdown cancel every connection.
+    task = asyncio.current_task()
+    connections.add(task)
+    try:
+        await ClientConnection(registry, reader, writer).run()
+    finally:
+        connections.discard(task)
+
+
+async def _serve(args: argparse.Namespace) -> None:
+    await _socket_prepare()
+    stopping = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(number, stopping.set)
+    LOG.info("Loading the speech models")
+    async with SpeechEngine(voice=args.voice) as speech, \
+            anthropic.AsyncAnthropic(
+            timeout=30.0,
+            http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
+            as client:
+        registry = CallRegistry(CallResources(speech, client, CALLS_PATH))
+        connections: set[asyncio.Task] = set()
+        server = await asyncio.start_unix_server(
+            functools.partial(_connection_serve, registry, connections),
+            path=str(SOCKET_PATH))
+        os.chmod(SOCKET_PATH, 0o600)
+        LOG.info("Listening on %s", SOCKET_PATH)
+        async with server:
+            await stopping.wait()
+            LOG.info("Stopping, %d calls running", registry.running_count)
+            server.close()
+            await registry.close()
+            for task in list(connections):
+                task.cancel()
+        SOCKET_PATH.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
+    """Run the daemon until SIGINT or SIGTERM."""
+    parser = argparse.ArgumentParser(prog=prog,
+                                     description=__doc__.splitlines()[0])
+    parser.add_argument("--voice", default=DEFAULT_VOICE,
+                        help="speech model and voice, such as orpheus:leo or "
+                             f"chatterbox (default: {DEFAULT_VOICE})")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    asyncio.run(_serve(args))
