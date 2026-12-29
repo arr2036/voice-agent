@@ -204,14 +204,22 @@ class DuplexAudio:
 
     def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
                  input_device: int | None = None,
-                 output_device: int | None = None) -> None:
+                 output_device: int | None = None,
+                 prebuffer_samples: int = 0) -> None:
         self._resampler = StreamResampler(2, 3)
+        # Audio that arrives a frame at a time from the network arrives
+        # unevenly. The speaker waits until this much audio is queued, at the
+        # start and after running dry, so that a late frame does not leave a
+        # gap.
+        self._prebuffer_samples = prebuffer_samples
         self._on_drained = on_drained
         self._meter = meter
         self._devices = (input_device, output_device)
         self._lock = threading.Lock()
         self._chunks: deque[np.ndarray] = deque()
         self._offset = 0
+        self._queued = 0
+        self._is_primed = False
         self._is_playing = False
         self.underflows = 0
         self._queue: asyncio.Queue = None
@@ -243,9 +251,14 @@ class DuplexAudio:
 
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` behind any speech already queued."""
-        converted = self._resampler.push(chunk)
+        self.hearing_write(self._resampler.push(chunk))
+
+    def hearing_write(self, samples: np.ndarray) -> None:
+        """Queue audio at `HEARING_RATE`, the rate of the stream, behind any
+        audio already queued."""
         with self._lock:
-            self._chunks.append(converted)
+            self._chunks.append(samples)
+            self._queued += len(samples)
             self._is_playing = True
 
     def clear(self) -> None:
@@ -253,6 +266,8 @@ class DuplexAudio:
         with self._lock:
             self._chunks.clear()
             self._offset = 0
+            self._queued = 0
+            self._is_primed = False
             self._is_playing = False
         self._resampler.reset()
 
@@ -264,16 +279,21 @@ class DuplexAudio:
             self.underflows += 1
         written = 0
         with self._lock:
-            while written < frames and self._chunks:
+            if self._chunks and self._queued >= self._prebuffer_samples:
+                self._is_primed = True
+            while self._is_primed and written < frames and self._chunks:
                 chunk = self._chunks[0]
                 count = min(frames - written, len(chunk) - self._offset)
                 outdata[written:written + count, 0] = \
                     chunk[self._offset:self._offset + count]
                 written += count
                 self._offset += count
+                self._queued -= count
                 if self._offset == len(chunk):
                     self._chunks.popleft()
                     self._offset = 0
+            if not self._chunks:
+                self._is_primed = False
             has_drained = self._is_playing and not self._chunks
             if has_drained:
                 self._is_playing = False

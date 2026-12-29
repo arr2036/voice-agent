@@ -32,8 +32,8 @@ class FakeDuplex:
         self.done.set()
         await asyncio.get_running_loop().create_future()
 
-    def write(self, chunk: np.ndarray) -> None:
-        self.played.append(chunk)
+    def hearing_write(self, samples: np.ndarray) -> None:
+        self.played.append(samples)
 
 
 class FakeDetector:
@@ -113,8 +113,7 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
         quiet = np.full(512, 0.05, dtype=np.float32)
         for _ in range(4):
             operator.other_hear(quiet)
-        # The resampler settles after the first frame. 12 dB is about 3.98
-        # times the level.
+        # 12 dB is about 3.98 times the level.
         self.assertAlmostEqual(float(np.median(duplex.played[-1])),
                                0.05 * 10 ** (12 / 20), places=2)
 

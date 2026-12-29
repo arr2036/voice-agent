@@ -33,6 +33,10 @@ from .turn import PauseDetector
 # person does.
 _TURN_END_MS = 600
 _SPEECH_THRESHOLD = 0.5
+# The headset waits for this many frames of the call before playing, at the
+# start and after running dry, so that a frame that arrives late does not
+# leave a gap. The cost is the same delay in what the user hears.
+_PREBUFFER_FRAMES = 3
 # A gain above 0 dB can push a loud burst of the other person past full
 # scale. `_limit()` leaves a sample with a magnitude up to `_LIMIT_KNEE`
 # unchanged, and compresses a larger sample smoothly towards full scale, so
@@ -72,10 +76,9 @@ class OperatorAudio:
         self._stack = contextlib.AsyncExitStack()
         self._task: asyncio.Task | None = None
         self._transcriptions: set[asyncio.Task] = set()
-        # Frames arrive at the hearing rate, 16 kHz. The line and the
-        # speaker of this computer both take the speaking rate, 24 kHz.
+        # Frames arrive at the hearing rate, 16 kHz. The line takes the
+        # speaking rate, 24 kHz, and the headset plays the hearing rate.
         self._to_line = StreamResampler(3, 2)
-        self._to_speaker = StreamResampler(3, 2)
         # The speech of the agent, at the hearing rate, waiting to be mixed
         # into the frames of the other person that the user hears.
         self._agent: deque[float] = deque()
@@ -141,8 +144,8 @@ class OperatorAudio:
         agent = np.zeros(len(frame), dtype=np.float32)
         for index in range(count):
             agent[index] = self._agent.popleft()
-        self._duplex.write(self._to_speaker.push(
-            np.clip(_limit(frame * self._gain) + agent, -1.0, 1.0)))
+        self._duplex.hearing_write(
+            np.clip(_limit(frame * self._gain) + agent, -1.0, 1.0))
 
     async def _microphone_run(self) -> None:
         # The turns of the user: speech, then a pause of `_TURN_END_MS`.
@@ -181,7 +184,8 @@ def duplex_create(audio: AudioSettings) -> DuplexAudio:
     """Return the audio of this computer, on the devices of `audio`."""
     return DuplexAudio(_nothing, LevelMeter(),
                        device_find(audio.input_device, "input"),
-                       device_find(audio.output_device, "output"))
+                       device_find(audio.output_device, "output"),
+                       _PREBUFFER_FRAMES * VAD_FRAME_SAMPLES)
 
 
 def _nothing() -> None:
