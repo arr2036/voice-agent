@@ -9,9 +9,44 @@ import numpy as np
 
 from voice_agent.audio import LevelMeter
 from voice_agent.rtp import (PAYLOAD_PCMA, MediaAddress, RtpSession,
+                             rtp_payload,
                              sdp_answer_parse, sdp_offer, stun_request,
                              stun_response_parse)
 from voice_agent.speech import SPEAKING_RATE
+
+
+class RtpPayloadTest(unittest.TestCase):
+    """The payload of a packet, after the CSRC list, the header extension,
+    and before the padding."""
+
+    @staticmethod
+    def _header(first: int) -> bytes:
+        return struct.pack("!BBHII", first, 0, 1, 160, 1234)
+
+    def test_a_plain_packet(self) -> None:
+        self.assertEqual(rtp_payload(self._header(0x80) + b"audio"), b"audio")
+
+    def test_a_csrc_list_and_a_header_extension_are_skipped(self) -> None:
+        # One CSRC, then an extension of 2 words after the extension header.
+        packet = (self._header(0x80 | 0x10 | 1) + b"CSRC"
+                  + struct.pack("!HH", 0xBEDE, 2) + b"8 octets" + b"audio")
+        self.assertEqual(rtp_payload(packet), b"audio")
+
+    def test_padding_is_dropped(self) -> None:
+        packet = self._header(0x80 | 0x20) + b"audio" + b"\0\0\3"
+        self.assertEqual(rtp_payload(packet), b"audio")
+
+    def test_a_malformed_packet_has_no_payload(self) -> None:
+        cases = {
+            "extension past the end": self._header(0x90) + b"\0\0",
+            "extension length past the end":
+                self._header(0x90) + struct.pack("!HH", 0, 9),
+            "padding count of 0": self._header(0xA0) + b"audio\0",
+            "padding past the payload": self._header(0xA0) + b"\x40",
+        }
+        for name, packet in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(rtp_payload(packet))
 
 
 class SdpTest(unittest.TestCase):

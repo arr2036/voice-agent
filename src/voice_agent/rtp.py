@@ -359,6 +359,33 @@ class RtpSender:
                           | _KEY_VOLUME, duration)
 
 
+def rtp_payload(packet: bytes) -> bytes | None:
+    """Return the payload of an RTP packet, or None for a malformed packet.
+
+    RFC 3550 section 5.1 orders a packet as the fixed 12-octet header, the
+    CSRC list, the header extension when X is set, the payload, then the
+    padding when P is set. The extension starts with 16 bits for the profile
+    and a 16-bit count of the 32-bit words after those 4 octets (section
+    5.3.1). The last octet of the padding counts the padding octets,
+    including the last octet itself.
+    """
+    start = 12 + 4 * (packet[0] & 0x0F)
+    if packet[0] & 0x10:
+        if len(packet) < start + 4:
+            return None
+        words = struct.unpack("!H", packet[start + 2:start + 4])[0]
+        start += 4 + 4 * words
+    end = len(packet)
+    if packet[0] & 0x20:
+        # A count of 0 cannot be right: the count includes the last octet.
+        if packet[-1] == 0:
+            return None
+        end -= packet[-1]
+    if start > end:
+        return None
+    return packet[start:end]
+
+
 class RtpSession(asyncio.DatagramProtocol):
     """The media of one call on one UDP socket.
 
@@ -460,9 +487,11 @@ class RtpSession(asyncio.DatagramProtocol):
             self._remote = addr[:2]
             self._sender.remote = self._remote
             self._is_remote_latched = True
+        payload = rtp_payload(data)
+        if payload is None:
+            return
         seq = struct.unpack("!H", data[2:4])[0]
-        self._packet_take(seq, self._codec[1](data[12 + 4 *
-                                                   (data[0] & 0x0F):]))
+        self._packet_take(seq, self._codec[1](payload))
 
     def _packet_take(self, seq: int, samples: np.ndarray) -> None:
         if self._expected_seq is not None:
