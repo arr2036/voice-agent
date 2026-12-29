@@ -59,9 +59,11 @@ OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
            "Yes,", "No,", "Great,", "Got it,")
 
 # The speech models pad each clip with silence (Kokoro: about 0.3 s before,
-# 0.5 s after). The margin keeps quiet sounds at the edges of words.
-SILENCE_THRESHOLD = 0.005
-SILENCE_MARGIN = SPEAKING_RATE * 30 // 1000
+# 0.5 s after). A word that starts or ends softly, such as the breath of an
+# "h", stays below a loud threshold for up to 0.3 s, so the threshold is low
+# and the margin wide, which keeps such a sound.
+SILENCE_THRESHOLD = 0.002
+SILENCE_MARGIN = SPEAKING_RATE * 100 // 1000
 
 
 def _leading_silence_trim(audio: np.ndarray) -> np.ndarray:
