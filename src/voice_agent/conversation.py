@@ -286,6 +286,7 @@ class Reply:
             # A failed transcription leaves nothing to publish, and the
             # playback stops waiting for the words.
             self.heard_known.set()
+            conversation.speech.turn_end(self)
             self.chunks.put_nowait(None)
 
     def _tools_find(self, message) -> None:
@@ -326,7 +327,7 @@ class Reply:
         is_first_chunk = True
         opener = speech.opener_audio(piece)
         chunks = (_single(opener) if opener is not None
-                  else speech.speak_stream(pronunciation_fix(piece)))
+                  else speech.speak_stream(pronunciation_fix(piece), self))
         # Hold the first chunk of a piece until the second exists. The second
         # chunk of a streamed piece can arrive after the first has played,
         # and the gap, even 20 ms, sounds like a piece of a word went missing.

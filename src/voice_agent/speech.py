@@ -16,6 +16,8 @@ from typing import Self
 
 import numpy as np
 
+from .executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
+                       PRIORITY_SPEECH, PRIORITY_TURN, PriorityExecutor)
 from .joiner import ChunkJoiner
 from .turn import SpeechGate
 
@@ -132,8 +134,7 @@ class SpeechEngine:
         self._tts_model = VOICES[model_name]
         self._crossfade_samples = CROSSFADE_SAMPLES[model_name]
         self._stream_interval_s = STREAM_INTERVALS_S[self._tts_model]
-        self._executor = ThreadPoolExecutor(max_workers=1,
-                                            thread_name_prefix="speech")
+        self._executor = PriorityExecutor("speech")
         self._vad_executor = ThreadPoolExecutor(max_workers=1,
                                                 thread_name_prefix="vad")
         self._stt = None
@@ -141,6 +142,9 @@ class SpeechEngine:
         self._turn = None
         self._openers: dict[str, np.ndarray] = {}
         self._vad = None
+        # The turns that render speech, oldest first. The oldest turn holds
+        # the priority of the speech thread until the turn ends.
+        self._turns: list[object] = []
 
     async def __aenter__(self) -> Self:
         # pylint: disable=import-outside-toplevel
@@ -158,11 +162,31 @@ class SpeechEngine:
         self._executor.shutdown()
         self._vad_executor.shutdown()
 
-    async def run(self, function, *args):
-        """Run a function on the thread that owns the models."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, function, *args)
+    async def run(self, function, *args, priority: int = PRIORITY_BACKGROUND):
+        """Run a function on the thread that owns the models.
 
+        `priority` orders the function among the work of every call, as
+        `executor.py` describes.
+        """
+        return await asyncio.wrap_future(
+            self._executor.submit(priority, function, *args))
+
+    def _speech_priority(self, turn: object | None) -> int:
+        """Return the priority of the next chunk of speech of `turn`.
+
+        A whole turn takes priority once the turn starts to render, so that
+        the reply plays without gaps, and later turns wait their turn.
+        """
+        if turn is None:
+            return PRIORITY_SPEECH
+        if turn not in self._turns:
+            self._turns.append(turn)
+        return PRIORITY_TURN if self._turns[0] is turn else PRIORITY_SPEECH
+
+    def turn_end(self, turn: object) -> None:
+        """Release the priority of a turn that has finished rendering."""
+        if turn in self._turns:
+            self._turns.remove(turn)
 
 
     async def _vad_run(self, function, *args):
@@ -241,18 +265,24 @@ class SpeechEngine:
         result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)
         return float(result.probability)
 
-    async def speak_stream(self, text: str) -> AsyncIterator[np.ndarray]:
+    async def speak_stream(self, text: str, turn: object | None = None
+                           ) -> AsyncIterator[np.ndarray]:
         """Yield speech for the text in chunks at `SPEAKING_RATE`.
 
         The first chunk starts at the first sound, and the chunk that the
         model marks as final ends at the last sound. Each chunk is yielded as
         soon as the model returns the chunk, less the crossfade that
-        `ChunkJoiner` holds back for the next join.
+        `ChunkJoiner` holds back for the next join. `turn` names the reply
+        that the speech belongs to, for the priority of the speech thread,
+        and `turn_end()` releases the turn.
         """
-        chunks = await self.run(self._speak_start, text)
+        chunks = await self.run(self._speak_start, text,
+                                priority=self._speech_priority(turn))
         joiner = ChunkJoiner(self._crossfade_samples)
         is_first = True
-        while (step := await self.run(self._speak_next, chunks)) is not None:
+        while (step := await self.run(
+                self._speak_next, chunks,
+                priority=self._speech_priority(turn))) is not None:
             chunk, is_final = step
             # Without streaming, each result is a whole sentence.
             is_final = is_final or self._stream_interval_s is None
@@ -283,11 +313,13 @@ class SpeechEngine:
 
     async def transcribe(self, audio: np.ndarray) -> str:
         """Return the words in the audio. The audio is at `HEARING_RATE`."""
-        return await self.run(self._transcribe, audio)
+        return await self.run(self._transcribe, audio,
+                              priority=PRIORITY_HEARING)
 
     async def turn_probability(self, audio: np.ndarray) -> float:
         """Return how likely the speaker is to have finished, from 0 to 1."""
-        return await self.run(self._turn_probability, audio)
+        return await self.run(self._turn_probability, audio,
+                              priority=PRIORITY_HEARING)
 
     def detector_create(self, threshold: float) -> "SpeechDetector":
         """Return a speech detector for one audio stream.
