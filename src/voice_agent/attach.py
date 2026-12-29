@@ -20,9 +20,10 @@ Keys on a call:
 
 Each key shows only while the key would change the call.
 
-On the list of calls, `n` opens the form for a new call, and `d` deletes
-the selected call, its transcript, and its recordings, once confirmed. Ctrl-S on the form
-starts the call and opens the call, and Escape goes back to the list.
+On the list of calls, Ctrl-N opens the form for a new call. Backspace or
+Delete deletes the selected call with the transcript and the recordings of
+the call, once confirmed, and Ctrl-Q quits. Ctrl-S on the form starts the
+call and opens the call, and Escape goes back to the list.
 
 `voice-agent attach <call_id>` opens the call directly.
 """
@@ -63,10 +64,12 @@ class CallSelectScreen(Screen):
     """The list of calls, running calls first, kept up to date as the calls
     change."""
 
-    BINDINGS = [Binding("n", "call_new", "New call"),
-                Binding("d,delete,backspace", "call_delete", "Delete call",
-                        key_display="d"),
-                Binding("q", "app.quit", "Quit")]
+    # Every shortcut takes Ctrl, because the call screen and the form for a
+    # new call have a text box with the focus, where a plain letter types.
+    BINDINGS = [Binding("ctrl+n", "call_new", "New call"),
+                Binding("backspace,delete", "call_delete", "Delete call",
+                        key_display="⌫"),
+                Binding("ctrl+q", "app.quit", "Quit")]
 
     def __init__(self) -> None:
         self._summaries: dict[str, CallSummary] = {}
@@ -651,7 +654,7 @@ class CallScreen(Screen):
 class WaitScreen(Screen):
     """Shown while no daemon answers on the control socket."""
 
-    BINDINGS = [Binding("q", "app.quit", "Quit")]
+    BINDINGS = [Binding("ctrl+q", "app.quit", "Quit")]
 
     def __init__(self, reason: str) -> None:
         self._reason = reason

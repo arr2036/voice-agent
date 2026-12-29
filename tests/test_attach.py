@@ -114,7 +114,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test(notifications=True) as pilot:
             await pilot.pause()
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await pilot.pause()
             screen = app.screen
             self.assertIsInstance(screen, NewCallScreen)
@@ -201,7 +201,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("not written yet" in notification.message
                                 for notification in app._notifications))
 
-    async def test_d_deletes_an_ended_call_once_confirmed(self) -> None:
+    async def test_backspace_deletes_an_ended_call_once_confirmed(self) -> None:
         folder = Path(self._folder.name) / ENDED_CALL_ID
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test() as pilot:
@@ -209,7 +209,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 1)
             # 1. Escape on the dialog cancels.
-            await pilot.press("d")
+            await pilot.press("backspace")
             await pilot.pause()
             self.assertIsInstance(app.screen, DeleteScreen)
             await pilot.press("escape")
@@ -227,7 +227,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
             self.assertFalse(folder.exists())
 
-    async def test_d_refuses_a_running_call(self) -> None:
+    async def test_backspace_refuses_a_running_call(self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
         app = AttachApp(socket_path=self.socket_path)
@@ -236,7 +236,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 2)
             # The running call is first, under the cursor.
-            await pilot.press("d")
+            await pilot.press("backspace")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, DeleteScreen)
             self.assertTrue(any("Stop the call" in notification.message
