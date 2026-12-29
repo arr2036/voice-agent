@@ -23,7 +23,7 @@ from num2words import num2words
 import soundfile
 from scipy.signal import resample_poly
 
-from .paths import CALLS_PATH
+from .paths import CALL_ID, CALL_LOG_NAME, CALLS_PATH
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
@@ -78,7 +78,8 @@ def _played_part(want: list[str], got: list[str]) -> list[str]:
 
 
 def _latest_log() -> Path:
-    logs = sorted(CALLS_PATH.glob("*.jsonl"))
+    logs = sorted(path for path in CALLS_PATH.glob(f"*/{CALL_LOG_NAME}")
+                  if CALL_ID.fullmatch(path.parent.name))
     if not logs:
         raise SystemExit(f"Exiting, no call logs in {CALLS_PATH}")
     return logs[-1]
@@ -136,18 +137,18 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
                         help="call log (default: the latest call)")
     args = parser.parse_args(argv)
     log_path = args.log or _latest_log()
-    pieces_path = log_path.with_suffix(".agent.json")
+    pieces_path = log_path.parent / "agent.json"
     if not pieces_path.exists():
         raise SystemExit(f"Exiting, no recording beside {log_path}")
     # Calls recorded before the recordings moved to FLAC have WAV files.
-    recording_path = log_path.with_suffix(".agent.flac")
+    recording_path = log_path.parent / "agent.flac"
     if not recording_path.exists():
-        recording_path = log_path.with_suffix(".agent.wav")
+        recording_path = log_path.parent / "agent.wav"
     audio, rate = soundfile.read(recording_path, dtype="float32")
     if rate != SPEAKING_RATE:
         raise SystemExit(f"Exiting, recording is {rate} Hz, not {SPEAKING_RATE}")
     pieces = json.loads(pieces_path.read_text())
-    print(f"Call {log_path.name}")
+    print(f"Call {log_path.parent.name}")
     for line in (_log_summary(log_path)
                  + asyncio.run(_pieces_check(audio.astype(np.float32),
                                              pieces))):

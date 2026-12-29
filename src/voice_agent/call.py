@@ -32,6 +32,7 @@ from .events import EventBus
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
 from .operator_audio import OperatorAudio, duplex_create
+from .paths import call_log_path
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
@@ -77,9 +78,10 @@ class CallStart:
 class Call:
     """One call, from opening the line to saving the recordings.
 
-    `call_id` names the log, `<call_id>.jsonl` in the calls folder, and the
-    recordings beside the log. With `audio.save` in the settings, the call
-    saves both sides of the call as WAV files when the call ends.
+    `call_id` names the folder of the call, which holds the log and the
+    recordings, as `paths.py` lays out. With `audio.save` in the settings,
+    the call records each `said` event, and saves both sides of the whole
+    call when the call ends.
     """
 
     def __init__(self, call_id: str, start: CallStart,
@@ -87,7 +89,7 @@ class Call:
         self.call_id = call_id
         self.start = start
         self._resources = resources
-        self.events = EventBus(resources.calls_path / f"{call_id}.jsonl")
+        self.events = EventBus(call_log_path(resources.calls_path, call_id))
 
         self.meter = LevelMeter()
         # Set once the call has saved the recordings and closed the log.
@@ -103,7 +105,7 @@ class Call:
         self.local_audio_check: Callable[[Call, tuple[str, str]], None] = \
             _local_audio_free
         self._stack = contextlib.AsyncExitStack()
-        self._recordings = CallRecordings(self.events.log_path,
+        self._recordings = CallRecordings(self.events.log_path.parent,
                                           self.start.settings)
 
     async def __aenter__(self) -> "Call":
@@ -361,20 +363,20 @@ class Call:
         return seq
 
     def _recording_save(self) -> None:
-        """Save both sides of the whole call beside the call log.
+        """Save both sides of the whole call in the folder of the call.
 
-        The agent's audio goes in `.agent.flac`, and the pieces of the audio
-        in `.agent.json`. The audio of the other person, as the speech
-        detector received the audio, goes in `.them.flac`. A line that codes
+        The agent's audio goes in `agent.flac`, and the pieces of the audio
+        in `agent.json`. The audio of the other person, as the speech
+        detector received the audio, goes in `them.flac`. A line that codes
         the agent's audio on the way out, such as SIP, also gives
-        `.line.flac`, the audio exactly as the line sent the audio.
+        `line.flac`, the audio exactly as the line sent the audio.
         """
         recordings = self._recordings
         recording = recordings.agent
         heard = self.line.heard
         recordings.write(recordings.whole_path("agent"), recording.audio(),
                          SPEAKING_RATE)
-        pieces_path = self.events.log_path.with_suffix(".agent.json")
+        pieces_path = recordings.folder / "agent.json"
         pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
         pieces_path.chmod(0o600)
         recordings.write(recordings.whole_path("them"),

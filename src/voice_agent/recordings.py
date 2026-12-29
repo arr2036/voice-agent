@@ -1,19 +1,13 @@
 """The recordings of one call, written as FLAC files.
 
 The daemon writes one fragment for each `said` event, named after the `seq`
-of the event, in a folder named after the call. The whole call goes beside
-the call log as well. FLAC at 16 bits keeps the speech whole in a fraction
+of the event, and the whole call, in the folder of the call that `paths.py`
+lays out. FLAC at 16 bits keeps the speech whole in a fraction
 of the space of 32-bit WAV files.
 
 Encoding runs on a thread, so that the event loop of the call never waits
 for the disk. The call waits for every write before the call reports that
 the call has closed.
-
-Worked example, for call 20261229T152236Z:
-
-    calls/20261229T152236Z.jsonl         the call log
-    calls/20261229T152236Z.agent.flac    the whole call, agent side
-    calls/20261229T152236Z/25.flac       the fragment of `said` seq 25
 """
 
 import asyncio
@@ -122,17 +116,16 @@ class CallRecordings:
     """The recordings of one call: what the agent said, the fragments, and
     the whole-call files.
 
-    `log_path` is the path of the call log, which names the folder of the
-    fragments and the whole-call files. `assist` can change `audio.save`
+    `folder` is the folder of the call. `assist` can change `audio.save`
     during the call, so the recordings read `settings` at each write. Without
-    `log_path` and `settings`, nothing is written, and `agent` still keeps
-    what the agent said in memory, which the call needs to find where an
+    `folder` and `settings`, nothing is written, and `agent` still keeps what
+    the agent said in memory, which the call needs to find where an
     interruption cut the agent off.
     """
 
-    def __init__(self, log_path: Path | None = None,
+    def __init__(self, folder: Path | None = None,
                  settings: CallSettings | None = None) -> None:
-        self._log_path = log_path
+        self.folder = folder
         self._settings = settings
 
         self.agent = AgentRecording()
@@ -141,19 +134,19 @@ class CallRecordings:
     @property
     def is_kept(self) -> bool:
         """Whether the call writes recordings now."""
-        return self._log_path is not None and self._settings.audio.save
+        return self.folder is not None and self._settings.audio.save
 
     def fragment_path(self, seq: int) -> Path | None:
         """Return the path of the fragment of the `said` event `seq`, or None
         while the call keeps no recordings."""
         if not self.is_kept:
             return None
-        return self._log_path.with_suffix("") / f"{seq}.flac"
+        return self.folder / f"{seq}.flac"
 
     def whole_path(self, side: str) -> Path:
         """Return the path of the whole-call file of `side`, such as
         "agent"."""
-        return self._log_path.with_suffix(f".{side}.flac")
+        return self.folder / f"{side}.flac"
 
     def write(self, path: Path, audio: np.ndarray, rate: int) -> None:
         """Start writing `audio` to `path`, on a thread."""

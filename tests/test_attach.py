@@ -26,7 +26,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
         folder = Path(self._folder.name)
-        (folder / f"{ENDED_CALL_ID}.jsonl").write_text(
+        (folder / ENDED_CALL_ID).mkdir()
+        (folder / ENDED_CALL_ID / "events.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         self.socket_path = folder / "daemon.sock"
         self.registry = CallRegistry(CallResources(None, None, folder))

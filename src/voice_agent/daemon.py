@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import sys
 from datetime import datetime, timezone
@@ -31,7 +32,8 @@ from .config import sip_settings_load
 from .conversation import DEFAULT_MODEL, MODELS
 from .events import time_now
 from .line import line_scheme_check
-from .paths import CALLS_PATH, SOCKET_PATH
+from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
+                    call_log_path)
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_create, fields_check)
 from .speech import DEFAULT_VOICE, SpeechEngine
@@ -61,6 +63,14 @@ _SILENCE_DB = -60
 
 def _db(peak: float) -> float:
     return 20 * math.log10(peak) if peak > 0 else -math.inf
+
+
+# A file of a call from before each call had a folder: the call ID, and the
+# name of the file in the folder of the call. Worked example:
+# 20261229T014508Z.agent.wav -> 20261229T014508Z/agent.wav
+_FLAT_FILE = re.compile(r"(?P<call_id>\d{8}T\d{6}Z(?:-\d+)?)\."
+                        r"(?P<name>jsonl|agent\.json|(?:agent|them|line)"
+                        r"\.(?:wav|flac))")
 
 
 class CallRegistry:
@@ -168,7 +178,7 @@ class CallRegistry:
         # Two calls that start in the same second get a counter.
         base, count = call_id, 1
         while call_id in self._calls \
-                or (self._resources.calls_path / f"{call_id}.jsonl").exists():
+                or (self._resources.calls_path / call_id).exists():
             count += 1
             call_id = f"{base}-{count}"
         return call_id
@@ -203,6 +213,20 @@ class CallRegistry:
         """Stop putting new calls on a queue from `starts_subscribe`."""
         self._start_queues.discard(queue)
 
+    def flat_files_move(self) -> None:
+        """Move the files of each call from before each call had a folder
+        into the folder of the call."""
+        calls_path = self._resources.calls_path
+        for path in sorted(calls_path.glob("*.*")):
+            match = _FLAT_FILE.fullmatch(path.name)
+            if match is None or not path.is_file():
+                continue
+            name = match["name"]
+            folder = calls_path / match["call_id"]
+            folder.mkdir(mode=0o700, exist_ok=True)
+            path.rename(folder / (CALL_LOG_NAME if name == "jsonl"
+                                  else name))
+
     @property
     def running_count(self) -> int:
         """How many calls run."""
@@ -218,7 +242,7 @@ class CallRegistry:
 
     def log_path(self, call_id: str):
         """Return the path of the log of a call."""
-        return self._resources.calls_path / f"{call_id}.jsonl"
+        return call_log_path(self._resources.calls_path, call_id)
 
     def find(self, call_id: str) -> Call | None:
         """Return the running call, None for an ended call, or raise for an
@@ -241,19 +265,23 @@ class CallRegistry:
                    for call_id, call in sorted(self._calls.items(),
                                                reverse=True)]
         if include_ended:
-            for path in sorted(self._resources.calls_path.glob("*.jsonl"),
-                               reverse=True):
+            # Only a folder named after a call ID holds a call.
+            call_ids = sorted(
+                (path.parent.name for path in self._resources.calls_path
+                 .glob(f"*/{CALL_LOG_NAME}")
+                 if CALL_ID.fullmatch(path.parent.name)), reverse=True)
+            for call_id in call_ids:
                 if len(entries) >= limit:
                     break
-                if path.stem in self._calls:
+                if call_id in self._calls:
                     continue
                 try:
-                    entries.append(call_summary(path.stem,
-                                                self.log_read(path.stem)))
+                    entries.append(call_summary(call_id,
+                                                self.log_read(call_id)))
                 except (OSError, ValueError, KeyError):
                     # One damaged log must not fail the whole list.
                     LOG.warning("Skipping the log %s, the log is unreadable",
-                                path)
+                                self.log_path(call_id))
         return entries[:limit]
 
     async def close(self) -> None:
@@ -783,6 +811,7 @@ async def _serve(args: argparse.Namespace) -> None:
                                               sip_settings_load(),
                                               args.model),
                                 is_notified=not args.no_notify)
+        registry.flat_files_move()
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
             functools.partial(_connection_serve, registry, connections),

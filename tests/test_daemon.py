@@ -50,7 +50,7 @@ class FakeCall:
 
     def __init__(self, call_id: str, folder: Path) -> None:
         self.call_id = call_id
-        self.events = EventBus(folder / f"{call_id}.jsonl")
+        self.events = EventBus(folder / call_id / "events.jsonl")
         self.closed = asyncio.Event()
         self.local_audio_check = None
         self._end = asyncio.Event()
@@ -122,7 +122,8 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
         folder = Path(self._folder.name)
-        (folder / f"{ENDED_CALL_ID}.jsonl").write_text(
+        (folder / ENDED_CALL_ID).mkdir()
+        (folder / ENDED_CALL_ID / "events.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         self.socket_path = folder / "daemon.sock"
         self.registry = CallRegistry(CallResources(None, None, folder))
@@ -200,6 +201,20 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 await client.request("unsubscribe")
         call.end()
         await call.closed.wait()
+
+    def test_flat_files_move_into_the_folder_of_the_call(self) -> None:
+        folder = Path(self._folder.name)
+        call_id = "20261228T010203Z"
+        for name in (f"{call_id}.jsonl", f"{call_id}.agent.wav",
+                     f"{call_id}.agent.json", "notes.txt"):
+            (folder / name).write_text(name)
+        self.registry.flat_files_move()
+        self.assertEqual(sorted(path.name for path in
+                                (folder / call_id).iterdir()),
+                         ["agent.json", "agent.wav", "events.jsonl"])
+        self.assertEqual((folder / call_id / "events.jsonl").read_text(),
+                         f"{call_id}.jsonl")
+        self.assertTrue((folder / "notes.txt").exists())
 
     async def _raw(self, *requests: dict) -> list[dict]:
         """Send requests without the client's ping, and return the replies."""

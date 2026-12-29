@@ -412,7 +412,8 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
     async def test_each_said_event_names_a_recording_of_the_event(
             self) -> None:
         self.settings.audio.save = True
-        recordings = CallRecordings(self.events.log_path, self.settings)
+        recordings = CallRecordings(self.events.log_path.parent,
+                                    self.settings)
         self.conversation.recordings = recordings
         self.speech.heard = "Hello?"
         self.client = FakeClient("Hi, this is a test. How are you?")

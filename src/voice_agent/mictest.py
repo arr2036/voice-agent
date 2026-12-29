@@ -22,7 +22,7 @@ import dataclasses
 import sys
 
 from .attach import AttachApp
-from .paths import CALLS_PATH
+from .paths import CALLS_PATH, call_log_path
 from .protocol import ControlClient, ControlError
 from .scenarios import WRONG_NUMBER
 
@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         raise SystemExit(f"Exiting, {error}") from error
     AttachApp(call_id).run()
     asyncio.run(_stop(call_id))
-    log_path = CALLS_PATH / f"{call_id}.jsonl"
+    log_path = call_log_path(CALLS_PATH, call_id)
     print(f"Log: {log_path}", file=sys.stderr)
     if args.check:
         # pylint: disable=import-outside-toplevel

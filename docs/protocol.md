@@ -12,7 +12,8 @@ The voice-agent daemon runs every call. Clients start, follow, guide, and stop c
 | stored opener | A short phrase, such as "Sure," or "Hi there,", that the voice renders when the daemon starts, so that a reply that starts with the phrase plays at once. |
 | turn model | The model that judges, from the audio of a turn, whether the other person has finished speaking. |
 | speech detector | The model that judges, frame by frame, whether the other person speaks. A gate drops speech far quieter than the loudest speech of the call, such as a television behind the other person. |
-| call log | The log of one call: one event per line, in `<call_id>.jsonl`. |
+| call log | The log of one call, with one event per line. The daemon writes the call log to `calls/<call_id>/events.jsonl`. |
+| call folder | The folder `calls/<call_id>/`, which holds the call log and every recording of the call. |
 | daemon log | The log of the daemon itself, separate from the call logs. |
 
 ## Connection
@@ -59,7 +60,7 @@ The daemon sends stream messages on a connection that sent `subscribe`. Because 
 |---|---|---|
 | `request_id` | One request and the reply to the request | The client, as any integer |
 | `response_id` | The request that a reply answers | The daemon, copied from `request_id` |
-| `call_id` | One call | The daemon, at `start`. The `call_id` is the Coordinated Universal Time (UTC) start time of the call, for example `20261229T014508Z`. The daemon names the call log of the call `<call_id>.jsonl`. |
+| `call_id` | One call | The daemon, at `start`. The `call_id` is the Coordinated Universal Time (UTC) start time of the call, for example `20261229T014508Z`. The daemon keeps every file of the call in the call folder `calls/<call_id>/`. |
 | `assist_id` | One assist request from the agent | The daemon, numbered from 1 within each call |
 | `seq` | One event in the call log of a call | The daemon, numbered from 1 within each call, with no gaps |
 
@@ -190,7 +191,7 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
 | `audio.mute_while_speaking` | boolean | When true, the agent stops listening while the agent speaks. Set `mute_while_speaking` when the microphone records the sound from the speaker, for example when the user does not wear headphones. Default: false. |
 | `audio.input_mode` | string | Who hears the other person: `agent`, `user`, or `agent+user`. Default: `agent`. |
 | `audio.output_mode` | string | Whose voice the other person hears: `agent`, `user`, `agent+user`, or `none`. Default: `agent`. |
-| `audio.save` | boolean | When true, the daemon saves a recording of each `said` event (see `audio_path` in [said](#said)), and saves each side of the whole call as a Free Lossless Audio Codec (FLAC) file beside the call log, for example `calls/<call_id>.agent.flac`. Default: false. |
+| `audio.save` | boolean | When true, the daemon saves a recording of each `said` event (see `audio_path` in [said](#said)), and saves each side of the whole call as a Free Lossless Audio Codec (FLAC) file in the call folder, for example `calls/<call_id>/agent.flac`. Default: false. |
 | `debug` | boolean | When true, the daemon publishes and logs the diagnostic events `speech` and `debug`. Default: false. |
 
 Every field of `brief` and `audio` is optional, except `brief.goal`. A request can also leave out the whole `audio` object.
