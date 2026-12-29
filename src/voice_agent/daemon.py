@@ -13,6 +13,7 @@ Run `voice-agent daemon` to start the daemon by hand.
 import argparse
 import asyncio
 import contextlib
+import faulthandler
 import functools
 import json
 import logging
@@ -41,6 +42,10 @@ EVENT_TYPES = ("call", "state", "said", "interrupt", "latency",
                "speech", "debug")
 
 WAIT_TIMEOUT_MAX_S = 300
+
+# A daemon that takes longer than this to shut down prints where every
+# thread is and exits. A thread stuck in the audio driver ignores signals.
+SHUTDOWN_LIMIT_S = 10
 
 # A connection whose unsent output exceeds this many bytes is falling
 # behind, so the daemon drops `levels` events for the connection.
@@ -635,7 +640,8 @@ async def _serve(args: argparse.Namespace) -> None:
     for number in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(number, stopping.set)
     LOG.info("Loading the speech models")
-    async with SpeechEngine(voice=args.voice) as speech, \
+    async with SpeechEngine(voice=args.voice,
+                            openers=not args.no_openers) as speech, \
             anthropic.AsyncAnthropic(
             timeout=30.0,
             http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
@@ -650,6 +656,7 @@ async def _serve(args: argparse.Namespace) -> None:
         async with server:
             await stopping.wait()
             LOG.info("Stopping, %d calls running", registry.running_count)
+            faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
             server.close()
             await registry.close()
             for task in list(connections):
@@ -664,7 +671,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     parser.add_argument("--voice", default=DEFAULT_VOICE,
                         help="speech model and voice, such as orpheus:leo or "
                              f"chatterbox (default: {DEFAULT_VOICE})")
+    parser.add_argument("--no-openers", action="store_true",
+                        help="render every piece, with no stored openers")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     asyncio.run(_serve(args))
+    faulthandler.cancel_dump_traceback_later()

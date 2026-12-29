@@ -1,9 +1,9 @@
-"""Tests for the terminal view of a call."""
+"""Tests for the transcript lines and level meters of the terminal interface."""
 
 import unittest
 
 from voice_agent.audio import LevelMeter
-from voice_agent.console import (FLOOR_DB, METER_WIDTH, elapsed_text,
+from voice_agent.transcript import (FLOOR_DB, METER_WIDTH, elapsed_text,
                                   event_text, log_text, meter_text)
 
 

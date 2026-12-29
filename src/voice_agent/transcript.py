@@ -1,28 +1,14 @@
-"""Terminal view of a call: the conversation as a log, and two level meters.
+"""How the terminal interface shows a call: transcript lines and level meters.
 
-The view subscribes to the `EventBus` of the call, and prints one
-line for each event that a person follows the call by. The JSON log keeps
-every event, the debug events included.
-
-The meters stay below the log. The call publishes a `levels` event for each
-block of audio, and each event redraws the meters. Because a block lasts
-32 ms, a redraw happens at most every `REDRAW_INTERVAL_S`, and the meters
-show the loudest sample since the previous redraw.
+`log_text()` turns an event into one line of the transcript, after the time
+since the call started, and returns None for an event that a person does not
+follow the call by. `meter_text()` draws one level meter. The JSON log of
+the call keeps every event, the debug events included.
 """
 
-import asyncio
-import contextlib
 import math
-import time
-from datetime import datetime
 
-from rich.console import Console, Group
-from rich.live import Live
 from rich.text import Text
-
-from .events import EventBus, time_parse
-
-REDRAW_INTERVAL_S = 0.05
 
 # The meters span FLOOR_DB to 0 dB full scale. Speech close to a microphone
 # peaks around -20 dB to -6 dB.
@@ -105,72 +91,3 @@ def log_text(event: dict, seconds: float) -> Text | None:
     """
     line = event_text(event)
     return Text.assemble(elapsed_text(seconds), line) if line else None
-
-
-class CallConsole:
-    """Shows the log and the meters of one call, from entry to exit."""
-
-    def __init__(self, events: EventBus, devices: tuple[str, str]) -> None:
-        self._events = events
-        self._devices = devices
-
-        self._console = Console(stderr=True)
-        self._live: Live = None
-        self._queue: asyncio.Queue = None
-        self._task: asyncio.Task = None
-        self._state = "starting"
-        self._is_speech = False
-        self._peaks = [0.0, 0.0]
-        self._redrawn_at = 0.0
-        self._started_at: datetime = None
-
-    async def __aenter__(self) -> "CallConsole":
-        self._live = Live(self._render(), console=self._console,
-                          auto_refresh=False, redirect_stderr=True)
-        self._live.start()
-        self._queue = self._events.subscribe()
-        self._task = asyncio.create_task(self._run())
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._task
-        self._events.unsubscribe(self._queue)
-        self._live.stop()
-
-    async def _run(self) -> None:
-        while True:
-            event = await self._queue.get()
-            if event["type"] == "levels":
-                self._levels_add(event)
-                continue
-            if self._started_at is None:
-                self._started_at = time_parse(event["time"])
-            if event["type"] == "state":
-                self._state = event["state"]
-            elapsed = time_parse(event["time"]) - self._started_at
-            line = log_text(event, elapsed.total_seconds())
-            if line:
-                self._live.console.print(line)
-            self._redraw()
-
-    def _levels_add(self, event: dict) -> None:
-        # The meters show the loudest sample since the previous redraw.
-        self._peaks = [max(self._peaks[0], event["input"]),
-                       max(self._peaks[1], event["output"])]
-        self._is_speech = event["is_speech"]
-        if time.monotonic() - self._redrawn_at >= REDRAW_INTERVAL_S:
-            self._redraw()
-            self._peaks = [0.0, 0.0]
-
-    def _redraw(self) -> None:
-        self._live.update(self._render(), refresh=True)
-        self._redrawn_at = time.monotonic()
-
-    def _render(self) -> Group:
-        return Group(
-            Text(f"── {self._state} " + "─" * 30, "dim"),
-            meter_text("Them", self._peaks[0], self._devices[0],
-                       self._is_speech),
-            meter_text("Agent", self._peaks[1], self._devices[1]))

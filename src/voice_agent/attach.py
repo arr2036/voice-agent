@@ -25,7 +25,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
-from .console import log_text, meter_text
+from .transcript import log_text, meter_text
 from .events import time_parse
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
