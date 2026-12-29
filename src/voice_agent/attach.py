@@ -472,7 +472,9 @@ class CallScreen(Screen):
         Binding("ctrl+b", "audio('hand_back')", "Hand back", priority=True),
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
+        # One key, two labels: the screen shows the binding that fits.
         Binding("ctrl+r", "replay", "Replay", priority=True),
+        Binding("ctrl+r", "replay_stop", "Stop replay", priority=True),
         Binding("ctrl+e", "retry", "Retry", priority=True),
         Binding("escape", "back", "Calls")]
 
@@ -577,13 +579,13 @@ class CallScreen(Screen):
         self._playback_run(self._play(line))
 
     def action_replay(self) -> None:
-        """Plays the recording of every line in order, or stops the
-        replay."""
-        if self._is_replaying:
-            self.playback_stop()
-            return
+        """Plays the recording of every line in order."""
         self.playback_stop()
         self._playback_run(self._replay())
+
+    def action_replay_stop(self) -> None:
+        """Stops the replay."""
+        self.playback_stop()
 
     def _playback_run(self, playback) -> None:
         # One playback runs at a time, so a new playback stops the one
@@ -592,6 +594,7 @@ class CallScreen(Screen):
 
     async def _replay(self) -> None:
         self._is_replaying = True
+        self.refresh_bindings()
         try:
             # A line whose recording does not exist yet, such as the piece
             # that plays on the call now, is left out.
@@ -602,6 +605,7 @@ class CallScreen(Screen):
                     await self._play(line)
         finally:
             self._is_replaying = False
+            self.refresh_bindings()
 
     async def _play(self, line: TranscriptLine) -> None:
         self._playing = line
@@ -636,6 +640,10 @@ class CallScreen(Screen):
         and an audio key that would not change the modes."""
         if action in ("stop", "pause", "audio") and self._state == "ended":
             return False
+        if action == "replay":
+            return not self._is_replaying
+        if action == "replay_stop":
+            return self._is_replaying
         if action == "audio":
             modes = _AUDIO_MODES[parameters[0]]
             return modes != (self._audio["input_mode"],
