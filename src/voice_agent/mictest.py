@@ -29,7 +29,7 @@ from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
 from .simulate import CallerLine, SimulatedSpeaker
-from .speech import DEFAULT_VOICE, SpeechEngine
+from .speech import DEFAULT_VOICE, SpeechEngine, models_source_set
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
@@ -119,7 +119,12 @@ def main() -> None:
                         help="use HTTP/1.1 for the Claude API")
     parser.add_argument("--port", type=int, default=8765,
                         help="port of the live page (default: 8765)")
+    parser.add_argument("--models-update", action="store_true",
+                        help="download new versions of the speech models, "
+                             "and any model missing from the cache")
+    args = parser.parse_args()
+    models_source_set(args.models_update)
     try:
-        asyncio.run(_call_run(parser.parse_args()))
+        asyncio.run(_call_run(args))
     except KeyboardInterrupt:
         pass
