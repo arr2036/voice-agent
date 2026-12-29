@@ -20,7 +20,6 @@ import faulthandler
 import json
 import secrets
 import sys
-from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,13 +28,12 @@ import numpy as np
 from aiohttp import web
 from scipy.io import wavfile
 
-from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
-                    device_find, device_name)
+from .audio import LevelMeter, device_find, device_name
 from .console import CallConsole
 from .conversation import CallState, Conversation
 from .events import EventBus
+from .line import LocalLine, SimulatedLine
 from .scenarios import WRONG_NUMBER
-from .simulate import CallerLine, SimulatedSpeaker
 from .speech import DEFAULT_VOICE, HEARING_RATE, SPEAKING_RATE, SpeechEngine
 from .web import app_create
 
@@ -46,54 +44,21 @@ DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
 SHUTDOWN_LIMIT_S = 10
 
 
-async def _frames_record(frames: AsyncIterator[np.ndarray],
-                         heard: list[np.ndarray] | None
-                         ) -> AsyncIterator[np.ndarray]:
-    """Yield the frames, and keep each frame in `heard` unless it is None."""
-    async for frame in frames:
-        if heard is not None:
-            heard.append(frame)
-        yield frame
-
-
-async def _simulated_call(conversation: Conversation, speech: SpeechEngine,
-                          events: EventBus,
-                          heard: list[np.ndarray] | None) -> None:
-    conversation.speaker = SimulatedSpeaker(conversation.on_speaker_drained)
-    line = CallerLine(speech, events)
-    agent = asyncio.create_task(
-        conversation.run(_frames_record(line.frames(), heard)))
-    await line.play()
+async def _simulated_call(conversation: Conversation,
+                          line: SimulatedLine) -> None:
+    agent = asyncio.create_task(conversation.run(line.frames()))
+    await line.script_play()
     conversation.hang_up()
     await agent
 
 
-async def _live_call(conversation: Conversation, meter: LevelMeter,
-                     devices: tuple[int | None, int | None],
-                     separate: bool, heard: list[np.ndarray] | None) -> None:
+async def _live_call(conversation: Conversation, line: LocalLine) -> None:
     print("Say hello to start. Ctrl-C ends the call.", file=sys.stderr)
-    microphone_device, speaker_device = devices
-    if separate:
-        async with Microphone(meter, microphone_device) as microphone, \
-                Speaker(conversation.on_speaker_drained, meter,
-                        speaker_device) as speaker:
-            await _audio_run(conversation,
-                             _frames_record(microphone.frames(), heard),
-                             speaker)
-    else:
-        async with DuplexAudio(conversation.on_speaker_drained, meter,
-                               microphone_device, speaker_device) as audio:
-            await _audio_run(conversation,
-                             _frames_record(audio.frames(), heard), audio)
-
-
-async def _audio_run(conversation: Conversation, frames, speaker) -> None:
-    conversation.speaker = speaker
     try:
-        await conversation.run(frames)
+        await conversation.run(line.frames())
     finally:
-        conversation.debug("speaker", underflows=speaker.underflows)
-        print(f"Speaker dropouts: {speaker.underflows}", file=sys.stderr)
+        conversation.debug("speaker", underflows=line.underflows)
+        print(f"Speaker dropouts: {line.underflows}", file=sys.stderr)
 
 
 async def _call_run(args: argparse.Namespace) -> None:
@@ -107,7 +72,6 @@ async def _call_run(args: argparse.Namespace) -> None:
     meter = LevelMeter()
     # --check reads the recordings, so --check saves the audio.
     is_audio_saved = args.audio_save or args.check
-    heard: list[np.ndarray] | None = [] if is_audio_saved else None
     with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
         print("Loading the speech models...", file=sys.stderr)
         async with SpeechEngine(voice=args.voice,
@@ -122,21 +86,24 @@ async def _call_run(args: argparse.Namespace) -> None:
             await web.TCPSite(runner, "127.0.0.1", args.port).start()
             print(f"Live page: http://127.0.0.1:{args.port}/?token={token}\n"
                   f"Log: {events.log_path}", file=sys.stderr)
+            line = SimulatedLine(conversation.on_speaker_drained, speech,
+                                 events, is_audio_saved) if args.simulate \
+                else LocalLine(conversation.on_speaker_drained, meter, devices,
+                               args.separate, is_audio_saved)
             try:
-                async with CallConsole(events, meter, device_names):
+                async with CallConsole(events, meter, device_names), line:
+                    conversation.speaker = line
                     if args.simulate:
-                        await _simulated_call(conversation, speech, events,
-                                              heard)
+                        await _simulated_call(conversation, line)
                     else:
-                        await _live_call(conversation, meter, devices,
-                                         args.separate, heard)
+                        await _live_call(conversation, line)
             finally:
                 faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
                 if conversation.state is not CallState.ENDED:
                     conversation.hang_up()
                 await runner.cleanup()
                 if is_audio_saved:
-                    recording_save(conversation.recording, heard,
+                    recording_save(conversation.recording, line.heard,
                                    events.log_path)
 
 
