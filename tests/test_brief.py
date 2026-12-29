@@ -10,9 +10,10 @@ class BriefTest(unittest.TestCase):
     """The system prompt that the agent receives."""
 
     def test_lists_only_the_given_facts(self) -> None:
-        prompt = CallBrief("Cancel the order.", ("Order number 1234.",),
+        prompt = CallBrief("Cancel the order.",
+                           {"order number": "1234"},
                            principal_name="Sam").system_prompt()
-        self.assertIn("- Order number 1234.", prompt)
+        self.assertIn("- order number: 1234", prompt)
         self.assertIn("Goal: Cancel the order.", prompt)
         self.assertIn('Say "I\'m calling for Sam"', prompt)
 

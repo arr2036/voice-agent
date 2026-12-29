@@ -3,6 +3,8 @@
 Every call shares the same conduct rules. Each call adds a goal and the facts
 that the agent may give out. The agent may give out a fact only when the call
 brief lists the fact, so a fact that the brief does not list stays private.
+Each fact has a description, such as "callback number", and a value, so that
+the agent knows what each fact is and when the fact is relevant.
 
 A brief without a principal name never puts the name in front of the model,
 so that the model cannot say the name on the call.
@@ -61,13 +63,16 @@ _NAME_PRIVATE = """\
 class CallBrief:
     """What the agent is trying to do on one call.
 
+    `may_give_out` maps the description of each fact to the fact.
     `principal_name` is the name that the agent may say on the call. Leave the
-    name out to keep the name private.
+    name out to keep the name private. `agent_request_user_assist` lets the
+    agent ask a person for help during the call.
     """
 
     goal: str
-    may_give_out: tuple[str, ...] = field(default_factory=tuple)
+    may_give_out: dict[str, str] = field(default_factory=dict)
     principal_name: str | None = None
+    agent_request_user_assist: bool = False
 
     @property
     def principal(self) -> str:
@@ -79,7 +84,8 @@ class CallBrief:
         naming = (_NAMED.format(name=self.principal_name)
                   if self.principal_name
                   else _NAME_PRIVATE.format(who=_UNNAMED))
-        facts = "\n".join(f"- {fact}" for fact in self.may_give_out)
+        facts = "\n".join(f"- {description}: {value}"
+                          for description, value in self.may_give_out.items())
         openers = ", ".join(f'"{opener}"' for opener in OPENERS)
         return (_CONDUCT.format(who=self.principal, naming=naming,
                                 openers=openers)

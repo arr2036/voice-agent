@@ -14,8 +14,10 @@ from .brief import CallBrief
 WRONG_NUMBER = CallBrief(
     goal=("Get the phone number 555 0134 removed from their records, because "
           "their texts are meant for somebody else."),
-    may_give_out=("The phone number 555 0134.",
-                  "That the texts are meant for somebody else."),
+    may_give_out={
+        "the number that gets the texts": "555 0134",
+        "why the texts should stop": "the texts are meant for somebody else",
+    },
 )
 
 # Made-up private details, given only to the person model so that the person
