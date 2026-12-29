@@ -77,6 +77,64 @@ class CallState(StrEnum):
     ENDED = "ended"
 
 
+class AgentRecording:
+    """Everything the agent said, placed at the time that each chunk played.
+
+    Each chunk starts when the chunk before it ends, or when the chunk
+    arrives if the speaker had run out, so that a gap stays as silence. The
+    recording also notes which piece of text each chunk belongs to, so that a
+    check can compare the speech of each piece with the text of the piece.
+    """
+
+    def __init__(self) -> None:
+        self._chunks: list[tuple[float, np.ndarray]] = []
+        self._pieces: list[dict] = []
+        self._end = 0.0
+
+    def add(self, chunk: np.ndarray, now: float, piece: str) -> None:
+        """Add a chunk of `piece` that the speaker received at time `now`."""
+        start = max(now, self._end)
+        self._chunks.append((start, chunk))
+        self._end = start + len(chunk) / SPEAKING_RATE
+        if not self._pieces or self._pieces[-1]["piece"] is not piece:
+            self._pieces.append({"piece": piece, "start": start, "end": 0.0,
+                                 "interrupted": False})
+        self._pieces[-1]["end"] = self._end
+
+    def interrupt(self, now: float) -> None:
+        """Cut the recording at `now`, where the other person cut in."""
+        if self._pieces and self._end > now:
+            self._pieces[-1]["interrupted"] = True
+            self._pieces[-1]["end"] = now
+            self._end = now
+
+    def pieces(self) -> list[dict]:
+        """Return each piece with its text, the words sent to the speech
+        model, and its start and end in seconds from the first sound."""
+        if not self._chunks:
+            return []
+        origin = self._chunks[0][0]
+        return [{"text": entry["piece"],
+                 "spoken": pronunciation_fix(entry["piece"]),
+                 "start": round(entry["start"] - origin, 3),
+                 "end": round(entry["end"] - origin, 3),
+                 "interrupted": entry["interrupted"]}
+                for entry in self._pieces]
+
+    def audio(self) -> np.ndarray:
+        """Return the recording, with the silence between chunks."""
+        if not self._chunks:
+            return np.zeros(0, dtype=np.float32)
+        origin = self._chunks[0][0]
+        audio = np.zeros(int((self._end - origin) * SPEAKING_RATE) + 1,
+                         dtype=np.float32)
+        for start, chunk in self._chunks:
+            offset = int((start - origin) * SPEAKING_RATE)
+            if offset < len(audio):
+                audio[offset:offset + len(chunk)] = chunk[:len(audio) - offset]
+        return audio
+
+
 class Reply:
     """A reply that starts at a pause, and plays only once the turn ends.
 
@@ -211,8 +269,7 @@ class Conversation:
                  events: EventBus, half_duplex: bool = False) -> None:
         self.speech = speech
         self.client = client
-        self.system = brief.system_prompt()
-        self._principal = brief.principal
+        self._brief = brief
         self._events = events
         self._half_duplex = half_duplex
         self.speaker = None
@@ -222,12 +279,19 @@ class Conversation:
         self._frames: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
         self._loud_frames = 0
+        self._is_speech = False
         self._reply: Reply | None = None
         self._playing: Reply | None = None
         self._playback: asyncio.Task | None = None
         self._spoken: list[str] = []
         self._drained = asyncio.Event()
+        self._recording = AgentRecording()
         self._state = CallState.LISTENING
+
+    @property
+    def system(self) -> str:
+        """The system prompt for the conversation model."""
+        return self._brief.system_prompt()
 
     def debug(self, kind: str, **fields) -> None:
         """Log a detail for diagnosis. The live page ignores the detail."""
@@ -270,6 +334,7 @@ class Conversation:
         if self._half_duplex and self.speaker.is_playing:
             return
         probability = await self.speech.speech_probability(frame)
+        self._speech_publish(probability)
         if self._state is CallState.SPEAKING:
             self._interruption_check(frame, probability)
             return
@@ -282,6 +347,15 @@ class Conversation:
                 self._reply_drop()
         if self._reply is not None and self._reply.turn_known.is_set():
             self._turn_end_check()
+
+    def _speech_publish(self, probability: float) -> None:
+        # Only the changes are published: one event per frame would flood
+        # the log.
+        is_speech = probability >= SPEECH_THRESHOLD
+        if is_speech != self._is_speech:
+            self._is_speech = is_speech
+            self._events.publish("speech", is_speech=is_speech,
+                                 probability=round(probability, 2))
 
     def _interruption_check(self, frame: np.ndarray, probability: float) -> None:
         self._preroll.append(frame)
@@ -338,6 +412,11 @@ class Conversation:
         self._events.publish("heard", text=reply.heard or "")
         while item is not None:
             piece, chunk = item
+            # The speaker ran out of audio before this chunk arrived, so the
+            # other person heard a gap in the middle of the reply.
+            if self._spoken and not self.speaker.is_playing:
+                self.debug("gap", text=piece,
+                           ms=round((loop.time() - self._drained_at) * 1000))
             if not self._spoken or self._spoken[-1] is not piece:
                 self._spoken.append(piece)
                 self._events.publish("said", text=piece)
@@ -398,6 +477,7 @@ class Conversation:
 
     def _interrupt(self) -> None:
         reply = self._playing
+        self._recording.interrupt(asyncio.get_running_loop().time())
         self.speaker.clear()
         self._playback.cancel()
         reply.task.cancel()

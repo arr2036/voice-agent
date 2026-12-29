@@ -16,6 +16,7 @@ microphone.
 
 import argparse
 import asyncio
+import json
 import secrets
 import sys
 from datetime import datetime, timezone
@@ -23,13 +24,15 @@ from pathlib import Path
 
 import anthropic
 from aiohttp import web
+from scipy.io import wavfile
 
 from .audio import DuplexAudio, Microphone, Speaker, device_find
 from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
 from .simulate import CallerLine, SimulatedSpeaker
-from .speech import DEFAULT_VOICE, SpeechEngine, models_source_set
+from .speech import (DEFAULT_VOICE, SPEAKING_RATE, SpeechEngine,
+                     models_source_set)
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
@@ -96,6 +99,18 @@ async def _call_run(args: argparse.Namespace) -> None:
                 if conversation.state is not CallState.ENDED:
                     conversation.hang_up()
                 await runner.cleanup()
+                recording_save(conversation.recording, events.log_path)
+
+
+def recording_save(recording, log_path: Path) -> None:
+    """Save the agent's audio and its pieces beside the call log."""
+    audio_path = log_path.with_suffix(".agent.wav")
+    pieces_path = log_path.with_suffix(".agent.json")
+    wavfile.write(audio_path, SPEAKING_RATE, recording.audio())
+    pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
+    for path in (audio_path, pieces_path):
+        path.chmod(0o600)
+    print(f"Agent audio: {audio_path}", file=sys.stderr)
 
 
 def main() -> None:
@@ -108,6 +123,8 @@ def main() -> None:
     parser.add_argument("--voice", default=DEFAULT_VOICE,
                         help="speech model and voice, such as orpheus:leo or "
                              f"chatterbox (default: {DEFAULT_VOICE})")
+    parser.add_argument("--check", action="store_true",
+                        help="check the agent's speech after the call")
     parser.add_argument("--mic", metavar="NAME",
                         help="microphone whose name contains NAME")
     parser.add_argument("--speaker", metavar="NAME",
@@ -128,3 +145,7 @@ def main() -> None:
         asyncio.run(_call_run(args))
     except KeyboardInterrupt:
         pass
+    if args.check:
+        # pylint: disable=import-outside-toplevel
+        from .check import check_main
+        check_main([])

@@ -109,13 +109,12 @@ class SpeechEngine:
     """Loads the models, and runs the models off the event loop."""
 
     def __init__(self, stt_model: str = PARAKEET,
-                 voice: str = DEFAULT_VOICE, openers: bool = True,
+                 voice: str = DEFAULT_VOICE,
                  speaks: bool = True) -> None:
         self._stt_model = stt_model
         # Without speech, the engine only hears, which is all a check of a
         # recording needs.
         self._speaks = speaks
-        self._use_openers = openers
         model_name, _, self._voice_name = voice.partition(":")
         if model_name not in VOICES:
             raise SystemExit(f'Exiting, unknown voice "{voice}". Choose one '
@@ -171,14 +170,19 @@ class SpeechEngine:
         from mlx_audio.vad.utils import load_model as vad_load
 
         self._stt = stt_load(self._stt_model)
-        self._tts = tts_load(self._tts_model)
         self._turn = vad_load(SMART_TURN)
+        silence = np.zeros(HEARING_RATE, dtype=np.float32)
+        self._transcribe(silence)
+        self._turn_probability(silence)
+        if not self._speaks:
+            return
+        self._tts = tts_load(self._tts_model)
 
         # The first call compiles the Metal kernels. Run every model once, so
         # that the first reply is as fast as the later replies.
         for _ in self._speak_start("Hello, this is a warm up."):
             pass
-        for opener in OPENERS if self._use_openers else ():
+        for opener in OPENERS:
             self._openers[_opener_key(opener)] = self._render_whole(opener)
 
     def _render_whole(self, text: str) -> np.ndarray:
