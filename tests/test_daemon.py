@@ -92,6 +92,19 @@ class FakeCall:
         return seq
 
 
+class SlowCloseCall(FakeCall):
+    """A call that closes only when the test releases the call, as a call
+    that saves its recordings closes some time after the call ends."""
+
+    def __init__(self, call_id: str, folder: Path) -> None:
+        super().__init__(call_id, folder)
+        self.release = asyncio.Event()
+
+    async def __aexit__(self, *exc) -> None:
+        await self.release.wait()
+        await super().__aexit__(*exc)
+
+
 class RawConnection:
     """A connection that sends requests and reads every message in order,
     without the client's routing."""
@@ -188,6 +201,40 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await connection.read())["response"], "ok")
         call.end()
         connection.close()
+
+    async def test_no_levels_event_follows_the_end_of_a_call(self) -> None:
+        call = SlowCloseCall("20261229T150000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        connection = await self._connect()
+        try:
+            await connection.send("subscribe", call_id=call.call_id,
+                                  levels={})
+            while "response" not in await connection.read():
+                pass
+            # The first level goes out at once, and the throttle holds the
+            # second for a refresh interval.
+            call.events.publish_transient("levels", input=0.5, output=0.0,
+                                          is_speech=False)
+            call.events.publish_transient("levels", input=0.05, output=0.0,
+                                          is_speech=False)
+            call.end()
+            while (await connection.read()).get("event", {}) \
+                    .get("state") != "ended":
+                pass
+            # The held level would go out while the call saves the
+            # recordings.
+            with self.assertRaises(TimeoutError):
+                message = await asyncio.wait_for(connection.read(), 0.3)
+                self.fail(f"a message followed the end of the call: "
+                          f"{message}")
+            call.release.set()
+            self.assertEqual(await connection.read(),
+                             {"call_id": call.call_id, "end": True})
+        finally:
+            # A failed check must still let the call close, or the server
+            # waits for the call.
+            call.release.set()
+            connection.close()
 
     async def test_every_call_and_one_call_need_two_connections(self) -> None:
         call = FakeCall("20261229T150000Z", Path(self._folder.name))

@@ -801,6 +801,11 @@ class ClientConnection:
                     self._send({"call_id": call.call_id, "event": event})
                 if event["type"] == "state" and event["state"] == "ended":
                     break
+            # A meter reading that waits for the throttle would follow the
+            # `ended` event, and a meter would show the reading after the
+            # call ended.
+            if meter is not None:
+                meter.close()
             # `end` means that the call has closed, with the recordings
             # saved, not only that the last event went out.
             call.events.unsubscribe(queue)
