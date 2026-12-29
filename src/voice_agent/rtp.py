@@ -11,9 +11,12 @@
    `VAD_FRAME_SAMPLES` samples. A late packet is dropped, and a lost packet
    becomes silence, so the session adds no buffering delay.
 3. Speech for the other side is resampled from the speaking rate to 8 kHz,
-   queued, and sent in packets of 20 ms. A `call_at` timer that advances by
-   exactly 20 ms each time sends the packets, so the timing does not drift
-   and nothing polls.
+   queued, and sent in packets of 20 ms by `RtpSender`, on a thread of its
+   own at the highest priority that macOS gives a thread without real-time
+   scheduling. A kernel timer wakes the thread every 20 ms. The event loop
+   of the daemon can stall for tens of milliseconds while a reply starts,
+   and a stall in the send clock would send the packets in a burst, which
+   the jitter buffer at the other end turns into distortion.
 4. The session sends to the address that the packets of the other side come
    from (symmetric RTP), which reaches back through the router.
 
@@ -22,10 +25,13 @@ descriptions of the call.
 """
 
 import asyncio
+import ctypes
 import os
 import secrets
+import select
 import socket
 import struct
+import threading
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -49,6 +55,14 @@ PAYLOAD_PCMA = 8
 _CODECS = {PAYLOAD_PCMU: (g711.ulaw_encode, g711.ulaw_decode, "PCMU"),
            PAYLOAD_PCMA: (g711.alaw_encode, g711.alaw_decode, "PCMA")}
 _TELEPHONE_EVENT = 101
+
+# kqueue timer flag from <sys/event.h>: minimal timer coalescing, so the
+# kernel fires the timer on time instead of batching the timer with others.
+_NOTE_CRITICAL = 0x20
+# From <sys/qos.h>: the highest quality of service for ordinary threads.
+_QOS_CLASS_USER_INTERACTIVE = 0x21
+# A send thread that wakes late sends at most this many packets at once.
+_CATCH_UP_PACKETS = 3
 
 _STUN_MAGIC = 0x2112A442
 _STUN_BINDING_REQUEST = 0x0001
@@ -132,6 +146,136 @@ def stun_response_parse(data: bytes, transaction: bytes) \
     return None
 
 
+def _thread_priority_raise() -> bool:
+    """Ask macOS to run the calling thread as user-interactive work, and
+    return whether the thread now has that quality of service."""
+    libsystem = ctypes.CDLL(None)
+    libsystem.pthread_self.restype = ctypes.c_void_p
+    if libsystem.pthread_set_qos_class_self_np(
+            _QOS_CLASS_USER_INTERACTIVE, 0) != 0:
+        return False
+    qos_class, priority = ctypes.c_uint(), ctypes.c_int()
+    libsystem.pthread_get_qos_class_np(
+        ctypes.c_void_p(libsystem.pthread_self()), ctypes.byref(qos_class),
+        ctypes.byref(priority))
+    return qos_class.value == _QOS_CLASS_USER_INTERACTIVE
+
+
+class RtpSender:
+    """Sends the speech for the other side, from a thread of its own.
+
+    A kqueue timer fires every 20 ms, and the thread sends one packet for
+    each time the timer fired: speech when speech is queued, else silence,
+    which keeps the stream and the mapping of the router alive. `stop()`
+    writes to a pipe that the same kqueue watches, so the thread waits on
+    the kernel and never polls. The thread calls `on_drained` and the meter
+    on the event loop, as the audio callbacks of the local line do.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, sock: socket.socket,
+                 on_drained: Callable[[], None], meter: LevelMeter,
+                 sent: list[np.ndarray] | None) -> None:
+        self._loop = loop
+        self._socket = sock
+        self._on_drained = on_drained
+        self._meter = meter
+        self._sent = sent
+
+        self._lock = threading.Lock()
+        self._outgoing: deque[float] = deque()
+        self._is_playing = False
+        self._encode = g711.ulaw_encode
+        self._header = {"seq": secrets.randbelow(2 ** 16),
+                        "timestamp": secrets.randbelow(2 ** 32),
+                        "ssrc": secrets.randbelow(2 ** 32)}
+        self._payload_type = PAYLOAD_PCMU
+        self._wake_read, self._wake_write = os.pipe()
+        self._thread = threading.Thread(target=self._run, name="rtp-send",
+                                        daemon=True)
+        self.remote: tuple[str, int] | None = None
+        self.is_priority_raised = False
+
+    def start(self, remote: MediaAddress) -> None:
+        """Start sending to `remote`, in the codec of `remote`."""
+        self.remote = (remote.host, remote.port)
+        self._payload_type = remote.payload_type
+        self._encode = _CODECS[remote.payload_type][0]
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the thread, and wait for the thread to end."""
+        if self._thread.is_alive():
+            os.write(self._wake_write, b"x")
+            self._thread.join()
+        os.close(self._wake_read)
+        os.close(self._wake_write)
+
+    @property
+    def is_playing(self) -> bool:
+        """Whether speech is queued for the other side."""
+        return self._is_playing
+
+    def write(self, samples: np.ndarray) -> None:
+        """Queue speech at `LINE_RATE`."""
+        with self._lock:
+            self._outgoing.extend(samples.tolist())
+            self._is_playing = True
+
+    def clear(self) -> None:
+        """Drop the queued speech."""
+        with self._lock:
+            self._outgoing.clear()
+            self._is_playing = False
+
+    def _run(self) -> None:
+        self.is_priority_raised = _thread_priority_raise()
+        kqueue = select.kqueue()
+        try:
+            kqueue.control([
+                select.kevent(1, select.KQ_FILTER_TIMER, select.KQ_EV_ADD,
+                              _NOTE_CRITICAL, int(PACKET_S * 1000)),
+                select.kevent(self._wake_read, select.KQ_FILTER_READ,
+                              select.KQ_EV_ADD)], 0)
+            while True:
+                for event in kqueue.control(None, 2):
+                    if event.filter == select.KQ_FILTER_READ:
+                        return
+                    # `data` counts the times that the timer fired since
+                    # the last wake. After a long delay, the thread sends a
+                    # few packets at once and skips the rest.
+                    for _ in range(min(event.data, _CATCH_UP_PACKETS)):
+                        self._packet_send()
+        finally:
+            kqueue.close()
+
+    def _packet_send(self) -> None:
+        samples = np.zeros(PACKET_SAMPLES, dtype=np.float32)
+        with self._lock:
+            count = min(PACKET_SAMPLES, len(self._outgoing))
+            for index in range(count):
+                samples[index] = self._outgoing.popleft()
+            is_drained = self._is_playing and not self._outgoing
+            if is_drained:
+                self._is_playing = False
+        header = self._header
+        packet = struct.pack("!BBHII", 0x80, self._payload_type,
+                             header["seq"], header["timestamp"],
+                             header["ssrc"]) + self._encode(samples)
+        header["seq"] = (header["seq"] + 1) % 2 ** 16
+        header["timestamp"] = (header["timestamp"] + PACKET_SAMPLES) % 2 ** 32
+        try:
+            self._socket.sendto(packet, self.remote)
+        except BlockingIOError:
+            # A full socket buffer loses this packet, as the network would.
+            pass
+        if self._sent is not None:
+            self._sent.append(samples)
+        self._loop.call_soon_threadsafe(self._meter.update, None,
+                                        float(np.abs(samples).max()))
+        if is_drained:
+            self._loop.call_soon_threadsafe(self._on_drained)
+
+
 class RtpSession(asyncio.DatagramProtocol):
     """The media of one call on one UDP socket.
 
@@ -161,13 +305,7 @@ class RtpSession(asyncio.DatagramProtocol):
         self._upsampler = StreamResampler(HEARING_RATE // LINE_RATE, 1)
         self._downsampler = StreamResampler(1, SPEAKING_RATE // LINE_RATE)
         self._expected_seq: int | None = None
-        self._outgoing: deque[float] = deque()
-        self._is_playing = False
-        self._timer: asyncio.TimerHandle | None = None
-        self._next_at = 0.0
-        self._header = {"seq": secrets.randbelow(2 ** 16),
-                        "timestamp": secrets.randbelow(2 ** 32),
-                        "ssrc": secrets.randbelow(2 ** 32)}
+        self._sender: RtpSender = None
         # The send clock never waits for audio: a reply that runs dry sends
         # silence, which the conversation reports as a gap. So the session
         # has no underflow of its own to count.
@@ -176,17 +314,24 @@ class RtpSession(asyncio.DatagramProtocol):
     async def open(self) -> tuple[str, int]:
         """Open the UDP socket, and return the local address."""
         self._loop = asyncio.get_running_loop()
+        # The session makes the socket itself, so that the send thread can
+        # send on the socket that the event loop receives on. One socket
+        # keeps one port for the session description and the router.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("0.0.0.0", 0))
+        sock.setblocking(False)
         self._transport, _ = await self._loop.create_datagram_endpoint(
-            self._protocol_get, local_addr=("0.0.0.0", 0))
-        return self._transport.get_extra_info("sockname")[:2]
+            self._protocol_get, sock=sock)
+        self._sender = RtpSender(self._loop, sock, self._on_drained,
+                                 self._meter, self.sent)
+        return sock.getsockname()[:2]
 
     def _protocol_get(self) -> "RtpSession":
         return self
 
     def close(self) -> None:
         """Stop sending, and close the socket."""
-        if self._timer is not None:
-            self._timer.cancel()
+        self._sender.stop()
         self._transport.close()
         self._frames.put_nowait(None)
 
@@ -213,8 +358,7 @@ class RtpSession(asyncio.DatagramProtocol):
         self._remote = (remote.host, remote.port)
         self._payload_type = remote.payload_type
         self._codec = _CODECS[remote.payload_type]
-        self._next_at = self._loop.time()
-        self._tick()
+        self._sender.start(remote)
 
     def datagram_received(self, data: bytes, addr) -> None:
         if self._stun is not None:
@@ -231,6 +375,7 @@ class RtpSession(asyncio.DatagramProtocol):
         if not self._is_remote_latched:
             # Symmetric RTP: answer to where the media really comes from.
             self._remote = addr[:2]
+            self._sender.remote = self._remote
             self._is_remote_latched = True
         seq = struct.unpack("!H", data[2:4])[0]
         self._packet_take(seq, self._codec[1](data[12 + 4 *
@@ -263,43 +408,20 @@ class RtpSession(asyncio.DatagramProtocol):
     @property
     def is_playing(self) -> bool:
         """Whether speech is queued for the other side."""
-        return self._is_playing
+        return self._sender.is_playing
+
+    @property
+    def is_priority_raised(self) -> bool:
+        """Whether the send thread runs at user-interactive priority."""
+        return self._sender.is_priority_raised
 
     def write(self, chunk: np.ndarray) -> None:
         """Queue speech at `SPEAKING_RATE` for the other side."""
-        self._outgoing.extend(self._downsampler.push(chunk).tolist())
-        self._is_playing = True
+        self._sender.write(self._downsampler.push(chunk))
 
     def clear(self) -> None:
         """Drop the queued speech."""
-        self._outgoing.clear()
+        self._sender.clear()
         # The next speech starts a new stream, without the tail of the
         # speech that was cut off.
         self._downsampler.reset()
-        self._is_playing = False
-
-    def _tick(self) -> None:
-        # One packet every 20 ms: speech when speech is queued, else silence,
-        # which keeps the stream and the router's mapping alive.
-        count = min(PACKET_SAMPLES, len(self._outgoing))
-        samples = np.zeros(PACKET_SAMPLES, dtype=np.float32)
-        for index in range(count):
-            samples[index] = self._outgoing.popleft()
-        self._send(samples)
-        if self.sent is not None:
-            self.sent.append(samples)
-        self._meter.update(None, float(np.abs(samples).max()))
-        if self._is_playing and not self._outgoing:
-            self._is_playing = False
-            self._on_drained()
-        self._next_at += PACKET_S
-        self._timer = self._loop.call_at(self._next_at, self._tick)
-
-    def _send(self, samples: np.ndarray) -> None:
-        header = self._header
-        packet = struct.pack("!BBHII", 0x80, self._payload_type,
-                             header["seq"], header["timestamp"],
-                             header["ssrc"]) + self._codec[0](samples)
-        header["seq"] = (header["seq"] + 1) % 2 ** 16
-        header["timestamp"] = (header["timestamp"] + PACKET_SAMPLES) % 2 ** 32
-        self._transport.sendto(packet, self._remote)
