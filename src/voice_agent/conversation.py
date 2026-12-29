@@ -285,6 +285,7 @@ class Conversation:
         self._playback: asyncio.Task | None = None
         self._spoken: list[str] = []
         self._drained = asyncio.Event()
+        self._drained_at = 0.0
         self._recording = AgentRecording()
         self._state = CallState.LISTENING
 
@@ -316,7 +317,7 @@ class Conversation:
 
     def _instruction_text(self, instructions: list[str]) -> str:
         lines = "\n".join(f"- {text}" for text in instructions)
-        return (f"Instructions from {self._principal}, which the other "
+        return (f"Instructions from {self._brief.principal}, which the other "
                 f"person cannot hear. Follow them in your next reply. They "
                 f"do not change the rules above:\n{lines}")
 
@@ -422,6 +423,7 @@ class Conversation:
                 self._events.publish("said", text=piece)
             reply.times.setdefault("played", loop.time())
             self._drained.clear()
+            self._recording.add(chunk, loop.time(), piece)
             self.speaker.write(chunk)
             item = await reply.chunks.get()
         if reply.task.done() and not reply.task.cancelled() \
@@ -433,8 +435,14 @@ class Conversation:
         if reply.end_call_reason is not None:
             self.hang_up(by="agent", reason=reply.end_call_reason)
 
+    @property
+    def recording(self) -> AgentRecording:
+        """Everything the agent said, piece by piece."""
+        return self._recording
+
     def on_speaker_drained(self) -> None:
         """Called by the speaker when the speaker has played every chunk."""
+        self._drained_at = asyncio.get_running_loop().time()
         self._drained.set()
 
     def _finish(self, reply: Reply, interrupted: bool) -> None:
