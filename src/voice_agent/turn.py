@@ -56,6 +56,11 @@ class PauseDetector:
         return self._quiet_frames * self._frame_ms if self._is_paused else 0.0
 
     @property
+    def has_speech(self) -> bool:
+        """Whether the current turn has speech."""
+        return self._has_speech
+
+    @property
     def quiet_frames(self) -> int:
         """Number of quiet frames since the last speech."""
         return self._quiet_frames

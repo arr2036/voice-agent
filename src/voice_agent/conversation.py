@@ -506,6 +506,11 @@ class Conversation:
                 self._reply_start()
             case TurnEvent.RESUME:
                 self._reply_drop()
+        # The turn model and speech recognition take longer with every second
+        # of audio, so the silence before the turn is dropped, except for the
+        # frames that hold the first sounds of the turn.
+        if not self._pause_detector.has_speech:
+            del self._frames[:-PREROLL_FRAMES]
         if self._reply is not None and self._reply.turn_known.is_set():
             self._turn_end_check()
 
