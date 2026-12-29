@@ -49,6 +49,13 @@ MODELS = {
     "sonnet-5-6": {"model": "claude-sonnet-5-6",
                    "output_config": {"effort": "low"},
                    "betas": [FALLBACK_BETA], "fallbacks": "default"},
+    # Fast mode generates output up to 2.5 times faster. Opus 5.5 cannot turn
+    # thinking off, so the first word comes about 170 ms later than with
+    # Sonnet 5.5, but Opus writes no note to itself before a tool call, which
+    # an automated menu would hear as an answer.
+    "opus-5-5-fast": {"model": "claude-opus-5-5", "speed": "fast",
+                      "output_config": {"effort": "low"},
+                      "betas": [FALLBACK_BETA], "fallbacks": "default"},
     # The fastest to the first word, and the weakest at a call that needs
     # judgement. The API has no fallback for a refusal by Haiku, so a
     # refused reply leaves the agent silent for the turn.
