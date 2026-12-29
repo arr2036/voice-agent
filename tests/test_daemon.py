@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from voice_agent.call import CallResources
-from voice_agent.daemon import CallRegistry, ClientConnection
+from voice_agent.daemon import CallRegistry, ClientConnection, _Levels
 from voice_agent.events import EventBus
 from voice_agent.protocol import ControlClient, ControlError
 
@@ -435,3 +435,39 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelsTest(unittest.IsolatedAsyncioTestCase):
+    """The `levels` throttle of one subscription."""
+
+    @staticmethod
+    def _block(input_peak: float, output_peak: float = 0.0) -> dict:
+        return {"type": "levels", "input": input_peak, "output": output_peak,
+                "is_speech": False}
+
+    async def test_silence_after_a_quiet_block(self) -> None:
+        """A block within `resolution_db` of the last event, then silence,
+        sends the silence within two refresh intervals."""
+        sent = []
+        silence_sent = asyncio.Event()
+
+        def send(event):
+            sent.append(event)
+            if event["input"] < 0.001:
+                silence_sent.set()
+
+        levels = _Levels(1.0, 20, send)
+        levels.add(self._block(0.5))
+        levels.add(self._block(0.48))
+        loop = asyncio.get_running_loop()
+        # Blocks arrive every 32 ms, as the microphone delivers them.
+        handles = [loop.call_later(0.032 * i, levels.add,
+                                   self._block(0.0001))
+                   for i in range(1, 10)]
+        try:
+            await asyncio.wait_for(silence_sent.wait(), 0.32)
+        finally:
+            for handle in handles:
+                handle.cancel()
+            levels.close()
+        self.assertEqual(sent[0]["input"], 0.5)

@@ -413,10 +413,15 @@ class _Levels:
     resolution and rate.
 
     The call publishes the peaks of every block of audio. The subscription
-    keeps the loudest peaks since the last event that went out, and sends
-    an event when the levels change by `resolution_db`, or `is_speech`
-    flips, at most `max_refresh_hz` times a second. A change that arrives
-    too soon goes out when a timer fires, so nothing polls.
+    keeps the loudest peaks of one refresh interval, and sends an event
+    when the levels change by `resolution_db`, or `is_speech` flips, at
+    most `max_refresh_hz` times a second. A change that arrives too soon
+    goes out when a timer fires, so nothing polls.
+
+    The loudest peaks start again at each refresh interval, whether or not
+    an event went out. Peaks kept until the next event would hold a level
+    within `resolution_db` of the last event, and the meter would never
+    fall to the quieter audio after the level.
     """
 
     def __init__(self, resolution_db: float, max_refresh_hz: float,
@@ -430,17 +435,23 @@ class _Levels:
         self._is_speech = False
         self._sent: tuple[float, float, bool] | None = None
         self._sent_at = -math.inf
+        self._window_at = -math.inf
         self._timer: asyncio.TimerHandle | None = None
 
     def add(self, event: dict) -> None:
         """Take the peaks of one block of audio."""
-        self._peaks = [max(self._peaks[0], event["input"]),
-                       max(self._peaks[1], event["output"])]
+        now = self._loop.time()
+        if self._timer is None and now >= self._window_at + self._interval_s:
+            self._peaks = [event["input"], event["output"]]
+            self._window_at = now
+        else:
+            self._peaks = [max(self._peaks[0], event["input"]),
+                           max(self._peaks[1], event["output"])]
         self._is_speech = event["is_speech"]
         if not self._is_changed() or self._timer is not None:
             return
         due = self._sent_at + self._interval_s
-        if self._loop.time() >= due:
+        if now >= due:
             self._flush()
         else:
             self._timer = self._loop.call_at(due, self._flush)
@@ -464,6 +475,7 @@ class _Levels:
         self._timer = None
         self._sent = (self._peaks[0], self._peaks[1], self._is_speech)
         self._sent_at = self._loop.time()
+        self._window_at = self._sent_at
         self._send({"type": "levels", "time": time_now(),
                     "input": self._peaks[0], "output": self._peaks[1],
                     "is_speech": self._is_speech})
