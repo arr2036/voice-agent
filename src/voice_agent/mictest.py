@@ -20,10 +20,12 @@ import faulthandler
 import json
 import secrets
 import sys
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
+import numpy as np
 from aiohttp import web
 from scipy.io import wavfile
 
@@ -34,7 +36,7 @@ from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
 from .simulate import CallerLine, SimulatedSpeaker
-from .speech import (DEFAULT_VOICE, SPEAKING_RATE, SpeechEngine,
+from .speech import (DEFAULT_VOICE, HEARING_RATE, SPEAKING_RATE, SpeechEngine,
                      models_source_set)
 from .web import app_create
 
@@ -45,11 +47,23 @@ DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
 SHUTDOWN_LIMIT_S = 10
 
 
+async def _frames_record(frames: AsyncIterator[np.ndarray],
+                         heard: list[np.ndarray] | None
+                         ) -> AsyncIterator[np.ndarray]:
+    """Yield the frames, and keep each frame in `heard` unless it is None."""
+    async for frame in frames:
+        if heard is not None:
+            heard.append(frame)
+        yield frame
+
+
 async def _simulated_call(conversation: Conversation, speech: SpeechEngine,
-                          events: EventBus) -> None:
+                          events: EventBus,
+                          heard: list[np.ndarray] | None) -> None:
     conversation.speaker = SimulatedSpeaker(conversation.on_speaker_drained)
     line = CallerLine(speech, events)
-    agent = asyncio.create_task(conversation.run(line.frames()))
+    agent = asyncio.create_task(
+        conversation.run(_frames_record(line.frames(), heard)))
     await line.play()
     conversation.hang_up()
     await agent
@@ -57,18 +71,21 @@ async def _simulated_call(conversation: Conversation, speech: SpeechEngine,
 
 async def _live_call(conversation: Conversation, meter: LevelMeter,
                      devices: tuple[int | None, int | None],
-                     separate: bool) -> None:
+                     separate: bool, heard: list[np.ndarray] | None) -> None:
     print("Say hello to start. Ctrl-C ends the call.", file=sys.stderr)
     microphone_device, speaker_device = devices
     if separate:
         async with Microphone(meter, microphone_device) as microphone, \
                 Speaker(conversation.on_speaker_drained, meter,
                         speaker_device) as speaker:
-            await _audio_run(conversation, microphone.frames(), speaker)
+            await _audio_run(conversation,
+                             _frames_record(microphone.frames(), heard),
+                             speaker)
     else:
         async with DuplexAudio(conversation.on_speaker_drained, meter,
                                microphone_device, speaker_device) as audio:
-            await _audio_run(conversation, audio.frames(), audio)
+            await _audio_run(conversation,
+                             _frames_record(audio.frames(), heard), audio)
 
 
 async def _audio_run(conversation: Conversation, frames, speaker) -> None:
@@ -89,6 +106,9 @@ async def _call_run(args: argparse.Namespace) -> None:
         if args.simulate else (device_name(devices[0], "input"),
                                device_name(devices[1], "output"))
     meter = LevelMeter()
+    # --check reads the recordings, so --check saves the audio.
+    is_audio_saved = args.audio_save or args.check
+    heard: list[np.ndarray] | None = [] if is_audio_saved else None
     with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
         print("Loading the speech models...", file=sys.stderr)
         async with SpeechEngine(voice=args.voice,
@@ -106,27 +126,41 @@ async def _call_run(args: argparse.Namespace) -> None:
             try:
                 async with CallConsole(events, meter, device_names):
                     if args.simulate:
-                        await _simulated_call(conversation, speech, events)
+                        await _simulated_call(conversation, speech, events,
+                                              heard)
                     else:
                         await _live_call(conversation, meter, devices,
-                                         args.separate)
+                                         args.separate, heard)
             finally:
                 faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
                 if conversation.state is not CallState.ENDED:
                     conversation.hang_up()
                 await runner.cleanup()
-                recording_save(conversation.recording, events.log_path)
+                if is_audio_saved:
+                    recording_save(conversation.recording, heard,
+                                   events.log_path)
 
 
-def recording_save(recording, log_path: Path) -> None:
-    """Save the agent's audio and its pieces beside the call log."""
+def recording_save(recording, heard: list[np.ndarray],
+                   log_path: Path) -> None:
+    """Save both sides of the call beside the call log.
+
+    The agent's audio and its pieces go in `.agent.wav` and `.agent.json`.
+    The microphone audio, as the speech detector received the audio, goes in
+    `.them.wav`.
+    """
     audio_path = log_path.with_suffix(".agent.wav")
     pieces_path = log_path.with_suffix(".agent.json")
+    heard_path = log_path.with_suffix(".them.wav")
     wavfile.write(audio_path, SPEAKING_RATE, recording.audio())
     pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
-    for path in (audio_path, pieces_path):
+    wavfile.write(heard_path, HEARING_RATE,
+                  np.concatenate(heard) if heard
+                  else np.zeros(0, dtype=np.float32))
+    for path in (audio_path, pieces_path, heard_path):
         path.chmod(0o600)
-    print(f"Agent audio: {audio_path}", file=sys.stderr)
+    print(f"Agent audio: {audio_path}\nTheir audio: {heard_path}",
+          file=sys.stderr)
 
 
 def main() -> None:
@@ -140,7 +174,11 @@ def main() -> None:
                         help="speech model and voice, such as orpheus:leo or "
                              f"chatterbox (default: {DEFAULT_VOICE})")
     parser.add_argument("--check", action="store_true",
-                        help="check the agent's speech after the call")
+                        help="check the agent's speech after the call "
+                             "(saves the audio)")
+    parser.add_argument("--audio-save", action="store_true",
+                        help="save both sides of the call as WAV files "
+                             "beside the call log")
     parser.add_argument("--no-openers", action="store_true",
                         help="render every piece, with no stored openers")
     parser.add_argument("--mic", metavar="NAME",
