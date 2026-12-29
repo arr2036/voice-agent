@@ -1,9 +1,11 @@
 """The terminal interface: choose a call, follow the call, and steer the call.
 
 `voice-agent attach` connects to the daemon as the "user" party, and lists
-the calls. Enter on a call opens the call: the transcript, the level meters,
-and a box for guidance to the agent. Leaving a call only stops following
-the call, and the call carries on.
+the calls. The list follows every call, so a new call joins the list, and
+each row changes as the call changes. Enter on a call opens the call: the
+transcript, the level meters, and a box for guidance to the agent. Leaving a
+call only stops following the call, and the call carries on. An ended call
+shows no guidance box, and no keys that stop or pause the call.
 
 Keys on a call:
 
@@ -25,17 +27,26 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
+from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
 
-class CallSelectScreen(Screen):
-    """The list of calls, running calls first."""
+# The events that change a `list` entry, which the list follows.
+_LIST_EVENTS = ["call", "state", "said", "audio", "assist_request", "assist"]
 
-    BINDINGS = [Binding("r", "refresh", "Refresh"),
-                Binding("q", "app.quit", "Quit")]
+
+class CallSelectScreen(Screen):
+    """The list of calls, running calls first, kept up to date as the calls
+    change."""
+
+    BINDINGS = [Binding("q", "app.quit", "Quit")]
+
+    def __init__(self) -> None:
+        self._summaries: dict[str, CallSummary] = {}
+        super().__init__()
 
     def compose(self) -> ComposeResult:
         """Lays out the title, the table of calls, and the keys."""
@@ -43,30 +54,64 @@ class CallSelectScreen(Screen):
         yield DataTable(cursor_type="row", id="calls")
         yield Footer()
 
-    async def on_mount(self) -> None:
-        """Sets up the table, and lists the calls."""
+    def on_mount(self) -> None:
+        """Sets up the table, and starts following the calls."""
         self.query_one(DataTable).add_columns(
             "call", "state", "to", "goal", "assist", "last said")
-        await self.action_refresh()
+        # The worker belongs to the screen, and keeps the list up to date
+        # while a call screen covers the list.
+        self.run_worker(self._follow(), exclusive=True)
 
-    async def on_screen_resume(self) -> None:
-        """Lists the calls again when a call screen closes."""
-        await self.action_refresh()
+    async def _follow(self) -> None:
+        # A connection that follows every call cannot follow one call, so
+        # the list has a connection of its own.
+        async with ControlClient("user", self.app.socket_path) as client, \
+                client.calls_follow(_LIST_EVENTS) as messages:
+            # 1. The list request goes out after the subscription, so no
+            # call that starts in between is missed. An event that the
+            # entry already holds changes nothing when applied again.
+            for entry in (await client.request("list"))["call"]:
+                self._summaries[entry["call_id"]] = \
+                    CallSummary.from_entry(entry)
+                self._row_show(entry["call_id"])
+            self._rows_sort()
+            # 2. Each event updates the entry of the call, and a `call`
+            # event adds a call that started after the list.
+            async for message in messages:
+                if "event" not in message:
+                    continue
+                call_id = message["call_id"]
+                is_new = call_id not in self._summaries
+                if is_new:
+                    self._summaries[call_id] = CallSummary(call_id)
+                self._summaries[call_id].apply(message["event"])
+                self._row_show(call_id)
+                if is_new or message["event"]["type"] == "state":
+                    self._rows_sort()
 
-    async def action_refresh(self) -> None:
-        """Ask the daemon for the calls, and show the calls."""
+    def _row_show(self, call_id: str) -> None:
+        call = self._summaries[call_id].entry
+        last_said = call["last_said"] or {"by": "", "text": ""}
+        assist_count = len(call["assist_open"])
+        cells = (call["call_id"], call["state"], call["to"] or "?",
+                 call["goal"] or "?", str(assist_count) if assist_count else "",
+                 f'{last_said["by"]}: {last_said["text"]}'
+                 if last_said["text"] else "")
         table = self.query_one(DataTable)
-        calls = (await self.app.client.request("list"))["call"]
-        table.clear()
-        for call in calls:
-            last_said = call["last_said"] or {"by": "", "text": ""}
-            assist_count = len(call["assist_open"])
-            table.add_row(
-                call["call_id"], call["state"], call["to"] or "?",
-                call["goal"] or "?", str(assist_count) if assist_count else "",
-                f'{last_said["by"]}: {last_said["text"]}'
-                if last_said["text"] else "",
-                key=call["call_id"])
+        if call_id not in table.rows:
+            table.add_row(*cells, key=call_id)
+            return
+        for column, value in zip(table.columns, cells):
+            table.update_cell(call_id, column, value)
+
+    def _rows_sort(self) -> None:
+        # Running calls first, then the newest first. A call ID is the start
+        # time, so the IDs sort by start time.
+        table = self.query_one(DataTable)
+        call_column, state_column = list(table.columns)[:2]
+        table.sort(state_column, call_column,
+                   key=lambda cells: (cells[0] != "ended", cells[1]),
+                   reverse=True)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) \
             -> None:
@@ -130,6 +175,8 @@ class CallScreen(Screen):
                 self._started_at = time_parse(event["time"])
             case "state":
                 self._state = event["state"]
+                if self._state == "ended":
+                    self._controls_hide()
             case "audio":
                 self._audio = event["audio"]
         self._header_show()
@@ -140,6 +187,18 @@ class CallScreen(Screen):
         line = log_text(event, seconds)
         if line is not None:
             self.query_one(RichLog).write(line)
+
+    def _controls_hide(self) -> None:
+        # An ended call takes no guidance, and cannot stop or pause.
+        self.query_one(Input).display = False
+        self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Leaves out the keys that steer the call once the call has
+        ended."""
+        if action in ("stop", "pause") and self._state == "ended":
+            return False
+        return True
 
     def _header_show(self) -> None:
         goal = self._details.get("brief", {}).get("goal", "")
@@ -197,7 +256,7 @@ class AttachApp(App):
     def __init__(self, call_id: str | None = None,
                  socket_path: Path = SOCKET_PATH) -> None:
         self._call_id = call_id
-        self._socket_path = socket_path
+        self.socket_path = socket_path
 
         self.client: ControlClient = None
         self._stack = contextlib.AsyncExitStack()
@@ -207,7 +266,7 @@ class AttachApp(App):
         """Connects to the daemon, and shows the calls."""
         try:
             self.client = await self._stack.enter_async_context(
-                ControlClient("user", self._socket_path))
+                ControlClient("user", self.socket_path))
         except ControlError as error:
             self.exit(message=f"Exiting, {error}")
             return
