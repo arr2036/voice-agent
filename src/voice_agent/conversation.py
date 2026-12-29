@@ -178,16 +178,30 @@ class Reply:
         opener = speech.opener_audio(piece)
         chunks = (_single(opener) if opener is not None
                   else speech.speak_stream(pronunciation_fix(piece)))
+        # Hold the first chunk of a piece until the second exists. The second
+        # chunk of a streamed piece can arrive after the first has played,
+        # and the gap, even 20 ms, sounds like a piece of a word went missing.
+        held: np.ndarray | None = None
         async for chunk in chunks:
             if is_first_chunk and self._previous_piece is not None:
                 samples = pause_after(self._previous_piece) * SPEAKING_RATE // 1000
                 chunk = np.concatenate([np.zeros(samples, np.float32), chunk])
-            is_first_chunk = False
-            self._mark("first_audio")
-            self._conversation.debug("audio_chunk", text=piece,
-                                     at=self._elapsed())
-            await self.chunks.put((piece, chunk))
+            if is_first_chunk:
+                held = chunk
+                is_first_chunk = False
+                continue
+            if held is not None:
+                await self._chunk_put(piece, held)
+                held = None
+            await self._chunk_put(piece, chunk)
+        if held is not None:
+            await self._chunk_put(piece, held)
         self._previous_piece = piece
+
+    async def _chunk_put(self, piece: str, chunk: np.ndarray) -> None:
+        self._mark("first_audio")
+        self._conversation.debug("audio_chunk", text=piece, at=self._elapsed())
+        await self.chunks.put((piece, chunk))
 
 
 class Conversation:
