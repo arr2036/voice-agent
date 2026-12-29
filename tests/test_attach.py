@@ -365,6 +365,25 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         call.end()
         await call.closed.wait()
 
+    async def test_ctrl_c_on_the_list_stops_the_selected_call(self) -> None:
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self._rows_wait(pilot, table, 2)
+            # The running call is first, under the cursor, and an ended
+            # call offers no stop.
+            self.assertTrue(screen.check_action("call_stop", ()))
+            table.move_cursor(row=1)
+            self.assertFalse(screen.check_action("call_stop", ()))
+            table.move_cursor(row=0)
+            await pilot.press("ctrl+c")
+            async with asyncio.timeout(5):
+                await call.closed.wait()
+
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
         # Each pause lets the app handle the connection and the file events

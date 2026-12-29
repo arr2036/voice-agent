@@ -26,7 +26,7 @@ On the list of calls, Ctrl-N opens the form for a new call, as Enter does
 on an empty list. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
 the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
-and Ctrl-Q quits. Ctrl-S on the form starts the
+Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
 
 `voice-agent attach <call_id>` opens the call directly.
@@ -85,6 +85,7 @@ class CallSelectScreen(Screen):
                 Binding("backspace,delete", "call_delete", "Delete call",
                         key_display="⌫"),
                 Binding("ctrl+d", "calls_delete", "Delete all"),
+                Binding("ctrl+c", "call_stop", "Stop call", priority=True),
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
                 # does nothing with Enter, so the screen sees Enter first.
@@ -205,7 +206,9 @@ class CallSelectScreen(Screen):
 
     def on_data_table_row_highlighted(
             self, event: DataTable.RowHighlighted) -> None:
-        """Loads older calls when the cursor reaches the last row."""
+        """Shows the keys of the selected call, and loads older calls when
+        the cursor reaches the last row."""
+        self.refresh_bindings()
         table = self.query_one(DataTable)
         if self._is_more and self._client is not None \
                 and event.cursor_row == table.row_count - 1:
@@ -291,6 +294,22 @@ class CallSelectScreen(Screen):
             return None
         return table.coordinate_to_cell_key(table.cursor_coordinate) \
             .row_key.value
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Shows the stop key only while the selected call runs."""
+        if action == "call_stop":
+            call_id = self._selected()
+            return call_id is not None \
+                and self._summaries[call_id].entry["state"] != "ended"
+        return True
+
+    async def action_call_stop(self) -> None:
+        """Stops the selected call."""
+        try:
+            await self.app.client.request("stop", call_id=self._selected(),
+                                          reason="stopped from the terminal")
+        except ControlError as error:
+            self.notify(str(error), severity="error")
 
     def action_calls_delete(self) -> None:
         """Asks before every ended call is deleted."""
