@@ -1,6 +1,7 @@
-# Lint and unit tests on every push and pull request.
+# Lint, unit tests, and a pip install of the wheel, on every push and pull
+# request.
 #
-# The job runs on macOS, because mlx-audio installs only on Apple Silicon and
+# Both jobs run on macOS, because mlx-audio installs only on Apple Silicon and
 # the tests import the speech and audio modules. The tests load no models.
 name: Tests
 
@@ -30,3 +31,34 @@ jobs:
 
       - name: Test
         run: uv run pytest -q
+
+  pip-install:
+    name: Install the wheel with pip
+    runs-on: macos-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          # hatch-vcs reads the version from the tags.
+          fetch-depth: 0
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Build the wheel
+        run: uv build --wheel -o dist
+
+      # pip, unlike uv, enforces the requires-python bounds of every
+      # dependency, so pip catches a dependency that the declared Python
+      # versions cannot install.
+      - name: Install the wheel with pip in a new virtual environment
+        run: |
+          "$(uv python find 3.12)" -m venv /tmp/pip-venv
+          /tmp/pip-venv/bin/pip install dist/*.whl
+
+      - name: Run the installed command
+        run: |
+          /tmp/pip-venv/bin/voice-agent --help
+          /tmp/pip-venv/bin/python -c "import spacy; spacy.load('en_core_web_sm')"
