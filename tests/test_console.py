@@ -1,0 +1,94 @@
+"""Tests for the terminal view of a call."""
+
+import unittest
+
+from voice_agent.audio import LevelMeter
+from voice_agent.console import (FLOOR_DB, METER_WIDTH, elapsed_text,
+                                  event_text, log_text, meter_text)
+
+
+class LevelMeterTest(unittest.TestCase):
+    """The meter keeps the loudest sample of each side until a read."""
+
+    def test_read_returns_the_loudest_sample_then_starts_again(self) -> None:
+        meter = LevelMeter()
+        meter.update(0.2, None)
+        meter.update(0.5, 0.1)
+        meter.update(0.3, None)
+        self.assertEqual(meter.read(), (0.5, 0.1))
+        self.assertEqual(meter.read(), (0.0, 0.0))
+
+    def test_each_update_calls_on_change(self) -> None:
+        meter = LevelMeter()
+        calls = []
+        meter.on_change = lambda: calls.append(True)
+        meter.update(0.1, None)
+        meter.update(None, 0.1)
+        self.assertEqual(len(calls), 2)
+
+
+class MeterTextTest(unittest.TestCase):
+    """A meter line fills in proportion to the level in dB."""
+
+    def _filled(self, peak: float) -> int:
+        return meter_text("Them", peak, "mic").plain.count("█")
+
+    def test_full_scale_fills_the_bar(self) -> None:
+        self.assertEqual(self._filled(1.0), METER_WIDTH)
+
+    def test_silence_and_the_floor_leave_the_bar_empty(self) -> None:
+        self.assertEqual(self._filled(0.0), 0)
+        self.assertEqual(self._filled(10 ** (FLOOR_DB / 20)), 0)
+        self.assertIn("-- dB", meter_text("Them", 0.0, "mic").plain)
+
+    def test_half_way_in_db_fills_half_the_bar(self) -> None:
+        self.assertEqual(self._filled(10 ** (FLOOR_DB / 40)), METER_WIDTH // 2)
+
+    def test_the_line_names_the_device(self) -> None:
+        self.assertIn("Razer Kiyo Pro",
+                      meter_text("Them", 0.1, "Razer Kiyo Pro").plain)
+
+    def test_the_speech_marker_lights_only_during_speech(self) -> None:
+        self.assertIn("●", meter_text("Them", 0.1, "mic", True).plain)
+        self.assertNotIn("●", meter_text("Them", 0.1, "mic", False).plain)
+
+
+class EventTextTest(unittest.TestCase):
+    """Only the events a person follows the call by get a log line."""
+
+    def test_heard_and_said_show_who_spoke(self) -> None:
+        self.assertEqual(event_text({"type": "heard", "text": "hi"}).plain,
+                         "Them:  hi")
+        self.assertEqual(event_text({"type": "said", "text": "yes"}).plain,
+                         "Agent: yes")
+
+    def test_a_missing_timing_shows_a_dash(self) -> None:
+        line = event_text({"type": "timing", "time": 1.0,
+                           "first_sound": None, "turn_model": 30,
+                           "transcribe": 80, "waited": 0, "claude": 600,
+                           "speech": 200}).plain
+        self.assertIn("first sound -:", line)
+        self.assertIn("turn 30 ms, transcribe 80 ms, Claude 600 ms", line)
+
+    def test_state_and_debug_events_have_no_line(self) -> None:
+        self.assertIsNone(event_text({"type": "state", "state": "speaking"}))
+        self.assertIsNone(event_text({"type": "debug", "detail": "gap"}))
+
+
+class ElapsedTextTest(unittest.TestCase):
+    """Log lines start with the time since the call started."""
+
+    def test_minutes_seconds_and_milliseconds(self) -> None:
+        self.assertEqual(elapsed_text(0.0).plain, "00:00.000 ")
+        self.assertEqual(elapsed_text(75.3604).plain, "01:15.360 ")
+        self.assertEqual(elapsed_text(59.9996).plain, "01:00.000 ")
+
+    def test_only_the_time_is_dim(self) -> None:
+        line = log_text({"type": "heard", "text": "hi"}, 1.0)
+        self.assertEqual(line.plain, "00:01.000 Them:  hi")
+        self.assertEqual(str(line.style), "")
+        self.assertEqual([str(span.style) for span in line.spans],
+                         ["dim", "bold cyan"])
+
+    def test_an_event_without_a_line_gives_none(self) -> None:
+        self.assertIsNone(log_text({"type": "state", "state": "ended"}, 1.0))

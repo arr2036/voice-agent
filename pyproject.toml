@@ -21,6 +21,7 @@ dependencies = [
     "phonemizer-fork>=3.3.2",
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
+    "rich>=15,<16",
     "spacy>=3.8,<4",
 ]
 
@@ -47,5 +48,5 @@ en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/dow
 
 [tool.pylint.design]
 # The call engine and the speech engine hold the state of a live call.
-max-attributes = 20
+max-attributes = 21
 min-public-methods = 1

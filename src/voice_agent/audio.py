@@ -41,10 +41,52 @@ def device_find(name: str | None, kind: str) -> int | None:
                      f"Choose one of: {', '.join(names)}")
 
 
+def device_name(device: int | None, kind: str) -> str:
+    """Return the name of a device from `device_find`.
+
+    `None` names the system default for `kind`, "input" or "output".
+    """
+    if device is None:
+        return sounddevice.query_devices(kind=kind)["name"] + " (default)"
+    return sounddevice.query_devices(device)["name"]
+
+
+class LevelMeter:
+    """Loudest sample of the microphone and of the speaker since the last read.
+
+    The audio callbacks report each block to `update()` on the event loop.
+    `on_change`, when set, runs after each report.
+    """
+
+    def __init__(self) -> None:
+        self.on_change: Callable[[], None] | None = None
+        self._input = 0.0
+        self._output = 0.0
+
+    def update(self, input_peak: float | None,
+               output_peak: float | None) -> None:
+        """Record the peaks of one block. `None` marks a side not in it."""
+        if input_peak is not None:
+            self._input = max(self._input, input_peak)
+        if output_peak is not None:
+            self._output = max(self._output, output_peak)
+        if self.on_change:
+            self.on_change()
+
+    def read(self) -> tuple[float, float]:
+        """Return the input and output peaks, and start new ones."""
+        peaks = (self._input, self._output)
+        self._input = 0.0
+        self._output = 0.0
+        return peaks
+
+
 class Microphone:
     """Delivers microphone audio in frames of `VAD_FRAME_SAMPLES` samples."""
 
-    def __init__(self, device: int | None = None) -> None:
+    def __init__(self, meter: LevelMeter,
+                 device: int | None = None) -> None:
+        self._meter = meter
         self._device = device
         self._queue: asyncio.Queue = None
         self._loop: asyncio.AbstractEventLoop = None
@@ -64,6 +106,8 @@ class Microphone:
         self._stream.close()
 
     def _callback(self, indata, _frames, _time, _status) -> None:
+        self._loop.call_soon_threadsafe(self._meter.update,
+                                        float(np.abs(indata).max()), None)
         self._loop.call_soon_threadsafe(self._queue.put_nowait,
                                         indata[:, 0].copy())
 
@@ -76,9 +120,10 @@ class Microphone:
 class Speaker:
     """Plays queued audio. Calls `on_drained` when the queue runs empty."""
 
-    def __init__(self, on_drained: Callable[[], None],
+    def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
                  device: int | None = None) -> None:
         self._on_drained = on_drained
+        self._meter = meter
         self._device = device
         self._lock = threading.Lock()
         self._chunks: deque[np.ndarray] = deque()
@@ -122,6 +167,7 @@ class Speaker:
             self._is_playing = False
 
     def _callback(self, outdata, frames, _time, status) -> None:
+        input_peak = None
         if status.output_underflow:
             self.underflows += 1
         written = 0
@@ -140,6 +186,8 @@ class Speaker:
             if has_drained:
                 self._is_playing = False
         outdata[written:, 0] = 0
+        self._loop.call_soon_threadsafe(self._meter.update, input_peak,
+                                        float(np.abs(outdata).max()))
         if has_drained:
             self._loop.call_soon_threadsafe(self._on_drained)
 
@@ -153,10 +201,11 @@ class DuplexAudio:
     profile plays anyway.
     """
 
-    def __init__(self, on_drained: Callable[[], None],
+    def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
                  input_device: int | None = None,
                  output_device: int | None = None) -> None:
         self._on_drained = on_drained
+        self._meter = meter
         self._devices = (input_device, output_device)
         self._lock = threading.Lock()
         self._chunks: deque[np.ndarray] = deque()
@@ -205,6 +254,7 @@ class DuplexAudio:
             self._is_playing = False
 
     def _callback(self, indata, outdata, frames, _time, status) -> None:
+        input_peak = float(np.abs(indata).max())
         self._loop.call_soon_threadsafe(self._queue.put_nowait,
                                         indata[:, 0].copy())
         if status.output_underflow:
@@ -225,5 +275,7 @@ class DuplexAudio:
             if has_drained:
                 self._is_playing = False
         outdata[written:, 0] = 0
+        self._loop.call_soon_threadsafe(self._meter.update, input_peak,
+                                        float(np.abs(outdata).max()))
         if has_drained:
             self._loop.call_soon_threadsafe(self._on_drained)

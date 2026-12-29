@@ -27,7 +27,9 @@ import anthropic
 from aiohttp import web
 from scipy.io import wavfile
 
-from .audio import DuplexAudio, Microphone, Speaker, device_find
+from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
+                    device_find, device_name)
+from .console import CallConsole
 from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
@@ -53,17 +55,18 @@ async def _simulated_call(conversation: Conversation, speech: SpeechEngine,
     await agent
 
 
-async def _live_call(conversation: Conversation,
-                     args: argparse.Namespace) -> None:
-    microphone_device = device_find(args.mic, "input")
-    speaker_device = device_find(args.speaker, "output")
-    if args.separate:
-        async with Microphone(microphone_device) as microphone, \
-                Speaker(conversation.on_speaker_drained,
+async def _live_call(conversation: Conversation, meter: LevelMeter,
+                     devices: tuple[int | None, int | None],
+                     separate: bool) -> None:
+    print("Say hello to start. Ctrl-C ends the call.", file=sys.stderr)
+    microphone_device, speaker_device = devices
+    if separate:
+        async with Microphone(meter, microphone_device) as microphone, \
+                Speaker(conversation.on_speaker_drained, meter,
                         speaker_device) as speaker:
             await _audio_run(conversation, microphone.frames(), speaker)
     else:
-        async with DuplexAudio(conversation.on_speaker_drained,
+        async with DuplexAudio(conversation.on_speaker_drained, meter,
                                microphone_device, speaker_device) as audio:
             await _audio_run(conversation, audio.frames(), audio)
 
@@ -80,6 +83,12 @@ async def _audio_run(conversation: Conversation, frames, speaker) -> None:
 async def _call_run(args: argparse.Namespace) -> None:
     started = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     token = secrets.token_urlsafe(16)
+    devices = (device_find(args.mic, "input"),
+               device_find(args.speaker, "output"))
+    device_names = ("simulated caller", "simulated speaker") \
+        if args.simulate else (device_name(devices[0], "input"),
+                               device_name(devices[1], "output"))
+    meter = LevelMeter()
     with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
         print("Loading the speech models...", file=sys.stderr)
         async with SpeechEngine(voice=args.voice,
@@ -95,12 +104,12 @@ async def _call_run(args: argparse.Namespace) -> None:
             print(f"Live page: http://127.0.0.1:{args.port}/?token={token}\n"
                   f"Log: {events.log_path}", file=sys.stderr)
             try:
-                if args.simulate:
-                    await _simulated_call(conversation, speech, events)
-                else:
-                    print("Say hello to start. Ctrl-C ends the call.",
-                          file=sys.stderr)
-                    await _live_call(conversation, args)
+                async with CallConsole(events, meter, device_names):
+                    if args.simulate:
+                        await _simulated_call(conversation, speech, events)
+                    else:
+                        await _live_call(conversation, meter, devices,
+                                         args.separate)
             finally:
                 faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
                 if conversation.state is not CallState.ENDED:
