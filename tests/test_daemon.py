@@ -164,7 +164,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                     ({"to": "fax:123", "brief": {"goal": "x"}},
                      'unknown scheme "fax"'),
                     ({"to": "tel:+18005550100", "brief": {"goal": "x"}},
-                     "SIP calls are not supported yet"),
+                     "SIP is not configured"),
                     ({"to": "simulated:", "brief": {}},
                      "brief.goal is required"),
                     ({"to": "simulated:", "brief": {"goal": "x"},

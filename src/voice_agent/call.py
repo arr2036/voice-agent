@@ -28,7 +28,8 @@ from .audio import LevelMeter
 from .brief import CallBrief
 from .conversation import CallState, Conversation
 from .events import EventBus
-from .line import AbstractLine, LineContext, line_create
+from .config import SipSettings
+from .line import AbstractLine, LineContext, LineFailure, line_create
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
@@ -45,6 +46,7 @@ class CallResources:
     speech: SpeechEngine
     client: object
     calls_path: Path
+    sip: SipSettings | None = None
 
 
 @dataclass
@@ -82,6 +84,7 @@ class Call:
         self.closed = asyncio.Event()
         self.conversation: Conversation = None
         self.line: AbstractLine = None
+        self._answer: asyncio.Task | None = None
         self._stack = contextlib.AsyncExitStack()
 
     async def __aenter__(self) -> "Call":
@@ -99,7 +102,7 @@ class Call:
             self.line = line_create(start.to, LineContext(
                 self.conversation.on_speaker_drained, self.meter,
                 self._resources.speech, self.events, start.settings.audio,
-                start.settings.audio.save))
+                start.settings.audio.save, start.to, self._resources.sip))
             await self._stack.enter_async_context(self.line)
             self.meter.on_change = self._levels_publish
         except BaseException:
@@ -119,7 +122,25 @@ class Call:
             self.closed.set()
 
     async def run(self) -> None:
-        """Run the call until the agent or the other person hangs up."""
+        """Run the call until the agent or the other person hangs up.
+
+        A line that rings is `ringing` until the other person answers. A
+        call that never connects stops with the code of the failure, and a
+        `stop` while the line rings cancels the ringing.
+        """
+        if self.line.rings:
+            self.events.publish("state", state="ringing")
+            self._answer = asyncio.create_task(self.line.answer_wait())
+            try:
+                await self._answer
+            except LineFailure as failure:
+                self.conversation.stop(failure.by, failure.code, str(failure))
+                return
+            except asyncio.CancelledError:
+                if self.is_ended:
+                    # A stop while the line rang: the call is over.
+                    return
+                raise
         agent = asyncio.create_task(self.conversation.run(self.line.frames()))
         other = asyncio.create_task(self.line.hang_up_wait())
         try:
@@ -218,7 +239,10 @@ class Call:
     def stop(self, by: str, code: str, reason: str = "") -> int | None:
         """End the call, and return the `seq` of the `stop` event, or None
         if the call had already ended."""
-        return self.conversation.stop(by, code, reason)
+        seq = self.conversation.stop(by, code, reason)
+        if self._answer is not None and not self._answer.done():
+            self._answer.cancel()
+        return seq
 
     def _recording_save(self) -> None:
         """Save both sides of the call beside the call log.

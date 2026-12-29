@@ -26,6 +26,7 @@ from importlib.metadata import version
 import anthropic
 
 from .call import Call, CallResources, CallStart, call_summary
+from .config import sip_settings_load
 from .events import time_now
 from .line import line_scheme_check
 from .paths import CALLS_PATH, SOCKET_PATH
@@ -78,7 +79,7 @@ class CallRegistry:
         to = request.get("to")
         if not isinstance(to, str) or not to:
             raise RequestError("to is required")
-        line_scheme_check(to)
+        line_scheme_check(to, self._resources.sip)
         brief = request.get("brief")
         if not isinstance(brief, dict):
             raise RequestError("brief.goal is required")
@@ -646,7 +647,8 @@ async def _serve(args: argparse.Namespace) -> None:
             timeout=30.0,
             http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
             as client:
-        registry = CallRegistry(CallResources(speech, client, CALLS_PATH))
+        registry = CallRegistry(CallResources(speech, client, CALLS_PATH,
+                                              sip_settings_load()))
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
             functools.partial(_connection_serve, registry, connections),
