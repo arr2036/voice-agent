@@ -5,6 +5,7 @@ agent starts a reply at each pause, and drops the reply if the speaker
 resumes, so that the reply is ready when the turn really ends.
 """
 
+import math
 from enum import Enum
 
 
@@ -64,3 +65,46 @@ class PauseDetector:
         self._has_speech = False
         self._is_paused = False
         self._quiet_frames = 0
+
+
+class SpeechGate:
+    """Keeps the speech of the person on the phone, and drops quieter speech
+    in the background.
+
+    The person who holds the phone speaks much louder on the line than a
+    television or a conversation behind the person: about 20 dB louder on a
+    test call. Within one sentence, though, a soft consonant is easily 20 dB
+    below a loud vowel, so the gate compares a smoothed level, the power of
+    the frames averaged over about a syllable (`smoothing_s`), not the level
+    of single frames.
+
+    The gate keeps a reference: the loudest smoothed level of speech so far.
+    The reference rises at once to louder speech, and sinks slowly, by
+    `sink_db_s` decibels a second, so that the reference follows a change in
+    the volume of the line but not a pause in the talk. Speech whose
+    smoothed level lies more than `gate_db` below the reference does not
+    count. At the start of a call the reference is the floor, so speech of
+    any level counts until the first loud speech arrives.
+    """
+
+    def __init__(self, frame_ms: float, gate_db: float = 10.0,
+                 smoothing_s: float = 0.4, sink_db_s: float = 0.1,
+                 floor_db: float = -60.0) -> None:
+        self._gate_db = gate_db
+        self._smoothing = frame_ms / 1000 / smoothing_s
+        self._sink_db = sink_db_s * frame_ms / 1000
+        self._floor_db = floor_db
+        self._power = 0.0
+        self._reference_db = floor_db
+
+    def push(self, is_speech: bool, power: float) -> bool:
+        """Add one frame and its power, the mean of the squared samples, and
+        return whether the frame counts as speech."""
+        self._power += self._smoothing * (power - self._power)
+        level_db = 10 * math.log10(max(self._power, 1e-12))
+        if is_speech and level_db > self._reference_db:
+            self._reference_db = level_db
+        else:
+            self._reference_db = max(self._floor_db,
+                                     self._reference_db - self._sink_db)
+        return is_speech and level_db >= self._reference_db - self._gate_db

@@ -8,6 +8,7 @@ the voice activity model slowed Chatterbox from 0.3 s to 29 s.
 """
 
 import asyncio
+import math
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from typing import Self
 import numpy as np
 
 from .joiner import ChunkJoiner
+from .turn import SpeechGate
 
 HEARING_RATE = 16000
 SPEAKING_RATE = 24000
@@ -297,7 +299,11 @@ class SpeechEngine:
 
 
 class SpeechDetector:
-    """Decides, frame by frame, whether one audio stream holds speech.
+    """Decides, frame by frame, whether one audio stream holds the speech of
+    the person on the phone.
+
+    Silero scores each frame, and a `SpeechGate` drops speech well below the
+    loudest speech of the stream, such as a television behind the person.
 
     Silero v5 carries a recurrent state, and the last `SILERO_CONTEXT`
     samples, from each frame to the next. Two streams that shared the state
@@ -316,19 +322,25 @@ class SpeechDetector:
 
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
         self._context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
+        self._gate = SpeechGate(1000 * VAD_FRAME_SAMPLES / HEARING_RATE)
         self.is_speech = False
         self.has_changed = False
         self.probability = 0.0
+        self.level_db = -120.0
 
     async def push(self, frame: np.ndarray) -> float:
         """Return how likely `frame` is to contain speech, from 0 to 1.
 
-        `is_speech` then says whether the frame counts as speech,
-        `has_changed` whether `is_speech` differs from the frame before, and
-        `probability` holds the return value.
+        `is_speech` then says whether the frame counts as speech of the
+        person on the phone, `has_changed` whether `is_speech` differs from
+        the frame before, `probability` holds the return value, and
+        `level_db` holds the level of the frame.
         """
         probability = await self._run(self._probability, frame)
-        is_speech = probability >= self._threshold
+        power = float(np.mean(np.square(frame)))
+        # Digital silence has no level in dB, so -120 dB is the floor.
+        self.level_db = 10 * math.log10(max(power, 1e-12))
+        is_speech = self._gate.push(probability >= self._threshold, power)
         self.has_changed = is_speech != self.is_speech
         self.is_speech = is_speech
         self.probability = probability

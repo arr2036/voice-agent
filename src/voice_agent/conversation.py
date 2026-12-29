@@ -405,13 +405,18 @@ class Conversation:
         if self._settings.audio.mute_while_speaking \
                 and self.speaker.is_playing:
             return
-        probability = await self._speech_detector.push(frame)
-        if self._speech_detector.has_changed and self._settings.debug:
+        detector = self._speech_detector
+        await detector.push(frame)
+        # Turn-taking reads the gated decision of the detector, so that
+        # speech in the background neither holds a turn open nor interrupts.
+        probability = 1.0 if detector.is_speech else 0.0
+        if detector.has_changed and self._settings.debug:
             # Only the changes are published: one event per frame would
             # flood the log.
             self._events.publish("speech",
-                                 is_speech=self._speech_detector.is_speech,
-                                 probability=round(probability, 2))
+                                 is_speech=detector.is_speech,
+                                 probability=round(detector.probability, 2),
+                                 level_db=round(detector.level_db, 1))
         if self._state is CallState.SPEAKING:
             self._interruption_check(frame, probability)
             return
