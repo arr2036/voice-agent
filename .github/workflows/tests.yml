@@ -56,6 +56,10 @@ jobs:
       - name: Install the wheel with pip in a new virtual environment
         run: |
           "$(uv python find 3.12)" -m venv /tmp/pip-venv
+          # pip 25.0.1, which this Python brings, fails on the requirement
+          # markers of a dependency with "Invalid version: 'music'". pip
+          # 26.0 installs the wheel.
+          /tmp/pip-venv/bin/python -m pip install --upgrade pip
           /tmp/pip-venv/bin/pip install dist/*.whl
 
       - name: Run the installed command
