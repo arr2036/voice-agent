@@ -54,6 +54,10 @@ _SUPERVISORS = {"user": "the user", "claude": "Claude", "daemon": "the daemon"}
 # the codes.
 END_CALL_CODES = ("completed", "not_completed", "voicemail")
 
+# The user message of a prompted reply, which answers no turn of the other
+# person.
+NOTHING_SAID = "(The other person has said nothing since your last reply.)"
+
 # The modes in which the agent can ask for help, as `assist_request` events
 # report the modes.
 ASSIST_MODES = ("text", "listen_in", "take_over")
@@ -197,16 +201,21 @@ class Reply:
 
     The reply puts `(piece, chunk)` pairs on `chunks` as the speech model
     renders each chunk, then `None` when the reply ends or fails.
+
+    A prompted reply answers no turn of the other person. The reply gets no
+    audio, and `heard` holds `NOTHING_SAID`, the user message that the API
+    needs before the instructions.
     """
 
-    def __init__(self, conversation: "Conversation", audio: np.ndarray,
-                 instructions: list[str]) -> None:
+    def __init__(self, conversation: "Conversation",
+                 audio: np.ndarray | None, instructions: list[str]) -> None:
         self._conversation = conversation
         self._loop = asyncio.get_running_loop()
         self.instructions = instructions
+        self.is_prompted = audio is None
         self.times = {"pause": self._loop.time()}
-        self.turn_probability: float = None
-        self.heard: str = None
+        self.turn_probability: float | None = None
+        self.heard: str | None = NOTHING_SAID if self.is_prompted else None
         self.text = ""
         self.end_call: tuple[str, str] | None = None
         self.assist_requests: list[dict] = []
@@ -229,14 +238,17 @@ class Reply:
     async def _run(self, audio: np.ndarray) -> None:
         conversation = self._conversation
         try:
-            # 1. Ask the turn model whether the speaker sounds finished.
-            self.turn_probability = await conversation.speech.turn_probability(
-                audio)
+            # 1. Ask the turn model whether the speaker sounds finished. A
+            # prompted reply has no turn, and skips steps 1 and 2.
+            if not self.is_prompted:
+                self.turn_probability = \
+                    await conversation.speech.turn_probability(audio)
             self._mark("turn")
             self.turn_known.set()
 
             # 2. Transcribe. Noise transcribes to nothing, and needs no reply.
-            self.heard = await conversation.speech.transcribe(audio)
+            if not self.is_prompted:
+                self.heard = await conversation.speech.transcribe(audio)
             self._mark("heard")
             self.heard_known.set()
             if not self.heard:
@@ -382,6 +394,7 @@ class Conversation:
         self._drained_at = 0.0
         self._recording = AgentRecording()
         self._state = CallState.LISTENING
+        self._want_reply = False
         # Set by the call, which numbers and publishes each assist request.
         self.on_assist_request: Callable[[dict], None] | None = None
 
@@ -416,6 +429,32 @@ class Conversation:
         of the other person.
         """
         self.instruct(text, "daemon")
+
+    def reply_request(self) -> None:
+        """Reply to the instructions without waiting for a turn of the other
+        person.
+
+        The reply starts once the agent can speak, the other person is not
+        speaking, and no reply plays. A turn of the other person that starts
+        first carries the instructions instead.
+        """
+        self._want_reply = True
+        self._prompted_reply_check()
+
+    def _prompted_reply_check(self) -> None:
+        if not self._want_reply:
+            return
+        # A reply to a turn already carried the instructions to Claude.
+        if not self._instructions:
+            self._want_reply = False
+            return
+        is_ready = (self._state is CallState.LISTENING
+                    and self.is_agent_speaking and self._reply is None
+                    and self._playing is None
+                    and not self._pause_detector.has_speech)
+        if is_ready:
+            self._want_reply = False
+            self._commit(Reply(self, None, list(self._instructions)))
 
     async def playback_wait(self) -> None:
         """Return when no reply plays."""
@@ -538,6 +577,7 @@ class Conversation:
         if reply.task.done() and not reply.heard:
             self._reply = None
             self._turn_reset()
+            self._prompted_reply_check()
             return
         silence_ms = self._pause_detector.silence_ms
         if silence_ms < END_MS:
@@ -545,7 +585,8 @@ class Conversation:
         is_finished = (reply.turn_probability >= SPEECH_THRESHOLD
                        or reply.is_question or silence_ms >= FALLBACK_MS)
         if is_finished:
-            self._commit()
+            self._commit(reply)
+            self._reply = None
 
     def _turn_reset(self) -> None:
         self._pause_detector.reset()
@@ -553,8 +594,7 @@ class Conversation:
         self._preroll.clear()
         self._loud_frames = 0
 
-    def _commit(self) -> None:
-        reply, self._reply = self._reply, None
+    def _commit(self, reply: Reply) -> None:
         reply.times["commit"] = asyncio.get_running_loop().time()
         self._turn_reset()
         self._playing = reply
@@ -566,7 +606,7 @@ class Conversation:
     async def _play(self, reply: Reply) -> None:
         loop = asyncio.get_running_loop()
         await reply.heard_known.wait()
-        if reply.heard:
+        if reply.heard and not reply.is_prompted:
             self._events.publish("said", by="other", text=reply.heard)
         is_cut = False
         item = await reply.chunks.get()
@@ -616,6 +656,7 @@ class Conversation:
         if reply.end_call is not None and not is_cut:
             code, reason = reply.end_call
             self.stop("agent", code, reason)
+        self._prompted_reply_check()
 
     def _reply_error(self, reply: Reply) -> None:
         error = reply.task.exception()
@@ -641,9 +682,11 @@ class Conversation:
 
     def _finish(self, reply: Reply, interrupted: bool) -> None:
         said = " ".join(self._spoken)
+        # A prompted reply that said nothing leaves the instructions for the
+        # next reply.
         is_unanswered = (reply.heard and not self._spoken
-                         and not self.is_agent_speaking)
-        if is_unanswered:
+                         and (reply.is_prompted or not self.is_agent_speaking))
+        if is_unanswered and not reply.is_prompted:
             # A turn that the muted agent heard but did not answer goes to
             # Claude with the next turn that the agent answers.
             self.notice(f"While you were muted, the other person said: "
@@ -663,7 +706,9 @@ class Conversation:
         # only listened to the turn.
         for text in () if is_unanswered else reply.instructions:
             self._instructions.remove(text)
-        if reply.said_seq is not None:
+        # The latency of a reply counts from the end of a turn, and a
+        # prompted reply answers no turn.
+        if reply.said_seq is not None and not reply.is_prompted:
             self._latency_publish(reply)
         self._playing = None
         self._playback = None

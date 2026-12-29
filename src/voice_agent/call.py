@@ -244,8 +244,13 @@ class Call:
             self.conversation.brief = brief
         if text:
             self.conversation.instruct(text, by)
+        # The agent waits for the answer to an assist request, so the answer
+        # gets a reply at once, after any change of the audio modes.
+        want_reply = bool(text) and assist_id is not None
         if audio is not None:
-            self._audio_set(audio, by, seq)
+            self._audio_set(audio, by, seq, want_reply)
+        elif want_reply:
+            self.conversation.reply_request()
         if debug is not None:
             self.start.settings.debug = debug
             if debug:
@@ -286,20 +291,23 @@ class Call:
                 output_mode=modes[1]), "agent", None)
 
     def _audio_set(self, audio: AudioSettings, by: str,
-                   assist_seq: int | None) -> None:
+                   assist_seq: int | None, want_reply: bool = False) -> None:
         before = self.start.settings.audio
         self.start.settings.audio = audio
         if (audio.input_mode, audio.output_mode) == (before.input_mode,
                                                      before.output_mode):
+            if want_reply:
+                self.conversation.reply_request()
             return
         # A newer change replaces a change that has not taken effect yet.
         if self._audio_task is not None and not self._audio_task.done():
             self._audio_task.cancel()
         self._audio_task = asyncio.create_task(
-            self._audio_apply(before, audio, by, assist_seq))
+            self._audio_apply(before, audio, by, assist_seq, want_reply))
 
     async def _audio_apply(self, before: AudioSettings, audio: AudioSettings,
-                           by: str, assist_seq: int | None) -> None:
+                           by: str, assist_seq: int | None,
+                           want_reply: bool) -> None:
         # The settings already stop the next sentence of a muted agent, so
         # the change takes effect when the sentence that plays has finished.
         if not audio.is_agent_speaking:
@@ -310,6 +318,12 @@ class Call:
         message = mode_message(before, audio)
         if message is not None:
             self.conversation.notice(message)
+        # The agent that gets the call back speaks first, because the other
+        # person may be waiting for the agent.
+        is_handed_back = audio.is_agent_speaking \
+            and not before.is_agent_speaking
+        if want_reply or is_handed_back:
+            self.conversation.reply_request()
 
     @property
     def is_ended(self) -> bool:

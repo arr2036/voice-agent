@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from voice_agent.brief import CallBrief
-from voice_agent.conversation import PREROLL_FRAMES, Conversation
+from voice_agent.conversation import (NOTHING_SAID, PREROLL_FRAMES,
+                                      CallState, Conversation)
 from voice_agent.events import EventBus
 from voice_agent.settings import CallSettings
 from voice_agent.speech import VAD_FRAME_SAMPLES
@@ -127,7 +128,7 @@ def frames_make(pattern: list[tuple[bool, int]]):
 
 
 class ConversationTest(unittest.IsolatedAsyncioTestCase):
-    """Tests of turns."""
+    """Tests of turns and of replies that answer no turn."""
 
     def setUp(self) -> None:
         self._directory = tempfile.TemporaryDirectory()
@@ -156,6 +157,38 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.speech.turn_audio), 1)
         self.assertEqual(len(self.speech.turn_audio[0]),
                          (PREROLL_FRAMES + 20 + 2) * VAD_FRAME_SAMPLES)
+
+    async def test_a_requested_reply_answers_the_instructions(self) -> None:
+        self.conversation.instruct("The table is booked.", "user")
+        self.conversation.reply_request()
+        self.assertIs(self.conversation.state, CallState.SPEAKING)
+        await self.conversation.playback_wait()
+        messages = self.client.requests[0]
+        self.assertEqual(messages[0], {"role": "user",
+                                       "content": NOTHING_SAID})
+        self.assertEqual(messages[1]["role"], "system")
+        self.assertIn("The table is booked.", messages[1]["content"])
+        said = [event for event in self.events.backlog
+                if event["type"] == "said"]
+        self.assertEqual([event["by"] for event in said], ["agent"])
+        self.assertNotIn("latency", self._types())
+        self.assertIs(self.conversation.state, CallState.LISTENING)
+        # The instructions reached Claude, so the next turn has none.
+        self.assertEqual(self.conversation.messages_for("Hello", [])[-1],
+                         {"role": "user", "content": "Hello"})
+
+    async def test_no_reply_without_instructions(self) -> None:
+        self.conversation.reply_request()
+        self.assertIs(self.conversation.state, CallState.LISTENING)
+        self.assertEqual(self.client.requests, [])
+
+    async def test_a_turn_in_progress_carries_the_instructions(self) -> None:
+        # The other person starts speaking, and has not paused yet.
+        await self.conversation.run(frames_make([(True, 5)]))
+        self.conversation.instruct("The table is booked.", "user")
+        self.conversation.reply_request()
+        self.assertIs(self.conversation.state, CallState.LISTENING)
+        self.assertEqual(self.client.requests, [])
 
 
 if __name__ == "__main__":
