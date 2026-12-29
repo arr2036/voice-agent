@@ -87,6 +87,11 @@ END_CALL_CODES = ("completed", "not_completed", "voicemail")
 # person.
 NOTHING_SAID = "(The other person has said nothing since your last reply.)"
 
+# Orpheus delivers the second chunk of a piece up to about 100 ms after the
+# first chunk would finish playing. After an opener, this much extra silence
+# before the first chunk covers that lateness, with a margin for a busy GPU.
+OPENER_GUARD_MS = 150
+
 # The end of a reply that the other person cut off, in the history that
 # Claude reads, so that Claude knows the other person did not hear the rest.
 CUT_MARK = " ..."
@@ -372,18 +377,27 @@ class Reply:
         opener = speech.opener_audio(piece)
         chunks = (_single(opener) if opener is not None
                   else speech.speak_stream(pronunciation_fix(piece), self))
-        # Hold the first chunk of a piece until the second exists. The second
-        # chunk of a streamed piece can arrive after the first has played,
-        # and the gap, even 20 ms, sounds like a piece of a word went missing.
+        # The second chunk of a streamed piece can arrive after the first has
+        # played, and the gap, even 20 ms, sounds like a piece of a word went
+        # missing. So the first chunk of a piece waits until the second
+        # exists. After an opener, the wait would lengthen the silence that
+        # follows the opener, so the first chunk plays at once, behind a
+        # longer pause that covers the late arrival of the second chunk.
+        is_after_opener = self._previous_piece is not None \
+            and speech.opener_audio(self._previous_piece) is not None
         held: np.ndarray | None = None
         async for chunk in chunks:
             if is_first_chunk and self._previous_piece is not None:
-                samples = pause_after(self._previous_piece) * SPEAKING_RATE // 1000
-                chunk = np.concatenate([np.zeros(samples, np.float32), chunk])
-            if is_first_chunk:
+                pause_ms = pause_after(self._previous_piece) \
+                    + (OPENER_GUARD_MS if is_after_opener else 0)
+                chunk = np.concatenate([
+                    np.zeros(pause_ms * SPEAKING_RATE // 1000, np.float32),
+                    chunk])
+            if is_first_chunk and not is_after_opener:
                 held = chunk
                 is_first_chunk = False
                 continue
+            is_first_chunk = False
             if held is not None:
                 await self._chunk_put(piece, held)
                 held = None

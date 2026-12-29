@@ -9,9 +9,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from voice_agent.brief import CallBrief
+from voice_agent.chunker import pause_after
 from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
                                       HANG_UP_PAD_S, INTERRUPT_FRAMES,
-                                      NOTHING_SAID, PAUSE_FRAMES,
+                                      NOTHING_SAID, OPENER_GUARD_MS,
+                                      PAUSE_FRAMES,
                                       PREROLL_FRAMES,
                                       UNFINISHED_FALLBACK_MS, CallState,
                                       Conversation)
@@ -40,9 +42,13 @@ class FakeDetector:
 class FakeSpeech:
     """Records the audio of each turn, and speaks one chunk per piece."""
 
-    opener_words = frozenset()
-
     def __init__(self, heard: str = "") -> None:
+        # Stored openers, by the lower-case text of the opener.
+        self.openers: dict[str, np.ndarray] = {}
+        # Set by a test that holds the second chunk of every streamed piece.
+        # The fake sets `at_second_chunk` when a piece reaches the hold.
+        self.second_chunk_gate: asyncio.Event | None = None
+        self.at_second_chunk = asyncio.Event()
         self.heard = heard
         self.turn_audio: list[np.ndarray] = []
         self.probability = 1.0
@@ -64,16 +70,25 @@ class FakeSpeech:
         """Return the words that the test set."""
         return self.heard
 
-    def opener_audio(self, _piece: str) -> None:
-        """Store no openers."""
-        return None
+    @property
+    def opener_words(self) -> frozenset[str]:
+        """The openers, without punctuation, as the chunker matches them."""
+        return frozenset(key.rstrip(",") for key in self.openers)
+
+    def opener_audio(self, piece: str) -> np.ndarray | None:
+        """Return the stored audio of an opener, or None."""
+        return self.openers.get(piece.strip().lower())
 
     async def speak_stream(self, _text: str, _turn=None):
         """Yield one chunk of silence for the piece."""
         self._pieces += 1
         if self._pieces > 1 and self.later_pieces_gate is not None:
             await self.later_pieces_gate.wait()
-        yield np.zeros(240, dtype=np.float32)
+        yield np.ones(240, dtype=np.float32)
+        if self.second_chunk_gate is not None:
+            self.at_second_chunk.set()
+            await self.second_chunk_gate.wait()
+            yield np.ones(240, dtype=np.float32)
 
     def turn_end(self, _turn) -> None:
         """Release nothing: the fake has no priorities."""
@@ -351,6 +366,44 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_question_ends_the_turn_whatever_the_score(self) -> None:
         silence_ms = await self._silence_before_reply_ms(0.01, "Are you there?")
         self.assertLess(silence_ms, END_MS + FRAME_MS)
+
+    async def _said_wait(self, text: str) -> None:
+        async with asyncio.timeout(5):
+            while not any(event["type"] == "said" and event["text"] == text
+                          for event in self.events.backlog):
+                await self.events.wait(self.events.seq)
+
+    async def test_a_piece_after_an_opener_plays_without_the_hold(self) -> None:
+        speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
+        self.conversation.speaker = speaker
+        self.speech.openers = {"okay,": np.ones(240, dtype=np.float32)}
+        self.speech.second_chunk_gate = asyncio.Event()
+        self.client = FakeClient("Okay, that sounds fine.")
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("Agree.", "user")
+        self.conversation.reply_request()
+        # The second chunk does not exist yet, and the first chunk plays.
+        await self._said_wait("that sounds fine.")
+        pause = (pause_after("Okay,") + OPENER_GUARD_MS) \
+            * SPEAKING_RATE // 1000
+        first_chunk = speaker.chunks[1]
+        self.assertFalse(first_chunk[:pause].any())
+        self.assertTrue(first_chunk[pause:].all())
+        self.speech.second_chunk_gate.set()
+        await self.conversation.playback_wait()
+
+    async def test_a_piece_without_an_opener_waits_for_the_second_chunk(
+            self) -> None:
+        self.speech.second_chunk_gate = asyncio.Event()
+        self.client = FakeClient("That sounds fine.")
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("Agree.", "user")
+        self.conversation.reply_request()
+        await self.speech.at_second_chunk.wait()
+        self.assertNotIn("said", self._types())
+        self.speech.second_chunk_gate.set()
+        await self._said_wait("That sounds fine.")
+        await self.conversation.playback_wait()
 
 
 if __name__ == "__main__":
