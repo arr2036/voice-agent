@@ -210,6 +210,8 @@ class Reply:
             self._mark("heard")
             self.heard_known.set()
             if not self.heard:
+                conversation.debug("heard_nothing", audio_ms=round(
+                    len(audio) * 1000 / HEARING_RATE))
                 return
 
             # 3. A speaker who sounds unfinished gets until the fallback

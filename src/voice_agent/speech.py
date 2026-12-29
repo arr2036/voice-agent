@@ -61,6 +61,11 @@ CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
 OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
            "Yes,", "No,", "Great,", "Got it,")
 
+# Greetings and apologies that open the replies of a phone call, stored the
+# same way. The brief lists only `OPENERS` as acknowledgements, so that the
+# agent does not start every reply with a greeting.
+GREETINGS = ("Hi,", "Hello,", "Hi there,", "Sorry,")
+
 # The speech models pad each clip with silence (Kokoro: about 0.3 s before,
 # 0.5 s after). A word that starts or ends softly, such as the breath of an
 # "h", stays below a loud threshold for up to 0.3 s, so the threshold is low
@@ -182,7 +187,7 @@ class SpeechEngine:
         # that the first reply is as fast as the later replies.
         for _ in self._speak_start("Hello, this is a warm up."):
             pass
-        for opener in OPENERS if self._use_openers else ():
+        for opener in OPENERS + GREETINGS if self._use_openers else ():
             self._openers[_opener_key(opener)] = self._render_whole(opener)
 
     def _render_whole(self, text: str) -> np.ndarray:
