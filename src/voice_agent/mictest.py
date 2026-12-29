@@ -17,24 +17,19 @@ microphone.
 import argparse
 import asyncio
 import faulthandler
-import json
 import secrets
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
-import numpy as np
 from aiohttp import web
-from scipy.io import wavfile
 
-from .audio import LevelMeter, device_find, device_name
+from .call import Call, CallResources
 from .console import CallConsole
-from .conversation import CallState, Conversation
-from .events import EventBus
-from .line import LocalLine, SimulatedLine
+from .line import LineSpec
 from .scenarios import WRONG_NUMBER
-from .speech import DEFAULT_VOICE, HEARING_RATE, SPEAKING_RATE, SpeechEngine
+from .speech import DEFAULT_VOICE, SpeechEngine
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
@@ -44,89 +39,45 @@ DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
 SHUTDOWN_LIMIT_S = 10
 
 
-async def _simulated_call(conversation: Conversation,
-                          line: SimulatedLine) -> None:
-    agent = asyncio.create_task(conversation.run(line.frames()))
-    await line.script_play()
-    conversation.hang_up()
-    await agent
-
-
-async def _live_call(conversation: Conversation, line: LocalLine) -> None:
-    print("Say hello to start. Ctrl-C ends the call.", file=sys.stderr)
-    try:
-        await conversation.run(line.frames())
-    finally:
-        conversation.debug("speaker", underflows=line.underflows)
-        print(f"Speaker dropouts: {line.underflows}", file=sys.stderr)
-
-
 async def _call_run(args: argparse.Namespace) -> None:
-    started = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    call_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     token = secrets.token_urlsafe(16)
-    devices = (device_find(args.mic, "input"),
-               device_find(args.speaker, "output"))
-    device_names = ("simulated caller", "simulated speaker") \
-        if args.simulate else (device_name(devices[0], "input"),
-                               device_name(devices[1], "output"))
-    meter = LevelMeter()
+    spec = LineSpec("simulated" if args.simulate else "local",
+                    microphone=args.mic, speaker=args.speaker,
+                    is_separate=args.separate, is_half_duplex=args.speakers)
     # --check reads the recordings, so --check saves the audio.
     is_audio_saved = args.audio_save or args.check
-    with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
-        print("Loading the speech models...", file=sys.stderr)
-        async with SpeechEngine(voice=args.voice,
-                                openers=not args.no_openers) as speech, \
-                anthropic.AsyncAnthropic(
-                timeout=30.0, http_client=anthropic.DefaultAsyncHttpxClient(
-                    http2=not args.http1)) as client:
-            conversation = Conversation(speech, client, WRONG_NUMBER, events,
-                                        half_duplex=args.speakers)
-            runner = web.AppRunner(app_create(conversation, events, token))
-            await runner.setup()
-            await web.TCPSite(runner, "127.0.0.1", args.port).start()
-            print(f"Live page: http://127.0.0.1:{args.port}/?token={token}\n"
-                  f"Log: {events.log_path}", file=sys.stderr)
-            line = SimulatedLine(conversation.on_speaker_drained, speech,
-                                 events, is_audio_saved) if args.simulate \
-                else LocalLine(conversation.on_speaker_drained, meter, devices,
-                               args.separate, is_audio_saved)
-            try:
-                async with CallConsole(events, meter, device_names), line:
-                    conversation.speaker = line
-                    if args.simulate:
-                        await _simulated_call(conversation, line)
-                    else:
-                        await _live_call(conversation, line)
-            finally:
-                faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
-                if conversation.state is not CallState.ENDED:
-                    conversation.hang_up()
-                await runner.cleanup()
-                if is_audio_saved:
-                    recording_save(conversation.recording, line.heard,
-                                   events.log_path)
-
-
-def recording_save(recording, heard: list[np.ndarray],
-                   log_path: Path) -> None:
-    """Save both sides of the call beside the call log.
-
-    The agent's audio and its pieces go in `.agent.wav` and `.agent.json`.
-    The microphone audio, as the speech detector received the audio, goes in
-    `.them.wav`.
-    """
-    audio_path = log_path.with_suffix(".agent.wav")
-    pieces_path = log_path.with_suffix(".agent.json")
-    heard_path = log_path.with_suffix(".them.wav")
-    wavfile.write(audio_path, SPEAKING_RATE, recording.audio())
-    pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
-    wavfile.write(heard_path, HEARING_RATE,
-                  np.concatenate(heard) if heard
-                  else np.zeros(0, dtype=np.float32))
-    for path in (audio_path, pieces_path, heard_path):
-        path.chmod(0o600)
-    print(f"Agent audio: {audio_path}\nTheir audio: {heard_path}",
-          file=sys.stderr)
+    print("Loading the speech models...", file=sys.stderr)
+    async with SpeechEngine(voice=args.voice,
+                            openers=not args.no_openers) as speech, \
+            anthropic.AsyncAnthropic(
+            timeout=30.0, http_client=anthropic.DefaultAsyncHttpxClient(
+                http2=not args.http1)) as client, \
+            Call(call_id, WRONG_NUMBER, spec,
+                 CallResources(speech, client, DATA_PATH / "calls"),
+                 is_audio_saved) as call:
+        runner = web.AppRunner(app_create(call.conversation, call.events,
+                                          token))
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", args.port).start()
+        print(f"Live page: http://127.0.0.1:{args.port}/?token={token}\n"
+              f"Log: {call.events.log_path}", file=sys.stderr)
+        if not args.simulate:
+            print("Say hello to start. Ctrl-C ends the call.",
+                  file=sys.stderr)
+        try:
+            async with CallConsole(call.events, call.meter, call.line.names):
+                await call.run()
+        finally:
+            faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
+            await runner.cleanup()
+            print(f"Speaker dropouts: {call.line.underflows}",
+                  file=sys.stderr)
+    if is_audio_saved:
+        log_path = call.events.log_path
+        print(f"Agent audio: {log_path.with_suffix('.agent.wav')}\n"
+              f"Their audio: {log_path.with_suffix('.them.wav')}",
+              file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> None:
@@ -164,6 +115,8 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
         asyncio.run(_call_run(args))
     except KeyboardInterrupt:
         pass
+    except LookupError as error:
+        raise SystemExit(f"Exiting, {error}") from error
     faulthandler.cancel_dump_traceback_later()
     if args.check:
         # pylint: disable=import-outside-toplevel

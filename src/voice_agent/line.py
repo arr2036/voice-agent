@@ -8,18 +8,42 @@ the `on_drained` callback that the line was given when the speech queued by
 - `LocalLine`: the microphone and speaker of this computer.
 - `SimulatedLine`: a scripted caller with a test voice, at the pace of a
   real line.
+
+A `LineSpec` names the kind of line and the options of the line, as plain
+data that a client can send, and `line_create()` makes the line.
 """
 
+import asyncio
 import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
 import numpy as np
 
-from .audio import DuplexAudio, LevelMeter, Microphone, Speaker
+from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
+                    device_find, device_name)
 from .events import EventBus
 from .simulate import CallerLine, SimulatedSpeaker
 from .speech import SpeechEngine
+
+
+@dataclass(frozen=True)
+class LineSpec:
+    """Which line a call uses, and the options of the line.
+
+    `kind` is "local" or "simulated". The device names and `is_separate`
+    apply to a local line. A device name matches any device whose name
+    contains the given name, and no name means the system default.
+    `is_half_duplex` means that the microphone hears the speaker, so the
+    agent stops listening while the agent talks.
+    """
+
+    kind: str
+    microphone: str | None = None
+    speaker: str | None = None
+    is_separate: bool = False
+    is_half_duplex: bool = False
 
 
 class AbstractLine(ABC):
@@ -49,6 +73,20 @@ class AbstractLine(ABC):
 
     @abstractmethod
     def _frames(self) -> AsyncIterator[np.ndarray]:
+        raise NotImplementedError()
+
+    async def hang_up_wait(self) -> None:
+        """Return when the other person hangs up.
+
+        A line that cannot tell when the other person leaves, such as the
+        local microphone and speaker, never returns.
+        """
+        await asyncio.get_running_loop().create_future()
+
+    @property
+    @abstractmethod
+    def names(self) -> tuple[str, str]:
+        """Names of the input and of the output, for display."""
         raise NotImplementedError()
 
     @property
@@ -84,12 +122,14 @@ class LocalLine(AbstractLine):
     """
 
     def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
-                 devices: tuple[int | None, int | None], is_separate: bool,
-                 is_audio_kept: bool) -> None:
+                 spec: LineSpec, is_audio_kept: bool) -> None:
         self._on_drained = on_drained
         self._meter = meter
-        self._devices = devices
-        self._is_separate = is_separate
+        # A device name that matches nothing raises LookupError here, before
+        # any audio opens.
+        self._devices = (device_find(spec.microphone, "input"),
+                         device_find(spec.speaker, "output"))
+        self._is_separate = spec.is_separate
 
         self._stack = contextlib.AsyncExitStack()
         self._input: Microphone | DuplexAudio = None
@@ -116,6 +156,11 @@ class LocalLine(AbstractLine):
         return self._input.frames()
 
     @property
+    def names(self) -> tuple[str, str]:
+        return (device_name(self._devices[0], "input"),
+                device_name(self._devices[1], "output"))
+
+    @property
     def is_playing(self) -> bool:
         return self._output.is_playing
 
@@ -133,7 +178,7 @@ class LocalLine(AbstractLine):
 class SimulatedLine(AbstractLine):
     """A scripted caller with a test voice, for a call without a microphone.
 
-    `script_play()` plays the script, and returns after the last turn.
+    The caller hangs up after the last turn of the script.
     """
 
     def __init__(self, on_drained: Callable[[], None], speech: SpeechEngine,
@@ -151,7 +196,11 @@ class SimulatedLine(AbstractLine):
     def _frames(self) -> AsyncIterator[np.ndarray]:
         return self._caller.frames()
 
-    async def script_play(self) -> None:
+    @property
+    def names(self) -> tuple[str, str]:
+        return ("simulated caller", "simulated speaker")
+
+    async def hang_up_wait(self) -> None:
         """Play every turn of the caller's script, then return."""
         await self._caller.play()
 
@@ -169,3 +218,45 @@ class SimulatedLine(AbstractLine):
 
     def clear(self) -> None:
         self._speaker.clear()
+
+
+@dataclass(frozen=True)
+class LineContext:
+    """What a line takes from the call that the line belongs to.
+
+    `on_drained` runs when the queued speech has all played. With
+    `is_audio_kept`, the line keeps the audio of the other person.
+    """
+
+    on_drained: Callable[[], None]
+    meter: LevelMeter
+    speech: SpeechEngine
+    events: EventBus
+    is_audio_kept: bool
+
+
+def _local_create(spec: LineSpec, context: LineContext) -> AbstractLine:
+    return LocalLine(context.on_drained, context.meter, spec,
+                     context.is_audio_kept)
+
+
+def _simulated_create(_spec: LineSpec, context: LineContext) -> AbstractLine:
+    return SimulatedLine(context.on_drained, context.speech, context.events,
+                         context.is_audio_kept)
+
+
+_LINE_CREATE = {"local": _local_create, "simulated": _simulated_create}
+
+LINE_KINDS = tuple(_LINE_CREATE)
+
+
+def line_create(spec: LineSpec, context: LineContext) -> AbstractLine:
+    """Return the line that `spec` describes.
+
+    An unknown kind raises `ValueError`, and a device name that matches no
+    device raises `LookupError`.
+    """
+    if spec.kind not in _LINE_CREATE:
+        raise ValueError(f'Unknown line kind "{spec.kind}". Choose one of: '
+                         f"{', '.join(LINE_KINDS)}")
+    return _LINE_CREATE[spec.kind](spec, context)

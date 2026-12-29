@@ -27,7 +27,8 @@ def device_find(name: str | None, kind: str) -> int | None:
     """Return the index of the first device whose name contains `name`.
 
     `kind` is "input" or "output". With no name, the result is None, which
-    means the system default. A name that matches no device is an error.
+    means the system default. A name that matches no device raises
+    `LookupError`, whose message lists the devices of the kind.
     """
     if name is None:
         return None
@@ -37,8 +38,8 @@ def device_find(name: str | None, kind: str) -> int | None:
             return index
     names = [device["name"] for device in sounddevice.query_devices()
              if device[f"max_{kind}_channels"] > 0]
-    raise SystemExit(f'Exiting, no {kind} device matches "{name}". '
-                     f"Choose one of: {', '.join(names)}")
+    raise LookupError(f'no {kind} device matches "{name}", choose one of: '
+                      f"{', '.join(names)}")
 
 
 def device_name(device: int | None, kind: str) -> str:
