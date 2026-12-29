@@ -1,6 +1,7 @@
 """Tests of the conversation with fakes for the speech models and Claude."""
 
 import asyncio
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -304,6 +305,31 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             seq = self.events.seq
             await self.events.wait(seq)
 
+    async def test_a_turn_that_transcribes_to_nothing_keeps_the_frames(
+            self) -> None:
+        """A pause in the middle of speech does not lose the start of the
+        turn when the start transcribes to nothing."""
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        # 1. The start of a greeting, then a pause too short to end the
+        # turn. The start transcribes to nothing.
+        self.speech.heard = ""
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        await feed.feed([(False, 1)])
+        # 2. The greeting goes on, and the reply at the next pause hears the
+        # whole greeting.
+        self.speech.heard = "Hi, thank you for calling."
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        self.assertGreaterEqual(len(self.speech.turn_audio[-1]),
+                                (10 + PAUSE_FRAMES + 1 + 10)
+                                * VAD_FRAME_SAMPLES)
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
     async def test_noise_that_cuts_off_a_reply_repeats_the_reply(self) -> None:
         self.client = FakeClient("Yes, sleep sounds good. When do you usually go to bed?")
         self.conversation.claude_stream = self.client.stream
@@ -321,10 +347,10 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.conversation.state, CallState.LISTENING)
         await asyncio.gather(*asyncio.all_tasks()
                              - {asyncio.current_task(), run})
-        # 2. The next frame ends the turn of the noise, and the agent says
-        # the reply again.
+        # 2. The silence after the noise ends the turn of the noise, and the
+        # agent says the reply again.
         self.speech.later_pieces_gate.set()
-        await feed.feed([(False, 1)])
+        await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
         await self.conversation.playback_wait()
         self.conversation.stop("user", "completed")
         feed.end()

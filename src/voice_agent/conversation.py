@@ -628,6 +628,12 @@ class Conversation:
     def _turn_end_check(self) -> None:
         reply = self._reply
         if reply.task.done() and not reply.heard:
+            # A pause in the middle of speech can end the audio of a reply
+            # on a part that transcribes to nothing, such as a greeting cut
+            # short. The frames stay until the silence ends the turn, so
+            # that the reply at the next pause hears the whole turn.
+            if self._pause_detector.silence_ms < END_MS:
+                return
             self._reply = None
             self._turn_reset()
             # Noise that cuts off a reply leaves the other person waiting for
