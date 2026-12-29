@@ -208,18 +208,20 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
             await self._rows_wait(pilot, table, 1)
-            # 1. Enter on the dialog presses Cancel, which has the focus.
+            # 1. Escape on the dialog cancels.
             await pilot.press("d")
             await pilot.pause()
             self.assertIsInstance(app.screen, DeleteScreen)
-            await pilot.press("enter")
+            await pilot.press("escape")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, DeleteScreen)
             self.assertTrue(folder.exists())
-            # 2. Delete erases the call, and the row goes.
-            await pilot.press("d")
+            # 2. Delete and then Enter erases the call, because Delete has
+            # the focus, and the row goes.
+            await pilot.press("delete")
             await pilot.pause()
-            await pilot.click("#delete")
+            self.assertIsInstance(app.screen, DeleteScreen)
+            await pilot.press("enter")
             async with asyncio.timeout(5):
                 while table.row_count:
                     await pilot.pause()

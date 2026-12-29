@@ -93,7 +93,7 @@ Claude Code starts calls to telephone numbers, through the MCP server (see [Use 
 
 Pass `--help` after a subcommand for the options of the subcommand.
 
-`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. To start a new call, press `n` on the list. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S. Press `d` to delete the selected ended call, the transcript of the call, and every recording of the call. Because a deleted call cannot be restored, `attach` asks for confirmation before `attach` deletes the call. On a call, press:
+`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. To start a new call, press `n` on the list. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S. Press `d`, Delete, or Backspace to delete the selected ended call, the transcript of the call, and every recording of the call. Because a deleted call cannot be restored, `attach` asks for confirmation before `attach` deletes the call. Press Enter to delete the call, or Escape to keep the call. On a call, press:
 
 | Key | Action |
 |---|---|

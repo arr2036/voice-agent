@@ -64,7 +64,8 @@ class CallSelectScreen(Screen):
     change."""
 
     BINDINGS = [Binding("n", "call_new", "New call"),
-                Binding("d", "call_delete", "Delete call"),
+                Binding("d,delete,backspace", "call_delete", "Delete call",
+                        key_display="d"),
                 Binding("q", "app.quit", "Quit")]
 
     def __init__(self) -> None:
@@ -182,8 +183,8 @@ class CallSelectScreen(Screen):
 
 
 class DeleteScreen(ModalScreen[bool]):
-    """Asks whether to delete a call. Cancel has the focus, so that an
-    Enter pressed by mistake deletes nothing."""
+    """Asks whether to delete a call. Delete has the focus, so that Delete
+    and then Enter deletes the call, and Escape cancels."""
 
     DEFAULT_CSS = """
     DeleteScreen { align: center middle; }
@@ -191,6 +192,7 @@ class DeleteScreen(ModalScreen[bool]):
                               border: thick $error; background: $surface; }
     DeleteScreen Horizontal { height: auto; margin-top: 1;
                               align: right middle; }
+    DeleteScreen #question { width: 100%; }
     DeleteScreen Button { margin-left: 2; }
     """
 
@@ -204,16 +206,19 @@ class DeleteScreen(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         """Lays out the question, and the two buttons."""
         with Vertical():
-            yield Label(f"Delete call {self._call_id} to {self._to}? This "
-                        "erases the transcript and every recording of the "
-                        "call, and cannot be undone.")
+            # A Label takes the width of the text and crops a long
+            # question, and a Static takes the width of the dialog and
+            # wraps the question.
+            yield Static(f"Delete call {self._call_id} to {self._to}? This "
+                         "erases the transcript and every recording of the "
+                         "call, and cannot be undone.", id="question")
             with Horizontal():
                 yield Button("Cancel", id="cancel")
                 yield Button("Delete", id="delete", variant="error")
 
     def on_mount(self) -> None:
-        """Puts the focus on Cancel."""
-        self.query_one("#cancel", Button).focus()
+        """Puts the focus on Delete."""
+        self.query_one("#delete", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Answers with the button."""
