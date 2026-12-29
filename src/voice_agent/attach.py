@@ -60,8 +60,9 @@ _AUDIO_MODES = {"listen_in": ("agent+user", "agent"),
                 "take_over": ("agent+user", "user"),
                 "hand_back": ("agent", "agent")}
 
-# The width at which the goal of a call wraps in the list of calls.
-_GOAL_WIDTH = 40
+# The width at which the goal and the last words of a call wrap in the list
+# of calls.
+_WRAP_WIDTH = 80
 
 # The calls that one request reads while Ctrl-D counts every ended call.
 _DELETE_PAGE = 200
@@ -87,11 +88,13 @@ class CallSelectScreen(Screen):
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
                 # does nothing with Enter, so the screen sees Enter first.
-                Binding("enter", "enter", "Open", show=False,
+                Binding("enter", "enter", "Open", key_display="⏎",
                         priority=True)]
 
     DEFAULT_CSS = """
     CallSelectScreen #calls { height: 1fr; }
+    CallSelectScreen #count { dock: bottom; width: 100%; height: 1;
+                              text-align: right; padding: 0 1; }
     """
 
     def __init__(self) -> None:
@@ -107,7 +110,6 @@ class CallSelectScreen(Screen):
     def compose(self) -> ComposeResult:
         """Lays out the title, the count, the table of calls, and the
         keys."""
-        yield Static("Calls: Enter opens a call", id="title")
         yield Static(id="count")
         yield DataTable(cursor_type="row", id="calls")
         yield Footer()
@@ -117,9 +119,9 @@ class CallSelectScreen(Screen):
         table = self.query_one(DataTable)
         for label in ("call", "state", "to"):
             table.add_column(label)
-        table.add_column("goal", width=_GOAL_WIDTH)
-        for label in ("assist", "last said"):
-            table.add_column(label)
+        table.add_column("goal", width=_WRAP_WIDTH)
+        table.add_column("assist")
+        table.add_column("last said", width=_WRAP_WIDTH)
         # Scrolling to the end of the table loads older calls.
         self.watch(table, "scroll_y", self._scroll_check, init=False)
         # The worker belongs to the screen, and keeps the list up to date
@@ -221,12 +223,12 @@ class CallSelectScreen(Screen):
         cells = (call["call_id"], call["state"], call["to"] or "?",
                  Text(call["goal"] or "?"),
                  str(assist_count) if assist_count else "",
-                 f'{last_said["by"]}: {last_said["text"]}'
-                 if last_said["text"] else "")
+                 Text(f'{last_said["by"]}: {last_said["text"]}'
+                      if last_said["text"] else ""))
         table = self.query_one(DataTable)
         if call_id not in table.rows:
-            # The row takes the height of the goal, wrapped to the width of
-            # the goal column.
+            # The row takes the height of the goal or of the last words,
+            # whichever wraps to more lines.
             table.add_row(*cells, key=call_id, height=None)
             return
         for column, value in zip(table.columns, cells):
