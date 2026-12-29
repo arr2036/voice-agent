@@ -70,6 +70,11 @@ class ChunkerTest(unittest.TestCase):
                                     openers=openers),
                          ["Thank you,", "that helps.", "Bye."])
 
+    def test_the_piece_after_an_opener_can_end_at_a_comma(self) -> None:
+        self.assertEqual(pieces_get("Sure, the number is gone, so we're done.",
+                                    openers=frozenset({"sure"})),
+                         ["Sure,", "the number is gone,", "so we're done."])
+
     def test_an_opener_later_in_the_reply_is_not_cut(self) -> None:
         openers = frozenset({"sure"})
         self.assertEqual(pieces_get("Hi Denise, sure, I can do that.",

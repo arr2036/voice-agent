@@ -50,6 +50,7 @@ class SpeechChunker:
         # An opener such as "Sure," is a whole piece even as a single word,
         # because the speech engine has the audio for an opener ready.
         self._openers = openers
+        self._has_piece = False
         self._buffer = ""
 
     def push(self, text: str) -> list[str]:
@@ -58,6 +59,7 @@ class SpeechChunker:
         self._buffer += text
         while (piece := self._piece_take()) is not None:
             pieces.append(piece)
+            self._has_piece = True
         return pieces
 
     def flush(self) -> list[str]:
@@ -69,8 +71,12 @@ class SpeechChunker:
     def _piece_take(self) -> str | None:
         for words, match in enumerate(_WORD.finditer(self._buffer), start=1):
             text = self._buffer[:match.end()].strip()
-            if self._is_end(match.group().rstrip(), words) \
-                    or self._is_opener(text):
+            # An opener does not use up a clause piece, so that the piece after
+            # an opener can end at a comma too, and renders sooner.
+            if self._is_opener(text):
+                self._buffer = self._buffer[match.end():]
+                return text
+            if self._is_end(match.group().rstrip(), words):
                 piece = self._buffer[:match.end()].strip()
                 self._buffer = self._buffer[match.end():]
                 self._clause_pieces = max(0, self._clause_pieces - 1)
@@ -78,7 +84,8 @@ class SpeechChunker:
         return None
 
     def _is_opener(self, text: str) -> bool:
-        return self._clause_pieces > 0 and text[-1:] == "," \
+        # Only the first piece of a reply can be an opener.
+        return not self._has_piece and text[-1:] == "," \
             and text[:-1].lower() in self._openers
 
     def _is_end(self, word: str, words: int) -> bool:

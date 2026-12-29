@@ -54,7 +54,9 @@ CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
 
 # Short openers, rendered once at start-up. A reply that starts with an opener
 # plays the stored audio at once, while the speech model renders the rest of
-# the reply, so the time to the first sound does not include rendering.
+# the reply, so the time to the first sound does not include rendering. With
+# Orpheus the rest of the reply is often not ready when a short opener ends,
+# so a pause can follow the opener.
 OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
            "Yes,", "No,", "Great,", "Got it,")
 
@@ -83,6 +85,23 @@ def silence_trim(audio: np.ndarray) -> np.ndarray:
 
 def _opener_key(text: str) -> str:
     return text.strip().lower()
+
+
+def models_source_set(is_update: bool) -> None:
+    """Choose where the speech models load from. Call before any model loads.
+
+    By default the models load from the local Hugging Face cache only.
+    Otherwise `huggingface_hub` asks the Hub for the file list of every model
+    on every start, and downloads a new version of a model without asking,
+    which changes the voice or the transcription between two calls.
+    `is_update` allows the requests, to download new versions and any model
+    missing from the cache. An `HF_HUB_OFFLINE` already in the environment
+    takes precedence over the default.
+    """
+    if is_update:
+        os.environ["HF_HUB_OFFLINE"] = "0"
+    else:
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 
 class SpeechEngine:
