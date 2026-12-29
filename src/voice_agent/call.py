@@ -17,6 +17,7 @@ makes one `CallResources` for every call. A call runs in three steps:
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from scipy.io import wavfile
 
 from .audio import LevelMeter
 from .brief import CallBrief
-from .conversation import CallState, Conversation
+from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
 from .events import EventBus
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
@@ -54,6 +55,8 @@ class CallResources:
     client: object
     calls_path: Path
     sip: SipSettings | None = None
+    # A name in `MODELS`.
+    model: str = DEFAULT_MODEL
 
 
 @dataclass
@@ -111,8 +114,10 @@ class Call:
                 audio=dataclasses.asdict(start.settings.audio),
                 debug=start.settings.debug)
             self.conversation = Conversation(
-                self._resources.speech, self._resources.client, start.brief,
-                self.events, start.settings)
+                self._resources.speech, functools.partial(
+                    self._resources.client.beta.messages.stream,
+                    **MODELS[self._resources.model]),
+                start.brief, self.events, start.settings)
             self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
                 self.conversation.on_speaker_drained, self.meter,

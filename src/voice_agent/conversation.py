@@ -26,13 +26,31 @@ from .settings import CallSettings
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
 from .turn import PauseDetector, TurnEvent
 
-# Haiku announced itself as an AI in 8 of 8 openings despite the brief, and
-# Sonnet in none, with the same time to the first word.
-MODEL = "claude-sonnet-5-6"
-EFFORT = "low"
 # If the model refuses, the API runs the same request on a fallback model
 # within the same call, so that the agent does not fall silent.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+# The models that can hold the conversation, by the name that `voice-agent
+# daemon --model` takes, with the request settings of each model.
+MODELS = {
+    # Sonnet 5.5 can turn thinking off, and says the first word sooner than
+    # Sonnet 5.6, which cannot. A refused request falls back to Sonnet 5,
+    # also with thinking off.
+    "sonnet-5-5": {"model": "claude-sonnet-5-5",
+                   "thinking": {"type": "between_tools"},
+                   "output_config": {"effort": "low"},
+                   "betas": [FALLBACK_BETA], "fallbacks": "default"},
+    "sonnet-5-6": {"model": "claude-sonnet-5-6",
+                   "output_config": {"effort": "low"},
+                   "betas": [FALLBACK_BETA], "fallbacks": "default"},
+    # The fastest to the first word, and the weakest at a call that needs
+    # judgement. The API has no fallback for a refusal by Haiku, so a
+    # refused reply leaves the agent silent for the turn.
+    "haiku-5-5": {"model": "claude-haiku-5-5",
+                  "thinking": {"type": "disabled"},
+                  "output_config": {"effort": "low"}},
+}
+DEFAULT_MODEL = "sonnet-5-5"
 FRAME_MS = 1000 * VAD_FRAME_SAMPLES / HEARING_RATE
 SPEECH_THRESHOLD = 0.5
 PAUSE_FRAMES = 2
@@ -279,12 +297,11 @@ class Reply:
             # 5. Stream the reply, and render each piece as the piece arrives.
             chunker = SpeechChunker(
                 openers=conversation.speech.opener_words)
-            async with conversation.client.beta.messages.stream(
-                    model=MODEL, max_tokens=1024, system=conversation.system,
+            async with conversation.claude_stream(
+                    max_tokens=1024, system=conversation.system,
                     messages=conversation.messages_for(self.heard,
                                                        self.instructions),
-                    tools=conversation.tools, output_config={"effort": EFFORT},
-                    betas=[FALLBACK_BETA], fallbacks="default") as stream:
+                    tools=conversation.tools) as stream:
                 async for text in stream.text_stream:
                     self._mark("first_word")
                     conversation.debug("claude_text", text=text,
@@ -379,10 +396,13 @@ class Reply:
 class Conversation:
     """The state of one call, driven by frames of incoming audio."""
 
-    def __init__(self, speech: SpeechEngine, client, brief: CallBrief,
-                 events: EventBus, settings: CallSettings) -> None:
+    def __init__(self, speech: SpeechEngine, claude_stream: Callable,
+                 brief: CallBrief, events: EventBus,
+                 settings: CallSettings) -> None:
         self.speech = speech
-        self.client = client
+        # `client.beta.messages.stream`, with the settings of the model of
+        # the call already given.
+        self.claude_stream = claude_stream
         self._brief = brief
         self._events = events
         self._settings = settings

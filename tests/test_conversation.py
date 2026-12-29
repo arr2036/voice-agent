@@ -132,8 +132,6 @@ class FakeClient:
 
     def __init__(self, text: str) -> None:
         self.requests: list[list[dict]] = []
-        self.beta = SimpleNamespace(
-            messages=SimpleNamespace(stream=self.stream))
         self._text = text
         self.tool_use: SimpleNamespace | None = None
 
@@ -197,7 +195,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.client = FakeClient("Thanks for waiting.")
         self.conversation = Conversation(
-            self.speech, self.client, CallBrief(goal="Book a table."),
+            self.speech, self.client.stream, CallBrief(goal="Book a table."),
             self.events, CallSettings())
         self.conversation.speaker = FakeSpeaker()
 
@@ -278,7 +276,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_noise_that_cuts_off_a_reply_repeats_the_reply(self) -> None:
         self.client = FakeClient("Yes, sleep sounds good. When do you usually go to bed?")
-        self.conversation.client = self.client
+        self.conversation.claude_stream = self.client.stream
         self.speech.later_pieces_gate = asyncio.Event()
         feed = FrameFeed()
         run = asyncio.create_task(self.conversation.run(feed))

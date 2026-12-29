@@ -28,6 +28,7 @@ import anthropic
 
 from .call import Call, CallResources, CallStart, call_summary
 from .config import sip_settings_load
+from .conversation import DEFAULT_MODEL, MODELS
 from .events import time_now
 from .line import line_scheme_check
 from .paths import CALLS_PATH, SOCKET_PATH
@@ -685,7 +686,8 @@ async def _serve(args: argparse.Namespace) -> None:
             http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
             as client:
         registry = CallRegistry(CallResources(speech, client, CALLS_PATH,
-                                              sip_settings_load()),
+                                              sip_settings_load(),
+                                              args.model),
                                 is_notified=not args.no_notify)
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
@@ -711,6 +713,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     parser.add_argument("--voice", default=DEFAULT_VOICE,
                         help="speech model and voice, such as orpheus:leo or "
                              f"chatterbox (default: {DEFAULT_VOICE})")
+    parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL,
+                        help="the Claude model that holds the conversation "
+                             f"(default: {DEFAULT_MODEL})")
     parser.add_argument("--no-openers", action="store_true",
                         help="render every piece, with no stored openers")
     parser.add_argument("--no-notify", action="store_true",
