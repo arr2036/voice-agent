@@ -9,8 +9,8 @@ the `on_drained` callback that the line was given when the speech queued by
 - `SimulatedLine`: a scripted caller with a test voice, at the pace of a
   real line.
 
-A `LineSpec` names the kind of line and the options of the line, as plain
-data that a client can send, and `line_create()` makes the line.
+`line_create()` makes the line that the scheme of a `to` URI names, such as
+`local:`, and configures the line from the audio settings of the call.
 """
 
 import asyncio
@@ -24,26 +24,9 @@ import numpy as np
 from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
                     device_find, device_name)
 from .events import EventBus
+from .settings import AudioSettings, RequestError
 from .simulate import CallerLine, SimulatedSpeaker
 from .speech import SpeechEngine
-
-
-@dataclass(frozen=True)
-class LineSpec:
-    """Which line a call uses, and the options of the line.
-
-    `kind` is "local" or "simulated". The device names and `is_separate`
-    apply to a local line. A device name matches any device whose name
-    contains the given name, and no name means the system default.
-    `is_half_duplex` means that the microphone hears the speaker, so the
-    agent stops listening while the agent talks.
-    """
-
-    kind: str
-    microphone: str | None = None
-    speaker: str | None = None
-    is_separate: bool = False
-    is_half_duplex: bool = False
 
 
 class AbstractLine(ABC):
@@ -117,19 +100,20 @@ class LocalLine(AbstractLine):
 
     By default the microphone and speaker open as one stream, so that a
     Bluetooth headset switches to the call profile once, before any sound
-    plays. `is_separate` opens two streams instead, which keeps the speaker
-    at full quality, for a microphone on another device.
+    plays. `separate_streams` in the audio settings opens two streams
+    instead, which keeps the speaker at full quality, for a microphone on
+    another device.
     """
 
     def __init__(self, on_drained: Callable[[], None], meter: LevelMeter,
-                 spec: LineSpec, is_audio_kept: bool) -> None:
+                 audio: AudioSettings, is_audio_kept: bool) -> None:
         self._on_drained = on_drained
         self._meter = meter
         # A device name that matches nothing raises LookupError here, before
         # any audio opens.
-        self._devices = (device_find(spec.microphone, "input"),
-                         device_find(spec.speaker, "output"))
-        self._is_separate = spec.is_separate
+        self._devices = (device_find(audio.input_device, "input"),
+                         device_find(audio.output_device, "output"))
+        self._is_separate = audio.separate_streams
 
         self._stack = contextlib.AsyncExitStack()
         self._input: Microphone | DuplexAudio = None
@@ -232,31 +216,39 @@ class LineContext:
     meter: LevelMeter
     speech: SpeechEngine
     events: EventBus
+    audio: AudioSettings
     is_audio_kept: bool
 
 
-def _local_create(spec: LineSpec, context: LineContext) -> AbstractLine:
-    return LocalLine(context.on_drained, context.meter, spec,
+def _local_create(context: LineContext) -> AbstractLine:
+    return LocalLine(context.on_drained, context.meter, context.audio,
                      context.is_audio_kept)
 
 
-def _simulated_create(_spec: LineSpec, context: LineContext) -> AbstractLine:
+def _simulated_create(context: LineContext) -> AbstractLine:
     return SimulatedLine(context.on_drained, context.speech, context.events,
                          context.is_audio_kept)
 
 
-_LINE_CREATE = {"local": _local_create, "simulated": _simulated_create}
+def _sip_create(_context: LineContext) -> AbstractLine:
+    raise RequestError("SIP calls are not supported yet")
 
-LINE_KINDS = tuple(_LINE_CREATE)
+
+_LINE_CREATE = {"tel": _sip_create, "sip": _sip_create, "sips": _sip_create,
+                "local": _local_create, "simulated": _simulated_create}
 
 
-def line_create(spec: LineSpec, context: LineContext) -> AbstractLine:
-    """Return the line that `spec` describes.
+def line_create(to: str, context: LineContext) -> AbstractLine:
+    """Return the line that the scheme of the URI `to` names.
 
-    An unknown kind raises `ValueError`, and a device name that matches no
-    device raises `LookupError`.
+    An unknown scheme, or a SIP URI, raises `RequestError`. A device name
+    that matches no device raises `RequestError` too.
     """
-    if spec.kind not in _LINE_CREATE:
-        raise ValueError(f'Unknown line kind "{spec.kind}". Choose one of: '
-                         f"{', '.join(LINE_KINDS)}")
-    return _LINE_CREATE[spec.kind](spec, context)
+    scheme, colon, _ = to.partition(":")
+    if not colon or scheme not in _LINE_CREATE:
+        raise RequestError(f'unknown scheme "{scheme}", choose one of: '
+                           f"{', '.join(_LINE_CREATE)}")
+    try:
+        return _LINE_CREATE[scheme](context)
+    except LookupError as error:
+        raise RequestError(str(error)) from error

@@ -173,6 +173,9 @@ class CallerLine:
                         self._state_wait(events, "listening"), REPLY_TIMEOUT_S):
                     break
             except TimeoutError:
-                self._events.publish("error", text="Simulated caller: no reply")
+                self._events.publish(
+                    "error", code="simulated_no_reply",
+                    text=f"Moving to the next turn, the agent did not reply "
+                         f"within {REPLY_TIMEOUT_S} s")
             await _delay(TURN_GAP_S)
         self._events.unsubscribe(events)

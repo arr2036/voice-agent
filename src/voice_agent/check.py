@@ -86,9 +86,10 @@ def _latest_log() -> Path:
 
 def _log_summary(log_path: Path) -> list[str]:
     events = [json.loads(line) for line in log_path.read_text().splitlines()]
-    replies = [event["first_sound"] for event in events
-               if event["type"] == "timing" and event.get("first_sound")]
-    gaps = [event["ms"] for event in events if event.get("detail") == "gap"]
+    replies = [event["latency_ms"]["first_sound"] for event in events
+               if event["type"] == "latency"]
+    gaps = [event["detail"]["gap_ms"] for event in events
+            if event["type"] == "debug" and event["code"] == "gap"]
     lines = []
     if replies:
         lines.append(f"Replies: {len(replies)}, first sound median "

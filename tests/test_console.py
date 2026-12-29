@@ -56,23 +56,24 @@ class MeterTextTest(unittest.TestCase):
 class EventTextTest(unittest.TestCase):
     """Only the events a person follows the call by get a log line."""
 
-    def test_heard_and_said_show_who_spoke(self) -> None:
-        self.assertEqual(event_text({"type": "heard", "text": "hi"}).plain,
-                         "Them:  hi")
-        self.assertEqual(event_text({"type": "said", "text": "yes"}).plain,
-                         "Agent: yes")
+    def test_said_shows_who_spoke(self) -> None:
+        for by, label in (("other", "Them:  "), ("agent", "Agent: "),
+                          ("user", "You:   ")):
+            line = event_text({"type": "said", "by": by, "text": "hi"})
+            self.assertEqual(line.plain, f"{label}hi")
 
-    def test_a_missing_timing_shows_a_dash(self) -> None:
-        line = event_text({"type": "timing", "time": 1.0,
-                           "first_sound": None, "turn_model": 30,
-                           "transcribe": 80, "waited": 0, "claude": 600,
-                           "speech": 200}).plain
-        self.assertIn("first sound -:", line)
+    def test_a_missing_latency_step_shows_a_dash(self) -> None:
+        line = event_text({"type": "latency", "said_seq": 5, "latency_ms": {
+            "first_sound": 1100, "turn": 30, "transcribe": 80, "wait": 0,
+            "claude": 600, "speech": None}}).plain
+        self.assertIn("first sound 1100 ms", line)
+        self.assertIn("speech -", line)
         self.assertIn("turn 30 ms, transcribe 80 ms, Claude 600 ms", line)
 
     def test_state_and_debug_events_have_no_line(self) -> None:
         self.assertIsNone(event_text({"type": "state", "state": "speaking"}))
-        self.assertIsNone(event_text({"type": "debug", "detail": "gap"}))
+        self.assertIsNone(event_text({"type": "debug", "code": "gap",
+                                      "detail": {}}))
 
 
 class ElapsedTextTest(unittest.TestCase):
@@ -84,7 +85,7 @@ class ElapsedTextTest(unittest.TestCase):
         self.assertEqual(elapsed_text(59.9996).plain, "01:00.000 ")
 
     def test_only_the_time_is_dim(self) -> None:
-        line = log_text({"type": "heard", "text": "hi"}, 1.0)
+        line = log_text({"type": "said", "by": "other", "text": "hi"}, 1.0)
         self.assertEqual(line.plain, "00:01.000 Them:  hi")
         self.assertEqual(str(line.style), "")
         self.assertEqual([str(span.style) for span in line.spans],

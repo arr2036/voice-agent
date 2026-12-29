@@ -48,31 +48,42 @@ def meter_text(label: str, peak: float, device: str,
         ("●" if is_speech else " ", "bold green"), " ", (device, "dim"))
 
 
+# The label and style of each party in the transcript.
+_SPEAKERS = {"other": ("Them:  ", "bold cyan"),
+             "agent": ("Agent: ", "bold magenta"),
+             "user": ("You:   ", "bold green")}
+
+
 def event_text(event: dict) -> Text | None:
     """Return the log line for an event, or None for an event not shown."""
     line = None
     match event["type"]:
-        case "heard":
-            line = Text.assemble(("Them:  ", "bold cyan"), event["text"])
         case "said":
-            line = Text.assemble(("Agent: ", "bold magenta"), event["text"])
-        case "interrupted":
-            line = Text(f"(interrupted after: {event['said']})", "yellow")
-        case "timing":
+            label, style = _SPEAKERS[event["by"]]
+            line = Text.assemble((label, style), event["text"])
+        case "interrupt":
+            line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
+        case "latency":
             ms = {key: "-" if value is None else f"{value} ms"
-                  for key, value in event.items()}
+                  for key, value in event["latency_ms"].items()}
             line = Text(f"  first sound {ms['first_sound']}: "
-                        f"turn {ms['turn_model']}, "
+                        f"turn {ms['turn']}, "
                         f"transcribe {ms['transcribe']}, "
                         f"Claude {ms['claude']}, speech {ms['speech']}",
                         "dim")
-        case "instruction":
-            line = Text(f"Instruction: {event['text']}", "bold yellow")
-        case "hang_up":
-            line = Text(f"Hung up by {event['by']}: {event['reason']}",
-                        "bold")
+        case "assist":
+            line = Text(f"Assist from {event['by']}: {event['text'] or ''}",
+                        "bold yellow")
+        case "audio":
+            modes = event["audio"]
+            line = Text(f"Audio: in {modes['input_mode']}, "
+                        f"out {modes['output_mode']}", "bold yellow")
+        case "stop":
+            line = Text(f"Stopped by {event['by']} ({event['code']}): "
+                        f"{event['reason']}", "bold")
         case "error":
-            line = Text(f"Error: {event['text']}", "bold red")
+            line = Text(f"Error ({event['code']}): {event['text']}",
+                        "bold red")
     return line
 
 
