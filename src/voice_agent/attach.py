@@ -34,7 +34,7 @@ import sounddevice
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import (Button, Checkbox, DataTable, Footer, Input,
                              Label, RichLog, Select, Static, TextArea)
@@ -190,6 +190,14 @@ class FactRow(Horizontal):
         event.stop()
         self.remove()
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter moves from the description to the value, and from the
+        value to the next row. The screen decides what follows the value
+        of the last row."""
+        if "fact-key" in event.input.classes:
+            event.stop()
+            self.query_one(".fact-value", Input).focus()
+
     @property
     def fact(self) -> tuple[str, str]:
         """The description and the value, without surrounding spaces."""
@@ -204,6 +212,7 @@ class NewCallScreen(Screen):
     NewCallScreen VerticalScroll { padding: 0 1; }
     NewCallScreen Label { margin-top: 1; text-style: bold; }
     NewCallScreen #goal { height: 5; }
+    NewCallScreen #facts { height: auto; }
     NewCallScreen FactRow { height: auto; }
     NewCallScreen .fact-key { width: 2fr; }
     NewCallScreen .fact-value { width: 3fr; }
@@ -224,8 +233,9 @@ class NewCallScreen(Screen):
             yield Label("Goal")
             yield TextArea(id="goal")
             yield Label("May give out")
-            yield VerticalScroll(FactRow(), id="facts")
-            yield Button("Add fact", id="fact-add")
+            # The rows grow the form, and the form scrolls, so that every
+            # row stays in sight and the list takes no Tab stop of its own.
+            yield Vertical(FactRow(), id="facts")
             yield Label("Calling for")
             yield Input(placeholder="Leave empty to keep your name private",
                         id="principal")
@@ -246,14 +256,27 @@ class NewCallScreen(Screen):
         """Puts the cursor in the To box."""
         self.query_one("#to", Input).focus()
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Adds a fact for the Add fact button."""
-        if event.button.id == "fact-add":
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter on the value of a fact moves to the next row. On the last
+        row, Enter adds a row, or moves on to Calling for when the row is
+        empty, so that Enter cannot pile up empty rows."""
+        if "fact-value" not in event.input.classes:
+            return
+        rows = list(self.query(FactRow))
+        row = event.input.parent
+        index = rows.index(row)
+        if index + 1 < len(rows):
+            rows[index + 1].query_one(".fact-key", Input).focus()
+        elif row.fact == ("", ""):
+            self.query_one("#principal", Input).focus()
+        else:
             self.action_fact_add()
 
     def action_fact_add(self) -> None:
         """Adds an empty fact, and puts the cursor in the row."""
-        self.query_one("#facts").mount(FactRow(is_focused=True))
+        row = FactRow(is_focused=True)
+        self.query_one("#facts").mount(row)
+        self.call_after_refresh(row.scroll_visible)
 
     def request(self) -> dict:
         """Return the fields of the `start` request that the form holds."""

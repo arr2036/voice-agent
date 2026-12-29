@@ -112,13 +112,24 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(screen, NewCallScreen)
             await pilot.press(*"+1 613 555 0123")
             screen.query_one("#goal", TextArea).text = "Book a table."
+            # Enter moves from the description to the value, and from the
+            # value of the last row to a new row.
             rows = list(screen.query(FactRow))
-            rows[0].query_one(".fact-key", Input).value = "party size"
-            rows[0].query_one(".fact-value", Input).value = "2"
-            await pilot.press("ctrl+a")
+            rows[0].query_one(".fact-key", Input).focus()
+            await pilot.press(*"party size", "enter", "2", "enter")
             await pilot.pause()
             # An empty fact is left out.
+            rows = list(screen.query(FactRow))
+            self.assertEqual(len(rows), 2)
+            # Every row shows in full, below the row before.
+            self.assertEqual(rows[1].region.y,
+                             rows[0].region.y + rows[0].region.height)
+            self.assertIs(app.focused, rows[1].query_one(".fact-key", Input))
+            # Enter on the empty last row moves on, and adds no row.
+            await pilot.press("enter", "enter")
+            await pilot.pause()
             self.assertEqual(len(screen.query(FactRow)), 2)
+            self.assertEqual(app.focused.id, "principal")
             screen.query_one("#debug", Checkbox).value = True
             request = screen.request()
             self.assertEqual(request["to"], "tel:+16135550123")
