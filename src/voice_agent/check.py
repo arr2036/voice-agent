@@ -23,9 +23,9 @@ from num2words import num2words
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
+from .paths import CALLS_PATH
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 
-CALLS_PATH = Path.home() / "Library/Application Support/voice-agent/calls"
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
                 "eight", "nine")
 # Speech recognition writes "oh" for a spoken zero in some numbers.

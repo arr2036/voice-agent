@@ -20,7 +20,6 @@ import faulthandler
 import secrets
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
 import anthropic
 from aiohttp import web
@@ -28,11 +27,11 @@ from aiohttp import web
 from .call import Call, CallResources
 from .console import CallConsole
 from .line import LineSpec
+from .paths import CALLS_PATH
 from .scenarios import WRONG_NUMBER
 from .speech import DEFAULT_VOICE, SpeechEngine
 from .web import app_create
 
-DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
 
 # A call that takes longer than this to shut down prints where every thread
 # is and exits. A thread stuck in the audio driver ignores Ctrl-C.
@@ -54,7 +53,7 @@ async def _call_run(args: argparse.Namespace) -> None:
             timeout=30.0, http_client=anthropic.DefaultAsyncHttpxClient(
                 http2=not args.http1)) as client, \
             Call(call_id, WRONG_NUMBER, spec,
-                 CallResources(speech, client, DATA_PATH / "calls"),
+                 CallResources(speech, client, CALLS_PATH),
                  is_audio_saved) as call:
         runner = web.AppRunner(app_create(call.conversation, call.events,
                                           token))
