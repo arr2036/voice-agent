@@ -1,1 +1,121 @@
 # voice-agent
+
+voice-agent makes telephone calls on your behalf. You give the agent a goal and the facts that the agent may give out, and the agent holds the conversation. Speech recognition and the voice of the agent run on your Mac. Claude decides what the agent says.
+
+You can follow a call as the call happens, steer the agent with text, listen to the call, or take over the call from the agent and then return the call to the agent. Claude Code can start and steer calls through the Model Context Protocol (MCP) server.
+
+## Requirements
+
+- A Mac with Apple silicon. The speech models run on the graphics processor (GPU) of the Mac, through MLX, the machine learning framework of Apple.
+- Python 3.11 or 3.12.
+- The Xcode command line tools, for `voice-agent setup`. Install the Xcode command line tools with `xcode-select --install`.
+- Access to the Claude API.
+- A Session Initiation Protocol (SIP) trunk, for calls to telephone numbers. A SIP trunk is an account with a telephone provider that connects internet calls to the telephone network. Calls through the microphone and speakers of the Mac do not need a SIP trunk.
+
+## Install
+
+Install the package from the private repository:
+
+```sh
+pip install git+ssh://git@github.com/arr2036/voice-agent.git
+```
+
+Then give the voice-agent background service (the daemon) access to Claude:
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+The daemon loads the speech models only from a cache on the Mac, so that a new version of a model cannot change the voice between two calls. Download the models once. The download takes a few minutes:
+
+```sh
+voice-agent --models-update daemon
+```
+
+When the daemon writes `Listening on` and the path of the control socket, press Ctrl-C. Run the same command later to download newer versions of the models.
+
+## Configure the SIP trunk
+
+Write the settings of the SIP trunk to `~/.config/voice-agent/config.ini`:
+
+```ini
+[sip]
+proxy = sip.example.net
+port = 5060
+domain = sip.example.net
+username = 5551234567
+keychain_service = voice_agent_sip
+```
+
+Store the password of the trunk in the macOS keychain, never in `config.ini`. The `security` command below prompts for the password:
+
+```sh
+security add-generic-password -s voice_agent_sip -a 5551234567 -w
+```
+
+The value of `-s` must match `keychain_service`, and the value of `-a` must match `username`.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `proxy` | The host name of the SIP server of the provider. The daemon sends every call to this server over TCP. | None, required |
+| `port` | The TCP port of the SIP server. | 5060 |
+| `domain` | The domain of your SIP account, as in `5551234567@sip.example.net`. | None, required |
+| `username` | The user name of your SIP account. | None, required |
+| `keychain_service` | The keychain item that holds the password. | `voice_agent_sip` |
+| `stun_server` | The Session Traversal Utilities for Network Address Translation (STUN) server, which tells the daemon the public address of the Mac, for the audio of a call. | `stun.l.google.com` |
+| `stun_port` | The port of the STUN server. | 19302 |
+| `ring_timeout_s` | How long a call rings before the daemon gives up, in seconds. | 60 |
+
+Without a `[sip]` section, the daemon refuses calls to `tel:` and `sip:` addresses.
+
+## Run the daemon
+
+The daemon runs every call. To start the daemon each time that you log in, run:
+
+```sh
+voice-agent setup
+```
+
+Because macOS grants access to the microphone to an app, `voice-agent setup` builds `~/Applications/Voice Agent.app` and runs the daemon through the app. On the first call that uses the microphone, macOS asks you to give 'Voice Agent' access to the microphone. The daemon writes the daemon log to `~/Library/Application Support/voice-agent/daemon.log`.
+
+`voice-agent setup --remove` stops the daemon, deletes the app, and deletes the login item. To run the daemon in a terminal instead of at login, run `voice-agent daemon`.
+
+## Commands
+
+Claude Code starts calls to telephone numbers, through the MCP server (see [Use the agent from Claude Code](#use-the-agent-from-claude-code)). The commands below follow and steer calls, and hold practice calls.
+
+| Command | What the command does |
+|---|---|
+| `voice-agent attach` | Choose a call, follow the transcript and the audio levels, and steer the call. |
+| `voice-agent mictest` | Hold a practice call through the microphone and speakers of the Mac. |
+| `voice-agent check` | Transcribe the recorded speech of the agent in a call, to check the voice for mistakes. |
+| `voice-agent mcp` | Run the MCP server, so that Claude Code can start and steer calls. |
+
+Pass `--help` after a subcommand for the options of the subcommand.
+
+In `voice-agent attach`, press Ctrl-P to pause or resume the agent, Ctrl-C to end the call, and Escape to go back to the list of calls.
+
+## Use the agent from Claude Code
+
+Register the MCP server once:
+
+```sh
+claude mcp add --scope user voice-agent -- voice-agent mcp
+```
+
+Claude Code then has the tools `start`, `list`, `wait_for_event`, `assist`, and `stop`. Ask Claude Code to make a call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
+
+## Files
+
+The daemon writes the following files to `~/Library/Application Support/voice-agent`:
+
+- `calls/<call_id>.jsonl` is the call log, with one event per line.
+- `calls/<call_id>.*.wav` are the recordings of a call. The daemon records a call that starts with `audio.save` set to true, or a practice call from `voice-agent mictest --audio-save`.
+- `daemon.log` is the daemon log, when `voice-agent setup` runs the daemon.
+- `daemon.sock` is the control socket, the file through which a program sends commands to the daemon. Only your user account can open the control socket.
+
+[docs/protocol.md](docs/protocol.md) describes the commands of the control socket. Read the protocol description before you write a program that starts or steers calls.
+
+## Conduct
+
+The agent does not volunteer that the agent is an artificial intelligence (AI). When the other person sincerely asks whether the agent is an AI, the agent says that the agent is an AI. Do not use the agent to pretend to be a real person or a real company.
