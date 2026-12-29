@@ -77,7 +77,8 @@ async def _call_run(args: argparse.Namespace) -> None:
     token = secrets.token_urlsafe(16)
     with EventBus(DATA_PATH / "calls" / f"{started}.jsonl") as events:
         print("Loading the speech models...", file=sys.stderr)
-        async with SpeechEngine(voice=args.voice) as speech, \
+        async with SpeechEngine(voice=args.voice,
+                                openers=not args.no_openers) as speech, \
                 anthropic.AsyncAnthropic(
                 timeout=30.0, http_client=anthropic.DefaultAsyncHttpxClient(
                     http2=not args.http1)) as client:
@@ -125,6 +126,8 @@ def main() -> None:
                              f"chatterbox (default: {DEFAULT_VOICE})")
     parser.add_argument("--check", action="store_true",
                         help="check the agent's speech after the call")
+    parser.add_argument("--no-openers", action="store_true",
+                        help="render every piece, with no stored openers")
     parser.add_argument("--mic", metavar="NAME",
                         help="microphone whose name contains NAME")
     parser.add_argument("--speaker", metavar="NAME",

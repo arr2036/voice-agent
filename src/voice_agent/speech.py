@@ -109,12 +109,13 @@ class SpeechEngine:
     """Loads the models, and runs the models off the event loop."""
 
     def __init__(self, stt_model: str = PARAKEET,
-                 voice: str = DEFAULT_VOICE,
+                 voice: str = DEFAULT_VOICE, openers: bool = True,
                  speaks: bool = True) -> None:
         self._stt_model = stt_model
         # Without speech, the engine only hears, which is all a check of a
         # recording needs.
         self._speaks = speaks
+        self._use_openers = openers
         model_name, _, self._voice_name = voice.partition(":")
         if model_name not in VOICES:
             raise SystemExit(f'Exiting, unknown voice "{voice}". Choose one '
@@ -182,7 +183,7 @@ class SpeechEngine:
         # that the first reply is as fast as the later replies.
         for _ in self._speak_start("Hello, this is a warm up."):
             pass
-        for opener in OPENERS:
+        for opener in OPENERS if self._use_openers else ():
             self._openers[_opener_key(opener)] = self._render_whole(opener)
 
     def _render_whole(self, text: str) -> np.ndarray:
