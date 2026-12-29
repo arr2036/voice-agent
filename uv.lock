@@ -2401,6 +2401,7 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "sounddevice" },
+    { name = "soundfile" },
     { name = "spacy" },
     { name = "textual" },
 ]
@@ -2427,6 +2428,7 @@ requires-dist = [
     { name = "rich", specifier = ">=15,<16" },
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "sounddevice", specifier = ">=0.5.6" },
+    { name = "soundfile", specifier = ">=0.13" },
     { name = "spacy", specifier = ">=3.8,<4" },
     { name = "textual", specifier = ">=8,<9" },
 ]

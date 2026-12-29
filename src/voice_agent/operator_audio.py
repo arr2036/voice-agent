@@ -45,7 +45,7 @@ class OperatorAudio:
 
     def __init__(self, line: AbstractLine, speech: SpeechEngine,
                  audio: AudioSettings, duplex,
-                 on_said: Callable[[str], None]) -> None:
+                 on_said: Callable[[str, np.ndarray], None]) -> None:
         self._line = line
         self._speech = speech
         self._audio = audio
@@ -118,7 +118,7 @@ class OperatorAudio:
     async def _turn_transcribe(self, audio: np.ndarray) -> None:
         text = await self._speech.transcribe(audio)
         if text:
-            self._on_said(text)
+            self._on_said(text, audio)
 
 
 def duplex_create(audio: AudioSettings) -> DuplexAudio:

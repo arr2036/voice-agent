@@ -22,6 +22,7 @@ from .brief import CallBrief
 from .chunker import SpeechChunker, pause_after
 from .events import EventBus
 from .pronunciation import pronunciation_fix
+from .recordings import CallRecordings
 from .settings import CallSettings
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
 from .turn import PauseDetector, TurnEvent
@@ -164,76 +165,6 @@ class CallState(StrEnum):
     ENDED = "ended"
 
 
-class AgentRecording:
-    """Everything the agent said, placed at the time that each chunk played.
-
-    Each chunk starts when the chunk before it ends, or when the chunk
-    arrives if the speaker had run out, so that a gap stays as silence. The
-    recording also notes which piece of text each chunk belongs to, so that a
-    check can compare the speech of each piece with the text of the piece.
-    """
-
-    def __init__(self) -> None:
-        self._chunks: list[tuple[float, np.ndarray]] = []
-        self._pieces: list[dict] = []
-        self._end = 0.0
-
-    def add(self, chunk: np.ndarray, now: float, piece: str,
-            said_seq: int) -> None:
-        """Add a chunk of `piece` that the speaker received at time `now`.
-
-        `said_seq` is the `seq` of the `said` event of the piece.
-        """
-        start = max(now, self._end)
-        self._chunks.append((start, chunk))
-        self._end = start + len(chunk) / SPEAKING_RATE
-        if not self._pieces or self._pieces[-1]["piece"] is not piece:
-            self._pieces.append({"piece": piece, "said_seq": said_seq,
-                                 "start": start, "end": 0.0,
-                                 "interrupted": False})
-        self._pieces[-1]["end"] = self._end
-
-    def interrupt(self, now: float) -> tuple[int, int] | None:
-        """Cut the recording at `now`, where the other person cut in.
-
-        Return the `said_seq` of the piece that was cut, and how many
-        milliseconds of the piece played, or None when nothing was playing.
-        """
-        if not self._pieces or self._end <= now:
-            return None
-        piece = self._pieces[-1]
-        piece["interrupted"] = True
-        piece["end"] = now
-        self._end = now
-        return piece["said_seq"], max(0, round((now - piece["start"]) * 1000))
-
-    def pieces(self) -> list[dict]:
-        """Return each piece with its text, the words sent to the speech
-        model, and its start and end in seconds from the first sound."""
-        if not self._chunks:
-            return []
-        origin = self._chunks[0][0]
-        return [{"text": entry["piece"],
-                 "spoken": pronunciation_fix(entry["piece"]),
-                 "start": round(entry["start"] - origin, 3),
-                 "end": round(entry["end"] - origin, 3),
-                 "interrupted": entry["interrupted"]}
-                for entry in self._pieces]
-
-    def audio(self) -> np.ndarray:
-        """Return the recording, with the silence between chunks."""
-        if not self._chunks:
-            return np.zeros(0, dtype=np.float32)
-        origin = self._chunks[0][0]
-        audio = np.zeros(int((self._end - origin) * SPEAKING_RATE) + 1,
-                         dtype=np.float32)
-        for start, chunk in self._chunks:
-            offset = int((start - origin) * SPEAKING_RATE)
-            if offset < len(audio):
-                audio[offset:offset + len(chunk)] = chunk[:len(audio) - offset]
-        return audio
-
-
 class Reply:
     """A reply that starts at a pause, and plays only once the turn ends.
 
@@ -250,6 +181,8 @@ class Reply:
         self._conversation = conversation
         self._loop = asyncio.get_running_loop()
         self.instructions = instructions
+        # The turn of the other person, for the recording of the turn.
+        self.audio = audio
         self.is_prompted = audio is None
         self.times = {"pause": self._loop.time()}
         self.turn_probability: float | None = None
@@ -441,7 +374,8 @@ class Conversation:
         self._spoken: list[str] = []
         self._drained = asyncio.Event()
         self._drained_at = 0.0
-        self._recording = AgentRecording()
+        # Set by the call, which decides whether the call keeps recordings.
+        self.recordings = CallRecordings()
         self._state = CallState.LISTENING
         self._want_reply = False
         # Set by the call, which numbers and publishes each assist request.
@@ -673,7 +607,8 @@ class Conversation:
         loop = asyncio.get_running_loop()
         await reply.heard_known.wait()
         if reply.heard and not reply.is_prompted:
-            self._events.publish("said", by="other", text=reply.heard)
+            seq = self.said_publish("other", reply.heard)
+            self.fragment_write(seq, reply.audio, HEARING_RATE)
         is_cut = False
         item = await reply.chunks.get()
         while item is not None:
@@ -691,11 +626,7 @@ class Conversation:
             # Every piece is published before any of its audio plays, so
             # that the debug events can refer to the piece.
             if not self._spoken or self._spoken[-1] is not piece:
-                self._spoken.append(piece)
-                reply.piece_seq = self._events.publish("said", by="agent",
-                                                       text=piece)
-                if reply.said_seq is None:
-                    reply.said_seq = reply.piece_seq
+                self._piece_start(reply, piece)
             if is_gap:
                 self.debug("gap", said_seq=reply.piece_seq, gap_ms=round(
                     (loop.time() - self._drained_at) * 1000))
@@ -703,7 +634,8 @@ class Conversation:
                        elapsed_ms=arrived_ms)
             reply.times.setdefault("played", loop.time())
             self._drained.clear()
-            self._recording.add(chunk, loop.time(), piece, reply.piece_seq)
+            self.recordings.agent.add(chunk, loop.time(), piece,
+                                      reply.piece_seq)
             self.speaker.write(chunk)
             item = await reply.chunks.get()
         # The task puts the end of the chunks before the task finishes, so
@@ -740,17 +672,49 @@ class Conversation:
             code = "speech_failed"
         self.error(code, f"Dropping the reply, {error!r}")
 
-    @property
-    def recording(self) -> AgentRecording:
-        """Everything the agent said, piece by piece."""
-        return self._recording
-
     def on_speaker_drained(self) -> None:
         """Called by the speaker when the speaker has played every chunk."""
         self._drained_at = asyncio.get_running_loop().time()
         self._drained.set()
 
+    def _piece_start(self, reply: Reply, piece: str) -> None:
+        self._spoken.append(piece)
+        # Every chunk of the piece before has reached the speaker.
+        if reply.piece_seq is not None:
+            self._piece_fragment_write(reply.piece_seq)
+        reply.piece_seq = self.said_publish("agent", piece)
+        if reply.said_seq is None:
+            reply.said_seq = reply.piece_seq
+
+    def said_publish(self, by: str, text: str) -> int:
+        """Publish a `said` event, with the path of the recording of the
+        event when the call keeps recordings, and return the `seq`.
+
+        Write the recording with `fragment_write`.
+        """
+        # `publish` runs without a pause, so the next `seq` is the `seq` of
+        # this event.
+        path = self.recordings.fragment_path(self._events.seq + 1)
+        return self._events.publish("said", by=by, text=text,
+                                    audio_path=None if path is None
+                                    else str(path))
+
+    def fragment_write(self, seq: int, audio: np.ndarray, rate: int) -> None:
+        """Write the recording of the `said` event `seq`, when the call keeps
+        recordings."""
+        path = self.recordings.fragment_path(seq)
+        if path is not None:
+            self.recordings.write(path, audio, rate)
+
+    def _piece_fragment_write(self, said_seq: int) -> None:
+        self.fragment_write(said_seq,
+                            self.recordings.agent.piece_audio(said_seq),
+                            SPEAKING_RATE)
+
     def _finish(self, reply: Reply, interrupted: bool) -> None:
+        # The last piece has played, or the other person cut the piece off.
+        if reply.piece_seq is not None:
+            self._piece_fragment_write(reply.piece_seq)
         said = " ".join(self._spoken)
         # A prompted reply that said nothing leaves the instructions for the
         # next reply.
@@ -805,7 +769,8 @@ class Conversation:
 
     def _interrupt(self) -> None:
         reply = self._playing
-        cut = self._recording.interrupt(asyncio.get_running_loop().time())
+        cut = self.recordings.agent.interrupt(
+            asyncio.get_running_loop().time())
         self.speaker.clear()
         self._playback.cancel()
         reply.task.cancel()

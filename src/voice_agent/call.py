@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.io import wavfile
 
 from .audio import LevelMeter
 from .brief import CallBrief
@@ -33,6 +32,7 @@ from .events import EventBus
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
 from .operator_audio import OperatorAudio, duplex_create
+from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
@@ -103,6 +103,8 @@ class Call:
         self.local_audio_check: Callable[[Call, tuple[str, str]], None] = \
             _local_audio_free
         self._stack = contextlib.AsyncExitStack()
+        self._recordings = CallRecordings(self.events.log_path,
+                                          self.start.settings)
 
     async def __aenter__(self) -> "Call":
         self._stack.enter_context(self.events)
@@ -118,6 +120,7 @@ class Call:
                     self._resources.client.beta.messages.stream,
                     **MODELS[self._resources.model]),
                 start.brief, self.events, start.settings)
+            self.conversation.recordings = self._recordings
             self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
                 self.conversation.on_speaker_drained, self.meter,
@@ -136,8 +139,9 @@ class Call:
             await self._operator_stack.aclose()
             if self.conversation.state is not CallState.ENDED:
                 self.conversation.stop("daemon", "shutdown")
-            if self.start.settings.audio.save:
+            if self._recordings.is_kept:
                 self._recording_save()
+            await self._recordings.wait()
         finally:
             await self._stack.aclose()
             self.closed.set()
@@ -196,8 +200,9 @@ class Call:
             self._operator = None
             await self._operator_stack.aclose()
 
-    def _user_said(self, text: str) -> None:
-        self.events.publish("said", by="user", text=text)
+    def _user_said(self, text: str, audio: np.ndarray) -> None:
+        seq = self.conversation.said_publish("user", text)
+        self.conversation.fragment_write(seq, audio, HEARING_RATE)
         self.conversation.notice(f"The user said to the other person: {text}")
 
     def _levels_publish(self) -> None:
@@ -351,34 +356,31 @@ class Call:
         return seq
 
     def _recording_save(self) -> None:
-        """Save both sides of the call beside the call log.
+        """Save both sides of the whole call beside the call log.
 
-        The agent's audio and its pieces go in `.agent.wav` and
-        `.agent.json`. The audio of the other person, as the speech detector
-        received the audio, goes in `.them.wav`. A line that codes the
-        agent's audio on the way out, such as SIP, also gives `.line.wav`,
-        the audio exactly as the line sent the audio.
+        The agent's audio goes in `.agent.flac`, and the pieces of the audio
+        in `.agent.json`. The audio of the other person, as the speech
+        detector received the audio, goes in `.them.flac`. A line that codes
+        the agent's audio on the way out, such as SIP, also gives
+        `.line.flac`, the audio exactly as the line sent the audio.
         """
-        log_path = self.events.log_path
-        recording = self.conversation.recording
+        recordings = self._recordings
+        recording = recordings.agent
         heard = self.line.heard
-        paths = {suffix: log_path.with_suffix(suffix)
-                 for suffix in (".agent.wav", ".agent.json", ".them.wav")}
-        wavfile.write(paths[".agent.wav"], SPEAKING_RATE, recording.audio())
-        paths[".agent.json"].write_text(
-            json.dumps(recording.pieces(), indent=1))
-        wavfile.write(paths[".them.wav"], HEARING_RATE,
-                      np.concatenate(heard) if heard
-                      else np.zeros(0, dtype=np.float32))
+        recordings.write(recordings.whole_path("agent"), recording.audio(),
+                         SPEAKING_RATE)
+        pieces_path = self.events.log_path.with_suffix(".agent.json")
+        pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
+        pieces_path.chmod(0o600)
+        recordings.write(recordings.whole_path("them"),
+                         np.concatenate(heard) if heard
+                         else np.zeros(0, dtype=np.float32), HEARING_RATE)
         sent = self.line.sent
         if sent is not None:
             rate, chunks = sent
-            paths[".line.wav"] = log_path.with_suffix(".line.wav")
-            wavfile.write(paths[".line.wav"], rate,
-                          np.concatenate(chunks) if chunks
-                          else np.zeros(0, dtype=np.float32))
-        for path in paths.values():
-            path.chmod(0o600)
+            recordings.write(recordings.whole_path("line"),
+                             np.concatenate(chunks) if chunks
+                             else np.zeros(0, dtype=np.float32), rate)
 
 
 def mode_message(before: AudioSettings, after: AudioSettings) -> str | None:

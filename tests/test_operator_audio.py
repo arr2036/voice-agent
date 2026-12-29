@@ -73,10 +73,15 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
 
     async def _run(self, modes: tuple[str, str], frames: list[np.ndarray]):
         said: list[str] = []
+
+        def said_add(text: str, turn: np.ndarray) -> None:
+            # The audio of the turn goes with the text, for the recording.
+            self.assertGreater(len(turn), 0)
+            said.append(text)
+
         line, duplex = FakeLine(), FakeDuplex(frames)
         audio = AudioSettings(input_mode=modes[0], output_mode=modes[1])
-        operator = OperatorAudio(line, FakeSpeech(), audio, duplex,
-                                 said.append)
+        operator = OperatorAudio(line, FakeSpeech(), audio, duplex, said_add)
         async with operator:
             operator.other_hear(LOUD)
             await asyncio.wait_for(duplex.done.wait(), 5)

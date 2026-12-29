@@ -121,9 +121,12 @@ Claude Code then has the tools `start`, `list`, `wait_for_event`, `assist`, and 
 The daemon writes the following files to `~/Library/Application Support/voice-agent`:
 
 - `calls/<call_id>.jsonl` is the call log, with one event per line.
-- `calls/<call_id>.*.wav` are the recordings of a call. The daemon records a call that starts with `audio.save` set to true, or a practice call from `voice-agent mictest --audio-save`.
+- `calls/<call_id>.agent.flac` and `calls/<call_id>.them.flac` are the recordings of the whole call, one file for the agent and one file for the other person. A SIP call also has `calls/<call_id>.line.flac`, the audio exactly as the line sent the audio.
+- `calls/<call_id>/<seq>.flac` is the recording of one thing that a party said, named after the `seq` of the `said` event: the `said` event with `seq` 16 writes `calls/<call_id>/16.flac`.
 - `daemon.log` is the daemon log, when `voice-agent setup` runs the daemon.
 - `daemon.sock` is the control socket, the file through which a program sends commands to the daemon. Only your user account can open the control socket.
+
+The daemon records a call while `audio.save` is true, and records a practice call from `voice-agent mictest --audio-save`. An `assist` command can set `audio.save` during the call.
 
 [docs/protocol.md](docs/protocol.md) describes the commands of the control socket. Read the protocol description before you write a program that starts or steers calls.
 

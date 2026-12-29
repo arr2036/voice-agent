@@ -1,0 +1,168 @@
+"""The recordings of one call, written as FLAC files.
+
+The daemon writes one fragment for each `said` event, named after the `seq`
+of the event, in a folder named after the call. The whole call goes beside
+the call log as well. FLAC at 16 bits keeps the speech whole in a fraction
+of the space of 32-bit WAV files.
+
+Encoding runs on a thread, so that the event loop of the call never waits
+for the disk. The call waits for every write before the call reports that
+the call has closed.
+
+Worked example, for call 20261229T152236Z:
+
+    calls/20261229T152236Z.jsonl         the call log
+    calls/20261229T152236Z.agent.flac    the whole call, agent side
+    calls/20261229T152236Z/25.flac       the fragment of `said` seq 25
+"""
+
+import asyncio
+from pathlib import Path
+
+import numpy as np
+import soundfile
+
+from .pronunciation import pronunciation_fix
+from .settings import CallSettings
+from .speech import SPEAKING_RATE
+
+
+def flac_write(path: Path, audio: np.ndarray, rate: int) -> None:
+    """Write `audio` to `path` as 16-bit FLAC, readable by the user only."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    soundfile.write(path, np.clip(audio, -1.0, 1.0), rate, subtype="PCM_16")
+    path.chmod(0o600)
+
+
+class AgentRecording:
+    """Everything the agent said, placed at the time that each chunk played.
+
+    Each chunk starts when the chunk before it ends, or when the chunk
+    arrives if the speaker had run out, so that a gap stays as silence. The
+    recording also notes which piece of text each chunk belongs to, so that a
+    check can compare the speech of each piece with the text of the piece.
+    """
+
+    def __init__(self) -> None:
+        self._chunks: list[tuple[float, np.ndarray]] = []
+        self._pieces: list[dict] = []
+        self._end = 0.0
+
+    def add(self, chunk: np.ndarray, now: float, piece: str,
+            said_seq: int) -> None:
+        """Add a chunk of `piece` that the speaker received at time `now`.
+
+        `said_seq` is the `seq` of the `said` event of the piece.
+        """
+        start = max(now, self._end)
+        self._chunks.append((start, chunk))
+        self._end = start + len(chunk) / SPEAKING_RATE
+        if not self._pieces or self._pieces[-1]["piece"] is not piece:
+            self._pieces.append({"piece": piece, "said_seq": said_seq,
+                                 "start": start, "end": 0.0,
+                                 "interrupted": False})
+        self._pieces[-1]["end"] = self._end
+
+    def interrupt(self, now: float) -> tuple[int, int] | None:
+        """Cut the recording at `now`, where the other person cut in.
+
+        Return the `said_seq` of the piece that was cut, and how many
+        milliseconds of the piece played, or None when nothing was playing.
+        """
+        if not self._pieces or self._end <= now:
+            return None
+        piece = self._pieces[-1]
+        piece["interrupted"] = True
+        piece["end"] = now
+        self._end = now
+        return piece["said_seq"], max(0, round((now - piece["start"]) * 1000))
+
+    def pieces(self) -> list[dict]:
+        """Return each piece with its text, the words sent to the speech
+        model, and its start and end in seconds from the first sound."""
+        if not self._chunks:
+            return []
+        origin = self._chunks[0][0]
+        return [{"text": entry["piece"],
+                 "spoken": pronunciation_fix(entry["piece"]),
+                 "start": round(entry["start"] - origin, 3),
+                 "end": round(entry["end"] - origin, 3),
+                 "interrupted": entry["interrupted"]}
+                for entry in self._pieces]
+
+    def piece_audio(self, said_seq: int) -> np.ndarray:
+        """Return the audio of one piece, cut where an interruption cut the
+        piece."""
+        entry = next(entry for entry in self._pieces
+                     if entry["said_seq"] == said_seq)
+        audio = np.zeros(int((entry["end"] - entry["start"]) * SPEAKING_RATE),
+                         dtype=np.float32)
+        for start, chunk in self._chunks:
+            if entry["start"] <= start < entry["end"]:
+                offset = int((start - entry["start"]) * SPEAKING_RATE)
+                audio[offset:offset + len(chunk)] = \
+                    chunk[:len(audio) - offset]
+        return audio
+
+    def audio(self) -> np.ndarray:
+        """Return the recording, with the silence between chunks."""
+        if not self._chunks:
+            return np.zeros(0, dtype=np.float32)
+        origin = self._chunks[0][0]
+        audio = np.zeros(int((self._end - origin) * SPEAKING_RATE) + 1,
+                         dtype=np.float32)
+        for start, chunk in self._chunks:
+            offset = int((start - origin) * SPEAKING_RATE)
+            if offset < len(audio):
+                audio[offset:offset + len(chunk)] = chunk[:len(audio) - offset]
+        return audio
+
+
+class CallRecordings:
+    """The recordings of one call: what the agent said, the fragments, and
+    the whole-call files.
+
+    `log_path` is the path of the call log, which names the folder of the
+    fragments and the whole-call files. `assist` can change `audio.save`
+    during the call, so the recordings read `settings` at each write. Without
+    `log_path` and `settings`, nothing is written, and `agent` still keeps
+    what the agent said in memory, which the call needs to find where an
+    interruption cut the agent off.
+    """
+
+    def __init__(self, log_path: Path | None = None,
+                 settings: CallSettings | None = None) -> None:
+        self._log_path = log_path
+        self._settings = settings
+
+        self.agent = AgentRecording()
+        self._writes: set[asyncio.Task] = set()
+
+    @property
+    def is_kept(self) -> bool:
+        """Whether the call writes recordings now."""
+        return self._log_path is not None and self._settings.audio.save
+
+    def fragment_path(self, seq: int) -> Path | None:
+        """Return the path of the fragment of the `said` event `seq`, or None
+        while the call keeps no recordings."""
+        if not self.is_kept:
+            return None
+        return self._log_path.with_suffix("") / f"{seq}.flac"
+
+    def whole_path(self, side: str) -> Path:
+        """Return the path of the whole-call file of `side`, such as
+        "agent"."""
+        return self._log_path.with_suffix(f".{side}.flac")
+
+    def write(self, path: Path, audio: np.ndarray, rate: int) -> None:
+        """Start writing `audio` to `path`, on a thread."""
+        task = asyncio.create_task(
+            asyncio.to_thread(flac_write, path, audio, rate))
+        self._writes.add(task)
+        task.add_done_callback(self._writes.discard)
+
+    async def wait(self) -> None:
+        """Return once every write has finished."""
+        if self._writes:
+            await asyncio.gather(*self._writes)

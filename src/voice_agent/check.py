@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 from num2words import num2words
-from scipy.io import wavfile
+import soundfile
 from scipy.signal import resample_poly
 
 from .paths import CALLS_PATH
@@ -139,7 +139,11 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     pieces_path = log_path.with_suffix(".agent.json")
     if not pieces_path.exists():
         raise SystemExit(f"Exiting, no recording beside {log_path}")
-    rate, audio = wavfile.read(log_path.with_suffix(".agent.wav"))
+    # Calls recorded before the recordings moved to FLAC have WAV files.
+    recording_path = log_path.with_suffix(".agent.flac")
+    if not recording_path.exists():
+        recording_path = log_path.with_suffix(".agent.wav")
+    audio, rate = soundfile.read(recording_path, dtype="float32")
     if rate != SPEAKING_RATE:
         raise SystemExit(f"Exiting, recording is {rate} Hz, not {SPEAKING_RATE}")
     pieces = json.loads(pieces_path.read_text())

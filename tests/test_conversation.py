@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import soundfile
 
 from voice_agent.brief import CallBrief
 from voice_agent.chunker import pause_after
@@ -18,8 +19,9 @@ from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
                                       UNFINISHED_FALLBACK_MS, CallState,
                                       Conversation)
 from voice_agent.events import EventBus
+from voice_agent.recordings import CallRecordings
 from voice_agent.settings import CallSettings
-from voice_agent.speech import SPEAKING_RATE, VAD_FRAME_SAMPLES
+from voice_agent.speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 
 class FakeDetector:
@@ -213,9 +215,10 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.events.__enter__()
         self.speech = FakeSpeech()
         self.client = FakeClient("Thanks for waiting.")
+        self.settings = CallSettings()
         self.conversation = Conversation(
             self.speech, self.client.stream, CallBrief(goal="Book a table."),
-            self.events, CallSettings())
+            self.events, self.settings)
         self.conversation.speaker = FakeSpeaker()
 
     def tearDown(self) -> None:
@@ -404,6 +407,51 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech.second_chunk_gate.set()
         await self._said_wait("That sounds fine.")
         await self.conversation.playback_wait()
+
+
+    async def test_each_said_event_names_a_recording_of_the_event(
+            self) -> None:
+        self.settings.audio.save = True
+        recordings = CallRecordings(self.events.log_path, self.settings)
+        self.conversation.recordings = recordings
+        self.speech.heard = "Hello?"
+        self.client = FakeClient("Hi, this is a test. How are you?")
+        self.conversation.claude_stream = self.client.stream
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        while self.conversation.state is CallState.LISTENING:
+            await feed.feed([(False, 1)])
+        await self.conversation.playback_wait()
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+        await recordings.wait()
+        said = [event for event in self.events.backlog
+                if event["type"] == "said"]
+        self.assertEqual([event["by"] for event in said],
+                         ["other", "agent", "agent"])
+        for event in said:
+            path = Path(event["audio_path"])
+            self.assertEqual(path, recordings.fragment_path(event["seq"]))
+            self.assertTrue(path.exists(), path)
+        # The turn of the other person holds the frames of the turn, up to
+        # the pause. The call starts with speech, so the turn has no quiet
+        # lead-in.
+        turn = soundfile.info(said[0]["audio_path"])
+        self.assertEqual(turn.frames, (10 + PAUSE_FRAMES) * VAD_FRAME_SAMPLES)
+        self.assertEqual(turn.samplerate, HEARING_RATE)
+
+    async def test_a_call_without_recordings_names_no_recording(self) -> None:
+        self.conversation.instruct("Say hello.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        said = [event for event in self.events.backlog
+                if event["type"] == "said"]
+        self.assertTrue(said)
+        self.assertTrue(all(event["audio_path"] is None for event in said))
 
 
 if __name__ == "__main__":

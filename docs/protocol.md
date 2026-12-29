@@ -190,7 +190,7 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
 | `audio.mute_while_speaking` | boolean | When true, the agent stops listening while the agent speaks. Set `mute_while_speaking` when the microphone records the sound from the speaker, for example when the user does not wear headphones. Default: false. |
 | `audio.input_mode` | string | Who hears the other person: `agent`, `user`, or `agent+user`. Default: `agent`. |
 | `audio.output_mode` | string | Whose voice the other person hears: `agent`, `user`, `agent+user`, or `none`. Default: `agent`. |
-| `audio.save` | boolean | When true, the daemon saves both sides of the call as Waveform Audio File Format (WAV) files beside the call log. Default: false. |
+| `audio.save` | boolean | When true, the daemon saves a recording of each `said` event (see `audio_path` in [said](#said)), and saves each side of the whole call as a Free Lossless Audio Codec (FLAC) file beside the call log, for example `calls/<call_id>.agent.flac`. Default: false. |
 | `debug` | boolean | When true, the daemon publishes and logs the diagnostic events `speech` and `debug`. Default: false. |
 
 Every field of `brief` and `audio` is optional, except `brief.goal`. A request can also leave out the whole `audio` object.
@@ -736,7 +736,8 @@ The `said` event records something that a party said.
   "time": "2026-12-29T01:45:25.633Z",
   "seq": 16,
   "by": "agent",
-  "text": "Hi Denise,"
+  "text": "Hi Denise,",
+  "audio_path": "/Users/me/Library/Application Support/voice-agent/calls/20261229T014508Z/16.flac"
 }
 ```
 
@@ -744,12 +745,21 @@ The `said` event records something that a party said.
 |---|---|---|
 | `by` | string | `other`, `agent`, or `user`. |
 | `text` | string | What the party said. |
+| `audio_path` | string or null | The path of the FLAC file that holds the recording of what the party said. The daemon names the file `calls/<call_id>/<seq>.flac`, as in the example above. Null while `audio.save` is false. |
 
 | `by` | Granularity | Source of `text` |
 |---|---|---|
 | `other` | One turn, published when the turn ends | Speech recognition of the audio from the line |
 | `agent` | One piece, a sentence or a clause, published when the piece starts to play | The text that the agent sent to the voice. |
 | `user` | One turn | Speech recognition of the local microphone, during a take-over only |
+
+The file at `audio_path` holds:
+
+| `by` | Audio | When the file exists |
+|---|---|---|
+| `other` | The audio of the turn that speech recognition received, at 16 kHz | Shortly after the event, once the daemon has written the file |
+| `agent` | The piece as the voice rendered the piece, at 24 kHz, ending where the other person interrupted the piece | Once the piece has finished playing, or once the other person has interrupted the piece. Because the daemon publishes the event when the piece starts to play, the file follows the event by about the length of the piece. |
+| `user` | The turn from the local microphone, at 16 kHz | Shortly after the event, once the daemon has written the file |
 
 ### interrupt
 
