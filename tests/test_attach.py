@@ -17,7 +17,8 @@ from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
                                 CallSelectScreen, DeleteScreen,
                                 TranscriptLine, WaitScreen)
 from voice_agent.settings import HEADSET_GAIN_DB_MAX
-from voice_agent.newcall import FactRow, NewCallScreen, to_address
+from voice_agent.newcall import (FactRow, NewCallScreen, start_request,
+                                 to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -144,6 +145,16 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         # A call that an older daemon logged has no gain to change.
         screen._audio["headset_gain_db"] = None
         self.assertFalse(screen.check_action("gain", (-GAIN_STEP_DB,)))
+
+    def test_a_redial_starts_the_same_call(self) -> None:
+        call = ENDED_CALL[0]
+        request = start_request(call)
+        self.assertEqual(request["to"], call["to"])
+        self.assertEqual(request["brief"]["goal"], call["brief"]["goal"])
+        self.assertEqual(request["debug"], call["debug"])
+        # The modes and the gain of the old call are not part of the form,
+        # so the new call starts with the defaults of the daemon.
+        self.assertNotIn("input_mode", request["audio"])
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")

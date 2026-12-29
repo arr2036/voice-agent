@@ -97,6 +97,29 @@ class FactRow(Horizontal):
                 self.query_one(".fact-value", Input).value.strip())
 
 
+# The fields of a `call` event that a new call starts from: the fields that
+# the form for a new call shows.
+_BRIEF_FIELDS = ("goal", "may_give_out", "principal_name",
+                 "agent_request_user_assist")
+_AUDIO_FIELDS = ("input_device", "output_device", "mute_while_speaking",
+                 "save")
+
+
+def start_request(call: dict) -> dict:
+    """Return the fields of a `start` request that starts the call of the
+    `call` event again, with the fields that the form for a new call shows.
+
+    A field that the event does not hold, as in the log of an older daemon,
+    takes the default of the daemon.
+    """
+    return {"to": call["to"],
+            "brief": {name: call["brief"][name] for name in _BRIEF_FIELDS
+                      if name in call["brief"]},
+            "audio": {name: call["audio"][name] for name in _AUDIO_FIELDS
+                      if name in call["audio"]},
+            "debug": call["debug"]}
+
+
 class NewCallScreen(Screen[str | None]):
     """The form for a new call. The fields follow the `start` request.
 

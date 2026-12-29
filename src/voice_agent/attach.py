@@ -31,7 +31,8 @@ Each key shows only while the key would change the call.
 
 On the list of calls, Ctrl-N opens the form for a new call, as Enter does
 on an empty list, and Ctrl-E opens the form filled from the selected call,
-to start the call again. Ctrl-E on a call does the same. Backspace or
+to start the call again. Ctrl-Y starts the selected call again at once,
+with the same details. Ctrl-E and Ctrl-Y on a call do the same. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
 the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
 Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
@@ -61,7 +62,7 @@ from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
-from .newcall import NewCallScreen
+from .newcall import NewCallScreen, start_request
 from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError, DaemonAbsentError
@@ -109,6 +110,7 @@ class CallSelectScreen(Screen):
                         key_display="⌫"),
                 Binding("ctrl+d", "calls_delete", "Delete all"),
                 Binding("ctrl+e", "call_retry", "Retry"),
+                Binding("ctrl+y", "call_redial", "Redial"),
                 Binding("ctrl+c", "call_stop", "Stop call", priority=True),
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
@@ -339,22 +341,32 @@ class CallSelectScreen(Screen):
 
     async def action_call_retry(self) -> None:
         """Opens the form for a new call, filled from the selected call."""
+        call = await self._call_event()
+        if call is not None:
+            self.app.push_screen(NewCallScreen(call), self.app.call_open)
+
+    async def action_call_redial(self) -> None:
+        """Starts the selected call again, with the same details."""
+        call = await self._call_event()
+        if call is not None:
+            await self.app.call_redial(call)
+
+    async def _call_event(self) -> dict | None:
         call_id = self._selected()
         if call_id is None:
-            return
+            return None
         try:
             reply = await self.app.client.request(
                 "wait_for_event", call_id=call_id, seq_pos=0, timeout_s=0,
                 event=["call"])
         except ControlError as error:
             self.notify(str(error), severity="error")
-            return
+            return None
         if not reply["event"]:
             self.notify("The call has no details to start again from",
                         severity="warning")
-            return
-        self.app.push_screen(NewCallScreen(reply["event"][0]),
-                             self.app.call_open)
+            return None
+        return reply["event"][0]
 
     def action_calls_delete(self) -> None:
         """Asks before every ended call is deleted."""
@@ -508,6 +520,7 @@ class CallScreen(Screen):
         Binding("ctrl+r", "replay", "Replay", priority=True),
         Binding("ctrl+r", "replay_stop", "Stop replay", priority=True),
         Binding("ctrl+e", "retry", "Retry", priority=True),
+        Binding("ctrl+y", "redial", "Redial", priority=True),
         Binding("escape", "back", "Calls")]
 
     def __init__(self, call_id: str) -> None:
@@ -754,6 +767,11 @@ class CallScreen(Screen):
         await self._request("assist", audio={
             "headset_gain_db": self._audio["headset_gain_db"] + step_db})
 
+    async def action_redial(self) -> None:
+        """Starts this call again, with the same details."""
+        if self._details:
+            await self.app.call_redial(self._details)
+
     def action_retry(self) -> None:
         """Opens the form for a new call, filled from this call."""
         if self._details:
@@ -862,6 +880,16 @@ class AttachApp(App):
                 self.client = None
                 await self._screens_reset(WaitScreen(reason))
                 await watch.changed()
+
+    async def call_redial(self, call: dict) -> None:
+        """Starts the call of the `call` event again, and opens the new
+        call."""
+        try:
+            reply = await self.client.request("start", **start_request(call))
+        except ControlError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.call_open(reply["call_id"])
 
     def call_open(self, call_id: str | None) -> None:
         """Opens a call that the form for a new call started, if any."""
