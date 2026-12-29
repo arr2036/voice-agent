@@ -25,7 +25,8 @@ Keys on a call:
 Each key shows only while the key would change the call.
 
 On the list of calls, Ctrl-N opens the form for a new call, as Enter does
-on an empty list. Backspace or
+on an empty list, and Ctrl-E opens the form filled from the selected call,
+to start the call again. Ctrl-E on a call does the same. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
 the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
 Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
@@ -40,19 +41,18 @@ import functools
 from asyncio.subprocess import Process
 from pathlib import Path
 
-import sounddevice
 import watchfiles
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import (Button, Checkbox, DataTable, Footer, Input,
-                             Label, Select, Static, TextArea)
+from textual.widgets import Button, DataTable, Footer, Input, Static
 
 from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
+from .newcall import NewCallScreen
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 
@@ -87,6 +87,7 @@ class CallSelectScreen(Screen):
                 Binding("backspace,delete", "call_delete", "Delete call",
                         key_display="⌫"),
                 Binding("ctrl+d", "calls_delete", "Delete all"),
+                Binding("ctrl+e", "call_retry", "Retry"),
                 Binding("ctrl+c", "call_stop", "Stop call", priority=True),
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
@@ -271,7 +272,7 @@ class CallSelectScreen(Screen):
 
     def action_call_new(self) -> None:
         """Opens the form for a new call."""
-        self.app.push_screen(NewCallScreen())
+        self.app.push_screen(NewCallScreen(), self.app.call_open)
 
     def action_call_delete(self) -> None:
         """Asks before the selected call, its transcript, and its recordings
@@ -312,6 +313,25 @@ class CallSelectScreen(Screen):
                                           reason="stopped from the terminal")
         except ControlError as error:
             self.notify(str(error), severity="error")
+
+    async def action_call_retry(self) -> None:
+        """Opens the form for a new call, filled from the selected call."""
+        call_id = self._selected()
+        if call_id is None:
+            return
+        try:
+            reply = await self.app.client.request(
+                "wait_for_event", call_id=call_id, seq_pos=0, timeout_s=0,
+                event=["call"])
+        except ControlError as error:
+            self.notify(str(error), severity="error")
+            return
+        if not reply["event"]:
+            self.notify("The call has no details to start again from",
+                        severity="warning")
+            return
+        self.app.push_screen(NewCallScreen(reply["event"][0]),
+                             self.app.call_open)
 
     def action_calls_delete(self) -> None:
         """Asks before every ended call is deleted."""
@@ -395,180 +415,9 @@ class DeleteScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
-def device_names(kind: str) -> list[str]:
-    """Return the names of the audio devices of `kind`, "input" or
-    "output"."""
-    return [device["name"] for device in sounddevice.query_devices()
-            if device[f"max_{kind}_channels"] > 0]
-
-
-def to_address(text: str) -> str:
-    """Return the `to` of a `start` request for the text of the To box.
-
-    Worked example: "+1 (613) 555-0142" -> "tel:+16135550142". An address
-    with a scheme, such as "sip:alice@example.com", stays as it is.
-    """
-    text = text.strip()
-    if ":" in text:
-        return text
-    return "tel:" + "".join(char for char in text
-                            if char.isdigit() or char == "+")
-
-
-class FactRow(Horizontal):
-    """One fact that the agent may give out: what the fact is, and the
-    value.
-
-    `is_focused` puts the cursor in the first box once the row exists.
-    """
-
-    def __init__(self, is_focused: bool = False) -> None:
-        self._is_focused = is_focused
-        super().__init__()
-
-    def on_mount(self) -> None:
-        """Puts the cursor in the first box, for a row that the user
-        added."""
-        if self._is_focused:
-            self.query_one(".fact-key", Input).focus()
-
-    def compose(self) -> ComposeResult:
-        """Lays out the two boxes and the button that removes the row."""
-        yield Input(placeholder="What it is, such as account number",
-                    classes="fact-key")
-        yield Input(placeholder="Value", classes="fact-value")
-        yield Button("✕", classes="fact-remove")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Removes the row."""
-        event.stop()
-        self.remove()
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Enter moves from the description to the value, and from the
-        value to the next row. The screen decides what follows the value
-        of the last row."""
-        if "fact-key" in event.input.classes:
-            event.stop()
-            self.query_one(".fact-value", Input).focus()
-
-    @property
-    def fact(self) -> tuple[str, str]:
-        """The description and the value, without surrounding spaces."""
-        return (self.query_one(".fact-key", Input).value.strip(),
-                self.query_one(".fact-value", Input).value.strip())
-
-
-class NewCallScreen(Screen):
-    """The form for a new call. The fields follow the `start` request."""
-
-    DEFAULT_CSS = """
-    NewCallScreen VerticalScroll { padding: 0 1; }
-    NewCallScreen Label { margin-top: 1; text-style: bold; }
-    NewCallScreen #goal { height: 5; }
-    NewCallScreen #facts { height: auto; }
-    NewCallScreen FactRow { height: auto; }
-    NewCallScreen .fact-key { width: 2fr; }
-    NewCallScreen .fact-value { width: 3fr; }
-    NewCallScreen .fact-remove { min-width: 5; width: 5; }
-    """
-
-    BINDINGS = [
-        Binding("ctrl+s", "start", "Start the call", priority=True),
-        Binding("ctrl+a", "fact_add", "Add fact", priority=True),
-        Binding("escape", "cancel", "Cancel")]
-
-    def compose(self) -> ComposeResult:
-        """Lays out the fields of the `start` request."""
-        with VerticalScroll():
-            yield Label("To")
-            yield Input(placeholder="+16135550123, or a sip: address",
-                        id="to")
-            yield Label("Goal")
-            yield TextArea(id="goal")
-            yield Label("May give out")
-            # The rows grow the form, and the form scrolls, so that every
-            # row stays in sight and the list takes no Tab stop of its own.
-            yield Vertical(FactRow(), id="facts")
-            yield Label("Calling for")
-            yield Input(placeholder="Leave empty to keep your name private",
-                        id="principal")
-            yield Checkbox("The agent may ask for help", True, id="assist")
-            yield Label("Input device")
-            yield Select([(name, name) for name in device_names("input")],
-                         prompt="System default", id="input-device")
-            yield Label("Output device")
-            yield Select([(name, name) for name in device_names("output")],
-                         prompt="System default", id="output-device")
-            yield Checkbox("Mute the microphone while the agent speaks",
-                           id="mute")
-            yield Checkbox("Save the recordings", True, id="save")
-            yield Checkbox("Debug events", id="debug")
-        yield Footer()
-
-    def on_mount(self) -> None:
-        """Puts the cursor in the To box."""
-        self.query_one("#to", Input).focus()
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Enter on the value of a fact moves to the next row. On the last
-        row, Enter adds a row, or moves on to Calling for when the row is
-        empty, so that Enter cannot pile up empty rows."""
-        if "fact-value" not in event.input.classes:
-            return
-        rows = list(self.query(FactRow))
-        row = event.input.parent
-        index = rows.index(row)
-        if index + 1 < len(rows):
-            rows[index + 1].query_one(".fact-key", Input).focus()
-        elif row.fact == ("", ""):
-            self.query_one("#principal", Input).focus()
-        else:
-            self.action_fact_add()
-
-    def action_fact_add(self) -> None:
-        """Adds an empty fact, and puts the cursor in the row."""
-        row = FactRow(is_focused=True)
-        self.query_one("#facts").mount(row)
-        self.call_after_refresh(row.scroll_visible)
-
-    def request(self) -> dict:
-        """Return the fields of the `start` request that the form holds."""
-        facts = dict(row.fact for row in self.query(FactRow)
-                     if row.fact[0])
-        principal = self.query_one("#principal", Input).value.strip()
-        devices = {name: self.query_one(f"#{name.replace('_', '-')}",
-                                        Select).value
-                   for name in ("input_device", "output_device")}
-        return {
-            "to": to_address(self.query_one("#to", Input).value),
-            "brief": {
-                "goal": self.query_one("#goal", TextArea).text.strip(),
-                "may_give_out": facts,
-                "principal_name": principal or None,
-                "agent_request_user_assist":
-                    self.query_one("#assist", Checkbox).value},
-            "audio": {
-                **{name: None if value is Select.NULL else value
-                   for name, value in devices.items()},
-                "mute_while_speaking": self.query_one("#mute",
-                                                      Checkbox).value,
-                "save": self.query_one("#save", Checkbox).value},
-            "debug": self.query_one("#debug", Checkbox).value}
-
-    async def action_start(self) -> None:
-        """Starts the call, and opens the call in place of the form."""
-        try:
-            reply = await self.app.client.request("start", **self.request())
-        except ControlError as error:
-            self.notify(str(error), severity="error")
-            return
-        self.app.switch_screen(CallScreen(reply["call_id"]))
-
-    def action_cancel(self) -> None:
-        """Goes back to the list of calls without a call."""
-        self.app.pop_screen()
-
+# A line of the guidance box that starts with this presses keys on the phone
+# keypad, as in "#keys 1".
+_KEYS_PREFIX = "#keys"
 
 # The program that plays a recording, on the default output of the Mac.
 PLAYER = ("afplay",)
@@ -625,6 +474,7 @@ class CallScreen(Screen):
         Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
         Binding("ctrl+r", "replay", "Replay", priority=True),
+        Binding("ctrl+e", "retry", "Retry", priority=True),
         Binding("escape", "back", "Calls")]
 
     def __init__(self, call_id: str) -> None:
@@ -835,6 +685,12 @@ class CallScreen(Screen):
         await self._request("assist", audio={"input_mode": input_mode,
                                              "output_mode": output_mode})
 
+    def action_retry(self) -> None:
+        """Opens the form for a new call, filled from this call."""
+        if self._details:
+            self.app.push_screen(NewCallScreen(self._details),
+                                 self.app.call_open)
+
     async def action_stop(self) -> None:
         """Stops the call."""
         await self._request("stop", reason="stopped from the terminal")
@@ -907,6 +763,18 @@ class AttachApp(App):
             self.client = None
             await self._screens_reset(WaitScreen(reason))
             await self._socket_wait()
+
+    def call_open(self, call_id: str | None) -> None:
+        """Opens a call that the form for a new call started, if any."""
+        if call_id is None:
+            return
+        # A call screen sits directly on the list of calls, so that Escape
+        # goes back to the list. A call started from a call, as a retry
+        # does, takes the place of that call.
+        if isinstance(self.screen, CallScreen):
+            self.switch_screen(CallScreen(call_id))
+        else:
+            self.push_screen(CallScreen(call_id))
 
     async def _screens_reset(self, screen: Screen) -> None:
         # Every screen of the old connection goes, with the workers of the

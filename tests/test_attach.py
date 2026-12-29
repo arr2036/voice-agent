@@ -13,8 +13,8 @@ from rich.text import Text
 
 from voice_agent import attach
 from voice_agent.attach import (AttachApp, CallScreen, CallSelectScreen,
-                                DeleteScreen, FactRow, NewCallScreen,
-                                TranscriptLine, WaitScreen, to_address)
+                                DeleteScreen, TranscriptLine, WaitScreen)
+from voice_agent.newcall import FactRow, NewCallScreen, to_address
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -383,6 +383,37 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+c")
             async with asyncio.timeout(5):
                 await call.closed.wait()
+
+    async def test_ctrl_e_fills_the_form_from_the_selected_call(
+            self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            await self._rows_wait(pilot, app.screen.query_one(DataTable), 1)
+            await pilot.press("ctrl+e")
+            await self._screen_wait(pilot, app, NewCallScreen)
+            await pilot.pause()
+            request = app.screen.request()
+            brief = ENDED_CALL[0]["brief"]
+            self.assertEqual(request["to"], ENDED_CALL[0]["to"])
+            self.assertEqual(request["brief"]["goal"], brief["goal"])
+            self.assertEqual(request["brief"]["agent_request_user_assist"],
+                             brief["agent_request_user_assist"])
+
+    async def test_a_retry_from_a_call_goes_back_to_the_list(self) -> None:
+        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallScreen)
+            await pilot.press("ctrl+e")
+            await self._screen_wait(pilot, app, NewCallScreen)
+            # The form starts a call, and the new call takes the place of
+            # the call that the user retried.
+            app.screen.dismiss(ENDED_CALL_ID)
+            await pilot.pause()
+            self.assertEqual([type(screen) for screen in app.screen_stack[1:]],
+                             [CallSelectScreen, CallScreen])
+            await pilot.press("escape")
+            await self._screen_wait(pilot, app, CallSelectScreen)
 
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:
