@@ -63,12 +63,14 @@ CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
 # Orpheus the rest of the reply is often not ready when a short opener ends,
 # so a pause can follow the opener.
 OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
-           "Yes,", "No,", "Great,", "Got it,")
+           "Yes,", "No,", "Great,", "Got it,", "Glad to hear it,",
+           "Good to hear,", "Nice,", "Oh,", "Ah,", "I see,", "Alright,",
+           "Absolutely,", "Fair enough,", "Perfect,")
 
 # Greetings and apologies that open the replies of a phone call, stored the
 # same way. The brief lists only `OPENERS` as acknowledgements, so that the
 # agent does not start every reply with a greeting.
-GREETINGS = ("Hi,", "Hello,", "Hi there,", "Sorry,")
+GREETINGS = ("Hi,", "Hello,", "Hi there,", "Sorry,", "Sorry about that,")
 
 # The speech models pad each clip with silence (Kokoro: about 0.3 s before,
 # 0.5 s after). A word that starts or ends softly, such as the breath of an
