@@ -43,6 +43,11 @@ END_MS = 600
 FALLBACK_MS = 1200
 # Speech must last this long to interrupt the agent, so that a cough does not.
 INTERRUPT_FRAMES = 6
+# The phone of the other person plays the audio some time after the daemon
+# sends the audio, and a hang-up stops the playback. The daemon sends this
+# much silence after the last words of the agent, and hangs up once the
+# silence has gone out.
+HANG_UP_PAD_S = 0.8
 # Audio kept from before an interruption, so that the first words of the
 # interruption are transcribed too.
 PREROLL_FRAMES = 10
@@ -655,6 +660,10 @@ class Conversation:
                 self.on_assist_request(request)
         if reply.end_call is not None and not is_cut:
             code, reason = reply.end_call
+            self._drained.clear()
+            self.speaker.write(np.zeros(int(HANG_UP_PAD_S * SPEAKING_RATE),
+                                        dtype=np.float32))
+            await self._drained.wait()
             self.stop("agent", code, reason)
         self._prompted_reply_check()
 

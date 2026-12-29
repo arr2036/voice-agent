@@ -9,11 +9,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from voice_agent.brief import CallBrief
-from voice_agent.conversation import (NOTHING_SAID, PREROLL_FRAMES,
-                                      CallState, Conversation)
+from voice_agent.conversation import (HANG_UP_PAD_S, NOTHING_SAID,
+                                      PREROLL_FRAMES, CallState,
+                                      Conversation)
 from voice_agent.events import EventBus
 from voice_agent.settings import CallSettings
-from voice_agent.speech import VAD_FRAME_SAMPLES
+from voice_agent.speech import SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 
 class FakeDetector:
@@ -80,11 +81,25 @@ class FakeSpeaker:
         """Drop nothing."""
 
 
+class DrainingSpeaker(FakeSpeaker):
+    """Records each chunk, and reports the speaker drained after each
+    chunk, as a line does once the line has sent the chunk."""
+
+    def __init__(self, on_drained) -> None:
+        self.chunks: list[np.ndarray] = []
+        self._on_drained = on_drained
+
+    def write(self, chunk: np.ndarray) -> None:
+        self.chunks.append(chunk)
+        asyncio.get_running_loop().call_soon(self._on_drained)
+
+
 class FakeStream:
     """One streamed reply from Claude."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, tool_use: SimpleNamespace | None) -> None:
         self._text = text
+        self._tool_use = tool_use
 
     async def __aenter__(self) -> "FakeStream":
         return self
@@ -98,8 +113,11 @@ class FakeStream:
         yield self._text
 
     async def get_final_message(self) -> SimpleNamespace:
-        """Return a reply that used no tool."""
-        return SimpleNamespace(stop_reason="end_turn", content=[])
+        """Return the reply, with the tool call that the test set."""
+        if self._tool_use is None:
+            return SimpleNamespace(stop_reason="end_turn", content=[])
+        return SimpleNamespace(stop_reason="tool_use",
+                               content=[self._tool_use])
 
 
 class FakeClient:
@@ -110,10 +128,11 @@ class FakeClient:
         self.beta = SimpleNamespace(
             messages=SimpleNamespace(stream=self._stream))
         self._text = text
+        self.tool_use: SimpleNamespace | None = None
 
     def _stream(self, **request) -> FakeStream:
         self.requests.append(request["messages"])
-        return FakeStream(self._text)
+        return FakeStream(self._text, self.tool_use)
 
 
 def frames_make(pattern: list[tuple[bool, int]]):
@@ -189,6 +208,24 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.reply_request()
         self.assertIs(self.conversation.state, CallState.LISTENING)
         self.assertEqual(self.client.requests, [])
+
+
+    async def test_the_agent_hangs_up_after_the_silence_goes_out(self) -> None:
+        speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
+        self.conversation.speaker = speaker
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", name="end_call",
+            input={"code": "completed", "reason": "Done."})
+        self.conversation.instruct("Say goodbye.", "user")
+        self.conversation.reply_request()
+        await self.conversation.playback_wait()
+        pad = speaker.chunks[-1]
+        self.assertEqual(len(pad), int(HANG_UP_PAD_S * SPEAKING_RATE))
+        self.assertFalse(pad.any())
+        stop = [event for event in self.events.backlog
+                if event["type"] == "stop"]
+        self.assertEqual([(event["by"], event["code"]) for event in stop],
+                         [("agent", "completed")])
 
 
 if __name__ == "__main__":
