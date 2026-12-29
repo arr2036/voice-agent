@@ -26,7 +26,6 @@ dependencies = [
     "soundfile>=0.13",
     "spacy>=3.8,<4",
     "textual>=8,<9",
-    "watchfiles>=1.0",
 ]
 
 [project.scripts]

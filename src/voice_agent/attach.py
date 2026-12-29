@@ -47,7 +47,6 @@ import time
 from asyncio.subprocess import Process
 from pathlib import Path
 
-import watchfiles
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -58,6 +57,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
+from .folderwatch import FolderWatch
 from .newcall import NewCallScreen
 from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
@@ -809,22 +809,29 @@ class AttachApp(App):
                         group="connection")
 
     async def _connect_run(self) -> None:
+        # The daemon creates the control socket once the daemon listens, so a
+        # change to the folder of the socket is the moment to connect again.
+        # The watch starts before each attempt to connect, so a daemon that
+        # starts after a failed attempt is never missed.
+        self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Each pass of the loop is one connection to the daemon.
         while True:
-            try:
-                async with ControlClient("user", self.socket_path) as client:
-                    self.client = client
-                    await self._screens_reset(CallSelectScreen())
-                    if self._call_id is not None:
-                        await self.push_screen(CallScreen(self._call_id))
-                        self._call_id = None
-                    await client.closed.wait()
-                reason = "The daemon closed the connection."
-            except ControlError as error:
-                reason = f"No daemon answers: {error}."
-            self.client = None
-            await self._screens_reset(WaitScreen(reason))
-            await self._socket_wait()
+            with FolderWatch(self.socket_path.parent) as watch:
+                try:
+                    async with ControlClient("user",
+                                             self.socket_path) as client:
+                        self.client = client
+                        await self._screens_reset(CallSelectScreen())
+                        if self._call_id is not None:
+                            await self.push_screen(CallScreen(self._call_id))
+                            self._call_id = None
+                        await client.closed.wait()
+                    reason = "The daemon closed the connection."
+                except ControlError as error:
+                    reason = f"No daemon answers: {error}."
+                self.client = None
+                await self._screens_reset(WaitScreen(reason))
+                await watch.changed()
 
     def call_open(self, call_id: str | None) -> None:
         """Opens a call that the form for a new call started, if any."""
@@ -844,21 +851,6 @@ class AttachApp(App):
         while len(self.screen_stack) > 1:
             await self.pop_screen()
         await self.push_screen(screen)
-
-    async def _socket_wait(self) -> None:
-        # The daemon creates the control socket once the daemon listens, so
-        # a socket that appears, or a stale socket that the daemon replaces,
-        # is the moment to connect again.
-        # File events name the resolved path, such as /private/var for
-        # /var on macOS, so both sides of the comparison are resolved.
-        socket_path = self.socket_path.resolve()
-        async for changes in watchfiles.awatch(self.socket_path.parent,
-                                               debounce=100):
-            if any(Path(path).resolve() == socket_path
-                   and change in (watchfiles.Change.added,
-                                  watchfiles.Change.modified)
-                   for change, path in changes):
-                return
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> None:
