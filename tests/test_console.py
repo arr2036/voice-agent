@@ -93,3 +93,16 @@ class ElapsedTextTest(unittest.TestCase):
 
     def test_an_event_without_a_line_gives_none(self) -> None:
         self.assertIsNone(log_text({"type": "state", "state": "ended"}, 1.0))
+
+
+class AssistTextTest(unittest.TestCase):
+    """An assist line shows the guidance, or what the assist changed."""
+
+    def test_guidance_or_the_changed_settings(self) -> None:
+        base = {"type": "assist", "by": "user", "assist_id": None,
+                "text": None, "brief": None, "audio": None, "debug": None}
+        self.assertEqual(event_text({**base, "text": "Be quick."}).plain,
+                         "Assist from user: Be quick.")
+        self.assertEqual(
+            event_text({**base, "audio": {"output_mode": "none"}}).plain,
+            "Assist from user: changes audio")

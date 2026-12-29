@@ -71,7 +71,12 @@ def event_text(event: dict) -> Text | None:
                         f"Claude {ms['claude']}, speech {ms['speech']}",
                         "dim")
         case "assist":
-            line = Text(f"Assist from {event['by']}: {event['text'] or ''}",
+            # An assist without guidance changes settings, so the line names
+            # what changed.
+            changed = ", ".join(name for name in ("brief", "audio", "debug")
+                                if event.get(name) is not None)
+            line = Text(f"Assist from {event['by']}: "
+                        f"{event['text'] or f'changes {changed}'}",
                         "bold yellow")
         case "audio":
             modes = event["audio"]

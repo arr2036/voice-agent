@@ -23,6 +23,7 @@ dependencies = [
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
     "spacy>=3.8,<4",
+    "textual>=8,<9",
 ]
 
 [project.scripts]
