@@ -12,8 +12,8 @@ from textual.widgets import Checkbox, DataTable, Input, TextArea
 from rich.text import Text
 
 from voice_agent import attach
-from voice_agent.attach import (AttachApp, CallScreen, FactRow, NewCallScreen,
-                                TranscriptLine, to_address)
+from voice_agent.attach import (AttachApp, CallScreen, DeleteScreen, FactRow,
+                                NewCallScreen, TranscriptLine, to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -197,6 +197,45 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(missing.has_class("-playing"))
             self.assertTrue(any("not written yet" in notification.message
                                 for notification in app._notifications))
+
+    async def test_d_deletes_an_ended_call_once_confirmed(self) -> None:
+        folder = Path(self._folder.name) / ENDED_CALL_ID
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            table = app.screen.query_one(DataTable)
+            await self._rows_wait(pilot, table, 1)
+            # 1. Enter on the dialog presses Cancel, which has the focus.
+            await pilot.press("d")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, DeleteScreen)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, DeleteScreen)
+            self.assertTrue(folder.exists())
+            # 2. Delete erases the call, and the row goes.
+            await pilot.press("d")
+            await pilot.pause()
+            await pilot.click("#delete")
+            async with asyncio.timeout(5):
+                while table.row_count:
+                    await pilot.pause()
+            self.assertFalse(folder.exists())
+
+    async def test_d_refuses_a_running_call(self) -> None:
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(notifications=True) as pilot:
+            table = app.screen.query_one(DataTable)
+            await self._rows_wait(pilot, table, 2)
+            # The running call is first, under the cursor.
+            await pilot.press("d")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, DeleteScreen)
+            self.assertTrue(any("Stop the call" in notification.message
+                                for notification in app._notifications))
+        call.end()
+        await call.closed.wait()
 
     @staticmethod
     async def _screen_workers_wait(screen) -> None:

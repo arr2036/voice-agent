@@ -9,6 +9,7 @@ the errors of every command.
 import asyncio
 import functools
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -201,6 +202,61 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 await client.request("unsubscribe")
         call.end()
         await call.closed.wait()
+
+    async def test_the_user_deletes_an_ended_call(self) -> None:
+        folder = Path(self._folder.name) / ENDED_CALL_ID
+        (folder / "16.flac").write_bytes(b"")
+        async with self._client("user") as client:
+            reply = await client.request("delete", call_id=ENDED_CALL_ID)
+            self.assertEqual(reply["path"], str(folder))
+            self.assertFalse(folder.exists())
+            # Nothing of the call is left, not even the folder that the
+            # erase works in.
+            self.assertEqual(list(Path(self._folder.name).glob("*")),
+                             [self.socket_path])
+            self.assertEqual((await client.request("list"))["call"], [])
+            with self.assertRaisesRegex(ControlError, "unknown call"):
+                await client.request("delete", call_id=ENDED_CALL_ID)
+
+    async def test_only_the_user_deletes_and_only_an_ended_call(self) -> None:
+        async with self._client("claude") as client:
+            with self.assertRaisesRegex(ControlError, "only the user"):
+                await client.request("delete", call_id=ENDED_CALL_ID)
+        call = FakeCall("20261229T150000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        async with self._client("user") as client:
+            with self.assertRaisesRegex(ControlError, "is running"):
+                await client.request("delete", call_id=call.call_id)
+            # A call ID that is not of the form that the daemon creates
+            # names no folder, whatever the ID holds.
+            for call_id in ("../calls", ENDED_CALL_ID + "/../x", ".", ""):
+                with self.assertRaises(ControlError):
+                    await client.request("delete", call_id=call_id)
+        self.assertTrue((Path(self._folder.name) / ENDED_CALL_ID).exists())
+        call.end()
+        await call.closed.wait()
+
+    async def test_delete_moves_a_symlink_and_leaves_the_target(self) -> None:
+        folder = Path(self._folder.name)
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        (outside / "keep.txt").write_text("keep")
+        call_id = "20261229T170000Z"
+        (folder / call_id).symlink_to(outside, target_is_directory=True)
+        async with self._client("user") as client:
+            await client.request("delete", call_id=call_id)
+        self.assertFalse((folder / call_id).is_symlink())
+        self.assertEqual((outside / "keep.txt").read_text(), "keep")
+
+    async def test_a_follower_hears_of_a_deletion(self) -> None:
+        connection = await self._connect()
+        await connection.send("subscribe")
+        await connection.read()
+        async with self._client("user") as client:
+            await client.request("delete", call_id=ENDED_CALL_ID)
+        self.assertEqual(await connection.read(),
+                         {"call_id": ENDED_CALL_ID, "deleted": True})
+        connection.close()
 
     def test_flat_files_move_into_the_folder_of_the_call(self) -> None:
         folder = Path(self._folder.name)

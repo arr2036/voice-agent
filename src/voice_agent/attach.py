@@ -20,7 +20,8 @@ Keys on a call:
 
 Each key shows only while the key would change the call.
 
-On the list of calls, `n` opens the form for a new call. Ctrl-S on the form
+On the list of calls, `n` opens the form for a new call, and `d` deletes
+the selected call, its transcript, and its recordings, once confirmed. Ctrl-S on the form
 starts the call and opens the call, and Escape goes back to the list.
 
 `voice-agent attach <call_id>` opens the call directly.
@@ -29,6 +30,7 @@ starts the call and opens the call, and Escape goes back to the list.
 import argparse
 import asyncio
 import contextlib
+import functools
 from asyncio.subprocess import Process
 from pathlib import Path
 
@@ -37,7 +39,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (Button, Checkbox, DataTable, Footer, Input,
                              Label, Select, Static, TextArea)
 
@@ -62,6 +64,7 @@ class CallSelectScreen(Screen):
     change."""
 
     BINDINGS = [Binding("n", "call_new", "New call"),
+                Binding("d", "call_delete", "Delete call"),
                 Binding("q", "app.quit", "Quit")]
 
     def __init__(self) -> None:
@@ -98,9 +101,12 @@ class CallSelectScreen(Screen):
             # 2. Each event updates the entry of the call, and a `call`
             # event adds a call that started after the list.
             async for message in messages:
+                call_id = message["call_id"]
+                if message.get("deleted"):
+                    self._row_remove(call_id)
+                    continue
                 if "event" not in message:
                     continue
-                call_id = message["call_id"]
                 is_new = call_id not in self._summaries
                 if is_new:
                     self._summaries[call_id] = CallSummary(call_id)
@@ -124,6 +130,12 @@ class CallSelectScreen(Screen):
         for column, value in zip(table.columns, cells):
             table.update_cell(call_id, column, value)
 
+    def _row_remove(self, call_id: str) -> None:
+        self._summaries.pop(call_id, None)
+        table = self.query_one(DataTable)
+        if call_id in table.rows:
+            table.remove_row(call_id)
+
     def _rows_sort(self) -> None:
         # Running calls first, then the newest first. A call ID is the start
         # time, so the IDs sort by start time.
@@ -141,6 +153,75 @@ class CallSelectScreen(Screen):
     def action_call_new(self) -> None:
         """Opens the form for a new call."""
         self.app.push_screen(NewCallScreen())
+
+    def action_call_delete(self) -> None:
+        """Asks before the selected call, its transcript, and its recordings
+        are deleted."""
+        table = self.query_one(DataTable)
+        if table.row_count == 0:
+            return
+        call_id = table.coordinate_to_cell_key(table.cursor_coordinate) \
+            .row_key.value
+        call = self._summaries[call_id].entry
+        if call["state"] != "ended":
+            self.notify("Stop the call before you delete the call",
+                        severity="warning")
+            return
+        self.app.push_screen(
+            DeleteScreen(call_id, call["to"] or "?"),
+            functools.partial(self._call_delete, call_id))
+
+    async def _call_delete(self, call_id: str, is_confirmed: bool) -> None:
+        if not is_confirmed:
+            return
+        # The row goes when the daemon reports the deletion to every list.
+        try:
+            await self.app.client.request("delete", call_id=call_id)
+        except ControlError as error:
+            self.notify(str(error), severity="error")
+
+
+class DeleteScreen(ModalScreen[bool]):
+    """Asks whether to delete a call. Cancel has the focus, so that an
+    Enter pressed by mistake deletes nothing."""
+
+    DEFAULT_CSS = """
+    DeleteScreen { align: center middle; }
+    DeleteScreen > Vertical { width: 64; height: auto; padding: 1 2;
+                              border: thick $error; background: $surface; }
+    DeleteScreen Horizontal { height: auto; margin-top: 1;
+                              align: right middle; }
+    DeleteScreen Button { margin-left: 2; }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, call_id: str, to: str) -> None:
+        self._call_id = call_id
+        self._to = to
+        super().__init__()
+
+    def compose(self) -> ComposeResult:
+        """Lays out the question, and the two buttons."""
+        with Vertical():
+            yield Label(f"Delete call {self._call_id} to {self._to}? This "
+                        "erases the transcript and every recording of the "
+                        "call, and cannot be undone.")
+            with Horizontal():
+                yield Button("Cancel", id="cancel")
+                yield Button("Delete", id="delete", variant="error")
+
+    def on_mount(self) -> None:
+        """Puts the focus on Cancel."""
+        self.query_one("#cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Answers with the button."""
+        self.dismiss(event.button.id == "delete")
+
+    def action_cancel(self) -> None:
+        """Answers no."""
+        self.dismiss(False)
 
 
 def device_names(kind: str) -> list[str]:

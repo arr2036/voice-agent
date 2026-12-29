@@ -20,7 +20,10 @@ import logging
 import math
 import os
 import re
+import secrets
+import shutil
 import signal
+import stat
 import sys
 from datetime import datetime, timezone
 from importlib.metadata import version
@@ -65,12 +68,40 @@ def _db(peak: float) -> float:
     return 20 * math.log10(peak) if peak > 0 else -math.inf
 
 
+# The start of the name that the folder of a deleted call takes until the
+# folder is erased.
+_TRASH_PREFIX = ".deleting-"
+
 # A file of a call from before each call had a folder: the call ID, and the
 # name of the file in the folder of the call. Worked example:
 # 20261229T014508Z.agent.wav -> 20261229T014508Z/agent.wav
 _FLAT_FILE = re.compile(r"(?P<call_id>\d{8}T\d{6}Z(?:-\d+)?)\."
                         r"(?P<name>jsonl|agent\.json|(?:agent|them|line)"
                         r"\.(?:wav|flac))")
+
+
+def _calls_folder_open(calls_path) -> int:
+    """Open the folder of the calls, refusing a symlink in its place, and
+    return the descriptor. Paths relative to the descriptor cannot be
+    redirected by a change to the path of the folder."""
+    return os.open(calls_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def _trash_erase(calls_path, name: str) -> None:
+    """Erase a trash folder of the calls folder, without following any
+    symlink inside the trash folder."""
+    folder = _calls_folder_open(calls_path)
+    try:
+        # A symlink in place of the folder of a call is removed, and the
+        # target stays. `rmtree` refuses a symlink, so a symlink that
+        # replaces a folder after this check cannot steer the erase.
+        mode = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode):
+            os.unlink(name, dir_fd=folder)
+        else:
+            shutil.rmtree(name, dir_fd=folder)
+    finally:
+        os.close(folder)
 
 
 class CallRegistry:
@@ -132,7 +163,7 @@ class CallRegistry:
         await stack.enter_async_context(call)
         self._calls[call.call_id] = call
         for queue in self._start_queues:
-            queue.put_nowait(call)
+            queue.put_nowait(("start", call))
         task = asyncio.create_task(self._call_run(call, stack))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -203,15 +234,68 @@ class CallRegistry:
                                    f"{other.call_id}")
 
     def starts_subscribe(self) -> tuple[asyncio.Queue, list[Call]]:
-        """Return a queue that gets each call that starts from now on, and
-        the calls that run now."""
+        """Return a queue of the changes to the calls from now on, and the
+        calls that run now.
+
+        The queue gets ("start", call) for each call that starts, and
+        ("deleted", call_id) for each call that the user deletes.
+        """
         queue: asyncio.Queue = asyncio.Queue()
         self._start_queues.add(queue)
         return queue, list(self._calls.values())
 
+    @property
+    def calls_path(self):
+        """The folder of the call logs and the recordings."""
+        return self._resources.calls_path
+
     def starts_unsubscribe(self, queue: asyncio.Queue) -> None:
         """Stop putting new calls on a queue from `starts_subscribe`."""
         self._start_queues.discard(queue)
+
+    def delete(self, call_id: str) -> str:
+        """Move the folder of an ended call out of sight, and return the
+        name that the folder takes.
+
+        Erase the trash folder with `trash_erase`. The steps below run
+        without a pause in the event loop, so no task of the daemon can
+        start, open, or subscribe to the call between the check and the
+        moves. See the numbered steps.
+        """
+        # 1. Only a call ID of the form that the daemon creates names a
+        # folder, so no part of the request becomes a path, such as "../x".
+        if not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id):
+            raise RequestError(f'unknown call "{call_id}"')
+        if call_id in self._calls:
+            raise RequestError(f'call "{call_id}" is running, stop the call '
+                               "first")
+        # 2. One rename, relative to the descriptor of the calls folder,
+        # takes the whole folder of the call out of sight. A rename moves the
+        # name itself and never follows a symlink, so a symlink in place of
+        # the folder moves, and the target of the symlink stays.
+        trash = f"{_TRASH_PREFIX}{call_id}-{secrets.token_hex(8)}"
+        folder = _calls_folder_open(self._resources.calls_path)
+        try:
+            os.rename(call_id, trash, src_dir_fd=folder, dst_dir_fd=folder)
+        except FileNotFoundError as error:
+            raise RequestError(f'unknown call "{call_id}"') from error
+        finally:
+            os.close(folder)
+        # 3. A client that follows every call drops the call.
+        for queue in self._start_queues:
+            queue.put_nowait(("deleted", call_id))
+        return trash
+
+    async def trash_erase(self, trash: str) -> None:
+        """Erase a folder that `delete` moved, on a thread."""
+        await asyncio.to_thread(_trash_erase, self._resources.calls_path,
+                                trash)
+
+    async def trash_erase_left(self) -> None:
+        """Erase the folders that a daemon left when the daemon stopped in
+        the middle of a deletion."""
+        for path in self._resources.calls_path.glob(f"{_TRASH_PREFIX}*"):
+            await self.trash_erase(path.name)
 
     def flat_files_move(self) -> None:
         """Move the files of each call from before each call had a folder
@@ -265,7 +349,8 @@ class CallRegistry:
                    for call_id, call in sorted(self._calls.items(),
                                                reverse=True)]
         if include_ended:
-            # Only a folder named after a call ID holds a call.
+            # The folder of a deleted call, waiting to be erased, has a name
+            # that is no call ID.
             call_ids = sorted(
                 (path.parent.name for path in self._resources.calls_path
                  .glob(f"*/{CALL_LOG_NAME}")
@@ -417,7 +502,7 @@ class ClientConnection:
             "ping": self._ping, "start": self._start, "list": self._list,
             "subscribe": self._subscribe, "unsubscribe": self._unsubscribe,
             "wait_for_event": self._wait_for_event, "assist": self._assist,
-            "stop": self._stop}
+            "stop": self._stop, "delete": self._delete}
 
     async def run(self) -> None:
         """Serve the client until the client disconnects."""
@@ -503,6 +588,17 @@ class ClientConnection:
         call = self._registry.start(request, self._party)
         await self._registry.run(call)
         return {"call_id": call.call_id}
+
+    async def _delete(self, _request_id, request: dict) -> dict:
+        fields_check(request, ("call_id",))
+        call_id = self._call_id_check(request)
+        # The call log is the record of the user, which Claude can read but
+        # cannot erase.
+        if self._party != "user":
+            raise RequestError("only the user can delete a call")
+        trash = self._registry.delete(call_id)
+        await self._registry.trash_erase(trash)
+        return {"path": str(self._registry.calls_path / call_id)}
 
     async def _list(self, _request_id, request: dict) -> dict:
         fields_check(request, ("include_ended", "limit"))
@@ -604,10 +700,13 @@ class ClientConnection:
                                       None, types))
             # 2. A new call sends every event, from the `call` event on.
             while True:
-                call = await starts.get()
-                self._subscriptions[call.call_id] = asyncio.create_task(
-                    self._forward(call, call.events.subscribe(0), None,
-                                  types))
+                match await starts.get():
+                    case ("start", call):
+                        self._subscriptions[call.call_id] = \
+                            asyncio.create_task(self._forward(
+                                call, call.events.subscribe(0), None, types))
+                    case ("deleted", call_id):
+                        self._send({"call_id": call_id, "deleted": True})
         finally:
             self._registry.starts_unsubscribe(starts)
             forwarders = list(self._subscriptions.values())
@@ -812,6 +911,7 @@ async def _serve(args: argparse.Namespace) -> None:
                                               args.model),
                                 is_notified=not args.no_notify)
         registry.flat_files_move()
+        await registry.trash_erase_left()
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
             functools.partial(_connection_serve, registry, connections),

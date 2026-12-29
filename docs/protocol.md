@@ -106,6 +106,7 @@ Later versions of the daemon add event types, `code` values, and event fields. B
 | [`wait_for_event`](#wait_for_event) | Wait for events of chosen types |
 | [`assist`](#assist) | Guide the agent, add to the brief, change the audio modes, or turn `debug` on or off |
 | [`stop`](#stop) | End a call |
+| [`delete`](#delete) | Delete an ended call: the call folder, with the call log and every recording |
 
 ### ping
 
@@ -404,6 +405,7 @@ The daemon then sends the same stream messages as for one call:
 1. For a call that runs when the daemon receives the request, the daemon sends each event that the daemon publishes after the daemon receives the request.
 2. For a call that starts later, the daemon sends every event of the call, starting with the `call` event.
 3. When a call ends, the daemon sends the `end` stream message of the call.
+4. When the user deletes a call, the daemon sends `{"call_id": "<call_id>", "deleted": true}`. A client that shows a list of calls then removes the call from the list.
 
 To build a list of calls, send the `subscribe` request first, then a `list` request, then apply each event to the `list` entry of the call. Because the subscription starts before the `list` request, the client does not miss a call that starts between the two requests. The `list` reply can already hold an event that arrives on the subscription. Applying the event to the `list` entry again does not change the entry.
 
@@ -633,6 +635,46 @@ The daemon sends the reply after the daemon logs the `stop` event. The `end` str
 |---|---|
 | `unknown call "<call_id>"` | Neither a running call nor a call log has the `call_id`. |
 | `call "<call_id>" has already ended` | The call exists only as a log. |
+
+### delete
+
+A `delete` request deletes the call folder of an ended call. The call folder holds the call log and every recording of the call. Only the user can delete a call. Claude can read every call log and recording, and cannot delete a call log or a recording.
+
+```json
+{
+  "request_id": 9,
+  "command": "delete",
+  "call_id": "20261229T014508Z"
+}
+```
+```json
+{
+  "response_id": 9,
+  "response": "ok",
+  "path": "/Users/me/Library/Application Support/voice-agent/calls/20261229T014508Z"
+}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `call_id` | string | The ended call to delete. Required. |
+
+| Reply field | Type | Meaning |
+|---|---|---|
+| `path` | string | The call folder that the daemon deleted. |
+
+The daemon deletes a call in two steps:
+
+1. The daemon renames the call folder to a name that starts with `.deleting-`. Because the rename happens in one step, `list` and `subscribe` stop showing the call at once. No request sees a call with only some of the files deleted.
+2. The daemon deletes the renamed folder, and then sends the reply.
+
+The daemon never follows a symbolic link while the daemon deletes a call. A daemon that stops between the two steps deletes every `.deleting-` folder when the daemon next starts.
+
+| `error` | Cause |
+|---|---|
+| `only the user can delete a call` | The connection declared the party `claude` in `ping`. |
+| `call "<call_id>" is running, stop the call first` | The call has not ended. |
+| `unknown call "<call_id>"` | No call folder has the `call_id`. |
 
 ## Events
 
