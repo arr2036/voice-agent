@@ -7,9 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textual.widgets import DataTable, Input, RichLog
+from textual.widgets import Checkbox, DataTable, Input, RichLog, TextArea
 
-from voice_agent.attach import AttachApp, CallScreen
+from voice_agent.attach import (AttachApp, CallScreen, FactRow, NewCallScreen,
+                                to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 
@@ -95,6 +96,55 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         screen._audio = {"input_mode": "agent+user", "output_mode": "user"}
         self.assertFalse(screen.check_action("audio", ("take_over",)))
         self.assertTrue(screen.check_action("audio", ("hand_back",)))
+
+    def test_to_address(self) -> None:
+        self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")
+        self.assertEqual(to_address("sip:alice@example.com"),
+                         "sip:alice@example.com")
+
+    async def test_the_form_builds_the_start_request(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(notifications=True) as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.pause()
+            screen = app.screen
+            self.assertIsInstance(screen, NewCallScreen)
+            await pilot.press(*"+1 613 555 0123")
+            screen.query_one("#goal", TextArea).text = "Book a table."
+            rows = list(screen.query(FactRow))
+            rows[0].query_one(".fact-key", Input).value = "party size"
+            rows[0].query_one(".fact-value", Input).value = "2"
+            await pilot.press("ctrl+a")
+            await pilot.pause()
+            # An empty fact is left out.
+            self.assertEqual(len(screen.query(FactRow)), 2)
+            screen.query_one("#debug", Checkbox).value = True
+            request = screen.request()
+            self.assertEqual(request["to"], "tel:+16135550123")
+            self.assertEqual(request["brief"], {
+                "goal": "Book a table.", "may_give_out": {"party size": "2"},
+                "principal_name": None, "agent_request_user_assist": True})
+            self.assertEqual(request["audio"], {
+                "input_device": None, "output_device": None,
+                "mute_while_speaking": False, "save": True})
+            self.assertTrue(request["debug"])
+            # The test daemon has no SIP trunk, so the daemon refuses the
+            # call, and the form stays open with the error.
+            await pilot.press("ctrl+s")
+            # Each pause lets the app handle the reply once the reply has
+            # arrived.
+            async with asyncio.timeout(5):
+                while not app._notifications:
+                    await pilot.pause()
+            self.assertIsInstance(app.screen, NewCallScreen)
+            messages = [notification.message
+                        for notification in app._notifications]
+            self.assertTrue(any("SIP" in message for message in messages),
+                            messages)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, NewCallScreen)
 
     @staticmethod
     async def _screen_workers_wait(screen) -> None:

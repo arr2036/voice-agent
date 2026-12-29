@@ -93,7 +93,7 @@ Claude Code starts calls to telephone numbers, through the MCP server (see [Use 
 
 Pass `--help` after a subcommand for the options of the subcommand.
 
-`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. On a call, press:
+`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. Press `n` on the list to start a new call: fill in the number, the goal, and the facts that the agent may give out, then press Ctrl-S. On a call, press:
 
 | Key | Action |
 |---|---|
