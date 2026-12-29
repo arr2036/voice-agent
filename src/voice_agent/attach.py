@@ -377,6 +377,11 @@ class CallScreen(Screen):
                 self._state = event["state"]
                 if self._state == "ended":
                     self._controls_hide()
+                    # No `levels` event follows the end of a call, so the
+                    # meters would hold the last reading.
+                    self._levels = {"input": 0.0, "output": 0.0,
+                                    "is_speech": False}
+                    self._meters_show()
             case "audio":
                 self._audio = event["audio"]
                 self.refresh_bindings()

@@ -63,6 +63,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._screen_workers_wait(screen)
             await pilot.pause()
             self.assertFalse(screen.query_one(Input).display)
+            self.assertEqual(screen._levels, {"input": 0.0, "output": 0.0,
+                                              "is_speech": False})
             self.assertFalse(screen.check_action("stop", ()))
             self.assertFalse(screen.check_action("pause", ()))
             self.assertFalse(screen.check_action("audio", ("take_over",)))
