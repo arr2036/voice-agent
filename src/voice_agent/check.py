@@ -5,7 +5,7 @@ the check compares the words heard with the words sent to the speech model. A
 word that the speech model skipped or slurred shows as missing. The check
 also reports gaps in the agent's speech and the reply times from the log.
 
-Run `uv run voice-agent-check` to check the latest call, or pass the path of
+Run `voice-agent check` to check the latest call, or pass the path of
 a call log.
 """
 
@@ -23,8 +23,7 @@ from num2words import num2words
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
-from .speech import (HEARING_RATE, SPEAKING_RATE, SpeechEngine,
-                     models_source_set)
+from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 
 CALLS_PATH = Path.home() / "Library/Application Support/voice-agent/calls"
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
@@ -128,16 +127,13 @@ async def _pieces_check(audio: np.ndarray, pieces: list[dict]) -> list[str]:
     return lines
 
 
-def check_main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     """Check one call, and print the report."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog=prog,
+                                     description=__doc__.splitlines()[0])
     parser.add_argument("log", nargs="?", type=Path,
                         help="call log (default: the latest call)")
-    parser.add_argument("--models-update", action="store_true",
-                        help="download new versions of the speech models, "
-                             "and any model missing from the cache")
     args = parser.parse_args(argv)
-    models_source_set(args.models_update)
     log_path = args.log or _latest_log()
     pieces_path = log_path.with_suffix(".agent.json")
     if not pieces_path.exists():

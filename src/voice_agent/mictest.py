@@ -36,8 +36,7 @@ from .conversation import CallState, Conversation
 from .events import EventBus
 from .scenarios import WRONG_NUMBER
 from .simulate import CallerLine, SimulatedSpeaker
-from .speech import (DEFAULT_VOICE, HEARING_RATE, SPEAKING_RATE, SpeechEngine,
-                     models_source_set)
+from .speech import DEFAULT_VOICE, HEARING_RATE, SPEAKING_RATE, SpeechEngine
 from .web import app_create
 
 DATA_PATH = Path.home() / "Library/Application Support/voice-agent"
@@ -163,9 +162,10 @@ def recording_save(recording, heard: list[np.ndarray],
           file=sys.stderr)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     """Run one practice call."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog=prog,
+                                     description=__doc__.splitlines()[0])
     parser.add_argument("--speakers", action="store_true",
                         help="no headphones: stop listening while talking")
     parser.add_argument("--simulate", action="store_true",
@@ -192,11 +192,7 @@ def main() -> None:
                         help="use HTTP/1.1 for the Claude API")
     parser.add_argument("--port", type=int, default=8765,
                         help="port of the live page (default: 8765)")
-    parser.add_argument("--models-update", action="store_true",
-                        help="download new versions of the speech models, "
-                             "and any model missing from the cache")
-    args = parser.parse_args()
-    models_source_set(args.models_update)
+    args = parser.parse_args(argv)
     try:
         asyncio.run(_call_run(args))
     except KeyboardInterrupt:
@@ -204,5 +200,5 @@ def main() -> None:
     faulthandler.cancel_dump_traceback_later()
     if args.check:
         # pylint: disable=import-outside-toplevel
-        from .check import check_main
-        check_main([])
+        from .check import main as check_main
+        check_main([], prog=prog and prog.replace("mictest", "check"))

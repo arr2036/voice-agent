@@ -26,8 +26,7 @@ dependencies = [
 ]
 
 [project.scripts]
-voice-agent-mictest = "voice_agent.mictest:main"
-voice-agent-check = "voice_agent.check:check_main"
+voice-agent = "voice_agent.cli:main"
 
 [dependency-groups]
 dev = ["pylint", "pytest"]

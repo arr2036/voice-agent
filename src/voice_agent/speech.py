@@ -95,9 +95,10 @@ def models_source_set(is_update: bool) -> None:
     Otherwise `huggingface_hub` asks the Hub for the file list of every model
     on every start, and downloads a new version of a model without asking,
     which changes the voice or the transcription between two calls.
-    `is_update` allows the requests, to download new versions and any model
-    missing from the cache. An `HF_HUB_OFFLINE` already in the environment
-    takes precedence over the default.
+    `is_update`, from `voice-agent --models-update`, allows the requests, to
+    download new versions and any model missing from the cache. An
+    `HF_HUB_OFFLINE` already in the environment takes precedence over the
+    default.
     """
     if is_update:
         os.environ["HF_HUB_OFFLINE"] = "0"
@@ -144,7 +145,7 @@ class SpeechEngine:
                                  self._vad_run(self._vad_load))
         except LocalEntryNotFoundError as error:
             raise SystemExit("Exiting, a speech model is not in the local "
-                             "cache. Run again with --models-update to "
+                             "cache. Run again as voice-agent --models-update to "
                              f"download the model: {error}") from error
         return self
 
