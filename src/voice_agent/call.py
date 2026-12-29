@@ -135,7 +135,7 @@ class Call:
         except BaseException:
             await self._stack.aclose()
             raise
-        self.conversation.speaker = self.line
+        self.conversation.speaker = _CallSpeaker(self)
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -352,6 +352,12 @@ class Call:
             self.conversation.reply_request()
 
     @property
+    def operator(self) -> OperatorAudio | None:
+        """The audio of the user while the user takes part in the call, or
+        None."""
+        return self._operator
+
+    @property
     def is_ended(self) -> bool:
         """Whether the call has published `state` `ended`."""
         return self.conversation.state is CallState.ENDED
@@ -397,6 +403,40 @@ class Call:
             recordings.write(recordings.whole_path("line"),
                              np.concatenate(chunks) if chunks
                              else np.zeros(0, dtype=np.float32), rate)
+
+
+class _CallSpeaker:
+    """The speaker of the agent: the line, and the headset of the user while
+    the user listens in, so that the user hears the agent too."""
+
+    def __init__(self, call: "Call") -> None:
+        self._call = call
+
+    @property
+    def is_playing(self) -> bool:
+        """Whether speech is queued for the other person."""
+        return self._call.line.is_playing
+
+    @property
+    def underflows(self) -> int:
+        """How often the line ran out of speech in the middle of speech."""
+        return self._call.line.underflows
+
+    def write(self, chunk: np.ndarray) -> None:
+        """Queue speech of the agent for the line and the user."""
+        self._call.line.write(chunk)
+        if self._call.operator is not None:
+            self._call.operator.agent_hear(chunk)
+
+    def clear(self) -> None:
+        """Drop the queued speech of the agent."""
+        self._call.line.clear()
+        if self._call.operator is not None:
+            self._call.operator.agent_clear()
+
+    def keys_press(self, keys: str) -> None:
+        """Press keys on the keypad of the line."""
+        self._call.line.keys_press(keys)
 
 
 def mode_message(before: AudioSettings, after: AudioSettings) -> str | None:

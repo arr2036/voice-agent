@@ -17,6 +17,7 @@ other person on the speaker and sends the voice back to the other person.
 
 import asyncio
 import contextlib
+from collections import deque
 from collections.abc import Callable
 
 import numpy as np
@@ -59,6 +60,10 @@ class OperatorAudio:
         # speaker of this computer both take the speaking rate, 24 kHz.
         self._to_line = StreamResampler(3, 2)
         self._to_speaker = StreamResampler(3, 2)
+        # The speech of the agent, at the hearing rate, waiting to be mixed
+        # into the frames of the other person that the user hears.
+        self._agent: deque[float] = deque()
+        self._agent_to_hearing = StreamResampler(2, 3)
 
     async def __aenter__(self) -> "OperatorAudio":
         await self._stack.enter_async_context(self._duplex)
@@ -83,10 +88,33 @@ class OperatorAudio:
     def audio(self, audio: AudioSettings) -> None:
         self._audio = audio
 
-    def other_hear(self, frame: np.ndarray) -> None:
-        """Play a frame of the other person, when the user listens in."""
+    def agent_hear(self, chunk: np.ndarray) -> None:
+        """Take speech of the agent at `SPEAKING_RATE`, as the line takes the
+        speech, for the user to hear while the user listens in."""
         if "user" in self._audio.input_mode:
-            self._duplex.write(self._to_speaker.push(frame))
+            self._agent.extend(self._agent_to_hearing.push(chunk).tolist())
+
+    def agent_clear(self) -> None:
+        """Drop the speech of the agent that the line dropped."""
+        self._agent.clear()
+        self._agent_to_hearing.reset()
+
+    def other_hear(self, frame: np.ndarray) -> None:
+        """Play a frame of the other person, when the user listens in.
+
+        The line plays the speech of the agent at the pace of the call, and
+        the frames of the other person arrive at the same pace. So each frame
+        takes the same length of the speech of the agent, and the user hears
+        both sides of the call at once.
+        """
+        if "user" not in self._audio.input_mode:
+            return
+        count = min(len(frame), len(self._agent))
+        agent = np.zeros(len(frame), dtype=np.float32)
+        for index in range(count):
+            agent[index] = self._agent.popleft()
+        self._duplex.write(self._to_speaker.push(
+            np.clip(frame + agent, -1.0, 1.0)))
 
     async def _microphone_run(self) -> None:
         # The turns of the user: speech, then a pause of `_TURN_END_MS`.
