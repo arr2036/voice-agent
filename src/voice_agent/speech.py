@@ -9,7 +9,7 @@ the voice activity model slowed Chatterbox from 0.3 s to 29 s.
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Self
 
@@ -134,8 +134,6 @@ class SpeechEngine:
         self._turn = None
         self._openers: dict[str, np.ndarray] = {}
         self._vad = None
-        self._vad_state = None
-        self._vad_context = None
 
     async def __aenter__(self) -> Self:
         # pylint: disable=import-outside-toplevel
@@ -205,11 +203,6 @@ class SpeechEngine:
         self._vad = onnxruntime.InferenceSession(
             hf_hub_download(SILERO_REPO, SILERO_FILE), sess_options=options,
             providers=["CPUExecutionProvider"])
-        self._vad_reset()
-
-    def _vad_reset(self) -> None:
-        self._vad_state = np.zeros((2, 1, 128), dtype=np.float32)
-        self._vad_context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
 
     def _speak_start(self, text: str):
         options = {"voice": self._voice_name} if self._voice_name else {}
@@ -240,14 +233,6 @@ class SpeechEngine:
     def _turn_probability(self, audio: np.ndarray) -> float:
         result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)
         return float(result.probability)
-
-    def _speech_probability(self, frame: np.ndarray) -> float:
-        audio = np.concatenate([self._vad_context, frame])[np.newaxis, :]
-        probability, self._vad_state = self._vad.run(
-            None, {"input": audio, "state": self._vad_state,
-                   "sr": np.array(HEARING_RATE, dtype=np.int64)})
-        self._vad_context = audio[0, -SILERO_CONTEXT:]
-        return float(probability[0, 0])
 
     async def speak_stream(self, text: str) -> AsyncIterator[np.ndarray]:
         """Yield speech for the text in chunks at `SPEAKING_RATE`.
@@ -297,10 +282,54 @@ class SpeechEngine:
         """Return how likely the speaker is to have finished, from 0 to 1."""
         return await self.run(self._turn_probability, audio)
 
-    async def speech_probability(self, frame: np.ndarray) -> float:
-        """Return how likely one frame is to contain speech, from 0 to 1."""
-        return await self._vad_run(self._speech_probability, frame)
+    def detector_create(self, threshold: float) -> "SpeechDetector":
+        """Return a speech detector for one audio stream.
 
-    async def vad_reset(self) -> None:
-        """Forget the audio that `speech_probability` has heard."""
-        await self._vad_run(self._vad_reset)
+        A frame with a speech probability of `threshold` or more counts as
+        speech. Call after the engine has loaded the models.
+        """
+        return SpeechDetector(self._vad, self._vad_run, threshold)
+
+
+class SpeechDetector:
+    """Decides, frame by frame, whether one audio stream holds speech.
+
+    Silero v5 carries a recurrent state, and the last `SILERO_CONTEXT`
+    samples, from each frame to the next. Two streams that shared the state
+    would each hear the audio of the other, so every stream gets a detector
+    of its own. The detectors of an engine share the Silero session and the
+    speech-detector thread of the engine. `SpeechEngine.detector_create`
+    makes a detector.
+    """
+
+    def __init__(self, session,
+                 run: Callable[..., Awaitable[float]],
+                 threshold: float) -> None:
+        self._session = session
+        self._run = run
+        self._threshold = threshold
+
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros(SILERO_CONTEXT, dtype=np.float32)
+        self.is_speech = False
+        self.has_changed = False
+
+    async def push(self, frame: np.ndarray) -> float:
+        """Return how likely `frame` is to contain speech, from 0 to 1.
+
+        `is_speech` then says whether the frame counts as speech, and
+        `has_changed` whether `is_speech` differs from the frame before.
+        """
+        probability = await self._run(self._probability, frame)
+        is_speech = probability >= self._threshold
+        self.has_changed = is_speech != self.is_speech
+        self.is_speech = is_speech
+        return probability
+
+    def _probability(self, frame: np.ndarray) -> float:
+        audio = np.concatenate([self._context, frame])[np.newaxis, :]
+        probability, self._state = self._session.run(
+            None, {"input": audio, "state": self._state,
+                   "sr": np.array(HEARING_RATE, dtype=np.int64)})
+        self._context = audio[0, -SILERO_CONTEXT:]
+        return float(probability[0, 0])

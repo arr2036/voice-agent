@@ -275,11 +275,12 @@ class Conversation:
         self.speaker = None
         self._history: list[dict] = []
         self._instructions: list[str] = []
-        self._detector = PauseDetector(FRAME_MS, SPEECH_THRESHOLD, PAUSE_FRAMES)
+        self._pause_detector = PauseDetector(FRAME_MS, SPEECH_THRESHOLD,
+                                             PAUSE_FRAMES)
+        self._speech_detector = speech.detector_create(SPEECH_THRESHOLD)
         self._frames: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
         self._loud_frames = 0
-        self._is_speech = False
         self._reply: Reply | None = None
         self._playing: Reply | None = None
         self._playback: asyncio.Task | None = None
@@ -334,29 +335,25 @@ class Conversation:
         # stops listening while the agent talks.
         if self._half_duplex and self.speaker.is_playing:
             return
-        probability = await self.speech.speech_probability(frame)
-        self._speech_publish(probability)
+        probability = await self._speech_detector.push(frame)
+        if self._speech_detector.has_changed:
+            # Only the changes are published: one event per frame would
+            # flood the log.
+            self._events.publish("speech",
+                                 is_speech=self._speech_detector.is_speech,
+                                 probability=round(probability, 2))
         if self._state is CallState.SPEAKING:
             self._interruption_check(frame, probability)
             return
 
         self._frames.append(frame)
-        match self._detector.push(probability):
+        match self._pause_detector.push(probability):
             case TurnEvent.PAUSE if self._state is CallState.LISTENING:
                 self._reply_start()
             case TurnEvent.RESUME:
                 self._reply_drop()
         if self._reply is not None and self._reply.turn_known.is_set():
             self._turn_end_check()
-
-    def _speech_publish(self, probability: float) -> None:
-        # Only the changes are published: one event per frame would flood
-        # the log.
-        is_speech = probability >= SPEECH_THRESHOLD
-        if is_speech != self._is_speech:
-            self._is_speech = is_speech
-            self._events.publish("speech", is_speech=is_speech,
-                                 probability=round(probability, 2))
 
     def _interruption_check(self, frame: np.ndarray, probability: float) -> None:
         self._preroll.append(frame)
@@ -383,7 +380,7 @@ class Conversation:
             self._reply = None
             self._turn_reset()
             return
-        silence_ms = self._detector.silence_ms
+        silence_ms = self._pause_detector.silence_ms
         if silence_ms < END_MS:
             return
         is_finished = (reply.turn_probability >= SPEECH_THRESHOLD
@@ -392,7 +389,7 @@ class Conversation:
             self._commit()
 
     def _turn_reset(self) -> None:
-        self._detector.reset()
+        self._pause_detector.reset()
         self._frames = []
         self._preroll.clear()
         self._loud_frames = 0
@@ -495,7 +492,7 @@ class Conversation:
         preroll = list(self._preroll)
         self._turn_reset()
         self._frames = preroll
-        self._detector.push(1.0)
+        self._pause_detector.push(1.0)
 
     def instruct(self, text: str) -> None:
         """Add an instruction that the agent follows in the next reply."""
