@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import signal
+import sys
 from datetime import datetime, timezone
 from importlib.metadata import version
 
@@ -678,5 +679,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    # The RTP send threads need the GIL for each packet. Python hands the GIL
+    # to a waiting thread only every 5 ms by default, which let packets slip
+    # by up to 51 ms while the event loop was busy, and 1 ms keeps packets
+    # within 4 ms of their time.
+    sys.setswitchinterval(0.001)
     asyncio.run(_serve(args))
     faulthandler.cancel_dump_traceback_later()
