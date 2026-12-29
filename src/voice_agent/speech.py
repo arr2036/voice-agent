@@ -4,7 +4,9 @@ MLX arrays belong to the thread that created the arrays, so every MLX model
 runs on one worker thread. The voice activity model runs on onnxruntime, on a
 second thread, because each frame must be checked within the 32 ms that the
 frame lasts. Run under MLX at the same time as Chatterbox, even on the CPU,
-the voice activity model slowed Chatterbox from 0.3 s to 29 s.
+the voice activity model slowed Chatterbox from 0.3 s to 29 s. The music
+model also runs on onnxruntime, on a third thread, because one score takes
+about 300 ms and would hold up the frames of the voice activity model.
 """
 
 import asyncio
@@ -19,6 +21,7 @@ import numpy as np
 from .executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
                        PRIORITY_SPEECH, PRIORITY_TURN, PriorityExecutor)
 from .joiner import ChunkJoiner
+from .music import HoldTracker, MusicDetector
 from .turn import SpeechGate
 
 HEARING_RATE = 16000
@@ -139,6 +142,9 @@ class SpeechEngine:
         self._executor = PriorityExecutor("speech")
         self._vad_executor = ThreadPoolExecutor(max_workers=1,
                                                 thread_name_prefix="vad")
+        self._music_executor = ThreadPoolExecutor(max_workers=1,
+                                                  thread_name_prefix="music")
+        self._music: MusicDetector = None
         self._stt = None
         self._tts = None
         self._turn = None
@@ -153,7 +159,8 @@ class SpeechEngine:
         from huggingface_hub.errors import LocalEntryNotFoundError
         try:
             await asyncio.gather(self.run(self._load),
-                                 self._vad_run(self._vad_load))
+                                 self._vad_run(self._vad_load),
+                                 self._music_run(self._music_load))
         except LocalEntryNotFoundError as error:
             raise SystemExit("Exiting, a speech model is not in the local "
                              "cache. Run again as voice-agent --models-update to "
@@ -163,6 +170,7 @@ class SpeechEngine:
     async def __aexit__(self, *exc) -> None:
         self._executor.shutdown()
         self._vad_executor.shutdown()
+        self._music_executor.shutdown()
 
     async def run(self, function, *args, priority: int = PRIORITY_BACKGROUND):
         """Run a function on the thread that owns the models.
@@ -194,6 +202,16 @@ class SpeechEngine:
     async def _vad_run(self, function, *args):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._vad_executor, function, *args)
+
+    async def _music_run(self, function, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._music_executor, function,
+                                          *args)
+
+    def _music_load(self) -> None:
+        self._music = MusicDetector()
+        # The first run sets up onnxruntime, so the first turn does not wait.
+        self._music.score(np.zeros(HEARING_RATE, dtype=np.float32))
 
     def _load(self) -> None:
         # The imports take seconds, and MLX must first run on this thread.
@@ -318,6 +336,11 @@ class SpeechEngine:
         return await self.run(self._transcribe, audio,
                               priority=PRIORITY_HEARING)
 
+    async def music_score(self, audio: np.ndarray) -> tuple[float, float]:
+        """Return the probabilities of music and of speech in the audio, at
+        `HEARING_RATE`."""
+        return await self._music_run(self._music.score, audio)
+
     async def turn_probability(self, audio: np.ndarray) -> float:
         """Return how likely the speaker is to have finished, from 0 to 1."""
         return await self.run(self._turn_probability, audio,
@@ -361,6 +384,9 @@ class SpeechDetector:
         self.has_changed = False
         self.probability = 0.0
         self.level_db = -120.0
+        # Hold music is not the person on the phone either. The music model
+        # scores the recent audio that `hold` keeps.
+        self.hold = HoldTracker(VAD_FRAME_SAMPLES)
 
     async def push(self, frame: np.ndarray) -> float:
         """Return how likely `frame` is to contain speech, from 0 to 1.
@@ -370,6 +396,7 @@ class SpeechDetector:
         the frame before, `probability` holds the return value, and
         `level_db` holds the level of the frame.
         """
+        self.hold.push(frame)
         probability = await self._run(self._probability, frame)
         power = float(np.mean(np.square(frame)))
         # Digital silence has no level in dB, so -120 dB is the floor.

@@ -23,6 +23,7 @@ from .chunker import SpeechChunker, pause_after
 from .events import EventBus
 from .history import History
 from .keypad import KEYS
+from .music import HoldTracker, is_music
 from .pronunciation import pronunciation_fix
 from .recordings import CallRecordings
 from .settings import CallSettings
@@ -102,6 +103,11 @@ CUT_MARK = " ..."
 # A reply cut off before the first word, in the history that Claude reads.
 # The API refuses an assistant turn without content.
 NOTHING_SPOKEN = CUT_MARK.strip()
+
+# The notice that tells the agent that the call waits on hold.
+HOLD_NOTICE = ("Hold music is playing, so you are on hold. Recorded "
+               "announcements may play over the music. Use stay_silent for "
+               "a recording, and answer when a person greets you.")
 
 # The modes in which the agent can ask for help, as `assist_request` events
 # report the modes.
@@ -233,8 +239,10 @@ class Reply:
     """
 
     def __init__(self, conversation: "Conversation",
-                 audio: np.ndarray | None, instructions: list[str]) -> None:
+                 audio: np.ndarray | None, instructions: list[str],
+                 hold: HoldTracker | None = None) -> None:
         self._conversation = conversation
+        self._hold = hold
         self._loop = asyncio.get_running_loop()
         self.instructions = instructions
         # The turn of the other person, for the recording of the turn.
@@ -256,6 +264,10 @@ class Reply:
         self.piece_seq: int | None = None
         self._previous_piece: str | None = None
         self.chunks: asyncio.Queue = asyncio.Queue()
+        # Whether the last seconds before the pause were music, and not a
+        # turn. A prompted reply has no turn to check.
+        self.music: asyncio.Task | None = None if hold is None \
+            else asyncio.create_task(self._music_check(hold.window()))
         self.turn_known = asyncio.Event()
         self.heard_known = asyncio.Event()
         self.task = asyncio.create_task(self._run(audio))
@@ -283,15 +295,17 @@ class Reply:
             if not self.is_prompted:
                 self.heard = await conversation.speech.transcribe(audio)
             self._mark("heard")
-            self.heard_known.set()
             if not self.heard:
                 conversation.debug("heard_nothing", audio_ms=round(
                     len(audio) * 1000 / HEARING_RATE))
                 return
 
             # 3. A muted agent follows the call without replying, so the
-            # turn ends with the words.
-            if not conversation.is_agent_speaking:
+            # turn ends with the words. Hold music is not a turn. On hold,
+            # the reply waits for the music model before asking Claude, so
+            # that music costs no request. Off hold, music is rare, and the
+            # music model runs while Claude writes the reply.
+            if not await self._turn_check():
                 return
 
             # 4. Ask Claude at once, whether or not the speaker sounds
@@ -310,12 +324,16 @@ class Reply:
                     tools=conversation.tools) as stream:
                 async for text in stream.text_stream:
                     self._mark("first_word")
+                    if not await self._heard_confirm():
+                        return
                     conversation.debug("claude_text", text=text,
                                        at=self._elapsed())
                     self.text += text
                     for piece in chunker.push(text):
                         await self._speak(piece)
                 message = await stream.get_final_message()
+            if not await self._heard_confirm():
+                return
             for piece in chunker.flush():
                 await self._speak(piece)
             match message.stop_reason:
@@ -332,6 +350,39 @@ class Reply:
             self.heard_known.set()
             conversation.speech.turn_end(self)
             self.chunks.put_nowait(None)
+
+    async def _music_check(self, window: np.ndarray) -> bool:
+        conversation = self._conversation
+        music, speech = await conversation.speech.music_score(window)
+        conversation.debug("music", music=round(music, 2),
+                           speech=round(speech, 2))
+        if self._hold.note(music, speech):
+            conversation.notice(HOLD_NOTICE)
+        return is_music(music, speech)
+
+    async def _turn_check(self) -> bool:
+        """Return whether the reply goes on to ask Claude."""
+        if not self._conversation.is_agent_speaking:
+            await self._heard_confirm()
+            return False
+        if self._hold is not None and self._hold.is_on_hold:
+            return await self._heard_confirm()
+        return True
+
+    async def _heard_confirm(self) -> bool:
+        """Wait for the music model, and return whether the turn is a turn.
+
+        Music empties `heard`, so the conversation treats the music as noise,
+        and the playback publishes nothing. `heard_known` waits for this
+        check, so that the transcript never shows music as words.
+        """
+        if self.music is not None and await self.music:
+            if self.heard:
+                self._conversation.debug("music_dropped", heard=self.heard)
+            self.heard = ""
+            return False
+        self.heard_known.set()
+        return True
 
     def _tools_find(self, message) -> None:
         # With eager input streaming the API does not validate the input, so
@@ -616,7 +667,8 @@ class Conversation:
     def _reply_start(self) -> None:
         self._reply_drop()
         self._reply = Reply(self, np.concatenate(self._frames),
-                            list(self._instructions))
+                            list(self._instructions),
+                            self._speech_detector.hold)
 
     def _reply_drop(self) -> None:
         if self._reply is not None:

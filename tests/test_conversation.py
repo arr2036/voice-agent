@@ -13,7 +13,8 @@ import soundfile
 from voice_agent.brief import CallBrief
 from voice_agent.chunker import pause_after
 from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
-                                      HANG_UP_PAD_S, INTERRUPT_FRAMES,
+                                      HANG_UP_PAD_S, HOLD_NOTICE,
+                                      INTERRUPT_FRAMES,
                                       NOTHING_SAID, OPENER_GUARD_MS,
                                       PAUSE_FRAMES,
                                       PREROLL_FRAMES,
@@ -22,6 +23,7 @@ from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
 from voice_agent.events import EventBus
 from voice_agent.recordings import CallRecordings
 from voice_agent.settings import CallSettings
+from voice_agent.music import HoldTracker
 from voice_agent.speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 
@@ -33,9 +35,11 @@ class FakeDetector:
         self.has_changed = False
         self.probability = 0.0
         self.level_db = -60.0
+        self.hold = HoldTracker(VAD_FRAME_SAMPLES)
 
     async def push(self, frame: np.ndarray) -> None:
         """Take the decision from the first sample of the frame."""
+        self.hold.push(frame)
         is_speech = bool(frame[0] > 0)
         self.has_changed = is_speech != self.is_speech
         self.is_speech = is_speech
@@ -55,6 +59,10 @@ class FakeSpeech:
         self.heard = heard
         self.turn_audio: list[np.ndarray] = []
         self.probability = 1.0
+        # The music and speech scores of every window: speech by default.
+        self.music = (0.0, 0.9)
+        # Set by a test that holds the music model, as a slow model would.
+        self.music_gate: asyncio.Event | None = None
         # Set by a test that holds every piece after the first.
         self.later_pieces_gate: asyncio.Event | None = None
         self._pieces = 0
@@ -68,6 +76,13 @@ class FakeSpeech:
         the test set."""
         self.turn_audio.append(audio)
         return self.probability
+
+    async def music_score(self, _audio: np.ndarray) -> tuple[float, float]:
+        """Return the scores for music and speech that the test set, once
+        `music_gate`, when set by the test, opens."""
+        if self.music_gate is not None:
+            await self.music_gate.wait()
+        return self.music
 
     async def transcribe(self, _audio: np.ndarray) -> str:
         """Return the words that the test set."""
@@ -164,10 +179,13 @@ class FakeClient:
         self.requests: list[list[dict]] = []
         self._text = text
         self.tool_use: SimpleNamespace | None = None
+        # Set at the first request.
+        self.asked = asyncio.Event()
 
     def stream(self, **request) -> FakeStream:
         """Record the messages of the request, and start the reply."""
         self.requests.append(request["messages"])
+        self.asked.set()
         return FakeStream(self._text, self.tool_use)
 
 
@@ -304,6 +322,69 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                       for event in self.events.backlog):
             seq = self.events.seq
             await self.events.wait(seq)
+
+    async def _turn_feed(self, feed: "FrameFeed", run: asyncio.Task,
+                         heard: str) -> None:
+        """Feed one turn that transcribes to `heard`, and the silence that
+        ends the turn, and wait for any reply to finish."""
+        self.speech.heard = heard
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
+        await self.conversation.playback_wait()
+
+    def _said(self) -> list[tuple[str, str]]:
+        return [(event["by"], event["text"]) for event in self.events.backlog
+                if event["type"] == "said"]
+
+    async def test_hold_music_on_hold_never_reaches_claude(self) -> None:
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        self.conversation._speech_detector.hold.note(0.6, 0.02)
+        self.speech.music = (0.6, 0.02)
+        await self._turn_feed(feed, run, "Mm.")
+        self.assertEqual(self.client.requests, [])
+        self.assertEqual(self._said(), [])
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
+    async def test_music_off_hold_drops_the_reply_and_starts_a_hold(
+            self) -> None:
+        """Off hold, Claude writes the reply while the music model runs, and
+        music drops the reply before the reply plays."""
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        # 1. Music that transcribes to words. The music model is still
+        # running when the reply asks Claude.
+        self.speech.music = (0.6, 0.02)
+        self.speech.music_gate = asyncio.Event()
+        self.speech.heard = "Oh."
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await self.client.asked.wait()
+        self.speech.music_gate.set()
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
+        await self.conversation.playback_wait()
+        self.assertEqual(len(self.client.requests), 1)
+        self.assertEqual(self._said(), [])
+        # 2. A person speaks during the hold. The turn reaches Claude with
+        # the notice that the call waits on hold.
+        self.speech.music = (0.02, 0.8)
+        await self._turn_feed(feed, run, "Hi, this is Aileen.")
+        messages = self.client.requests[-1]
+        self.assertEqual(messages[-2],
+                         {"role": "user", "content": "Hi, this is Aileen."})
+        self.assertIn(HOLD_NOTICE, messages[-1]["content"])
+        self.assertEqual(self._said(), [("other", "Hi, this is Aileen."),
+                                        ("agent", "Thanks for waiting.")])
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
 
     async def test_a_turn_that_transcribes_to_nothing_keeps_the_frames(
             self) -> None:

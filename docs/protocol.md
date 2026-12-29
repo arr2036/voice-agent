@@ -1148,6 +1148,8 @@ The `debug` event records a diagnostic detail of the audio or the timing of the 
 | `audio_chunk` | `said_seq`, `elapsed_ms` | A rendered chunk of speech arrived from the voice. `elapsed_ms` is the time from the start of the reply to the arrival. |
 | `speaker_underflows` | `count` | How many times the audio output had no audio to play during playback. The daemon publishes `speaker_underflows` when the call ends. |
 | `heard_nothing` | `audio_ms` | Because speech recognition returned no words for a turn of `audio_ms` milliseconds, the agent does not reply to the turn. |
+| `music` | `music`, `speech` | The music model scored the 3 seconds before a pause. `music` and `speech` are probabilities from 0 to 1. A window that scores at least 0.25 for music and less than 0.2 for speech is music, and puts the call on hold for 60 seconds. |
+| `music_dropped` | `heard` | Because the 3 seconds before the pause were music, the agent does not reply to the turn, and `heard` holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music. |
 | `reply_dropped` | `stage` | Because the other person resumed speaking, the agent dropped the reply that the agent had started at the pause. `stage` names the last step that the reply reached. |
 | `claude_text` | `text`, `at` | A piece of text arrived from Claude, `at` milliseconds after the pause that started the reply. |
 | `piece_start` | `text`, `at` | The voice started to render a piece, `at` milliseconds after the pause that started the reply. |
