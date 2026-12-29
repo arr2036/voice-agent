@@ -63,6 +63,11 @@ _NOTE_CRITICAL = 0x20
 _QOS_CLASS_USER_INTERACTIVE = 0x21
 # A send thread that wakes late sends at most this many packets at once.
 _CATCH_UP_PACKETS = 3
+# The level of the noise floor under everything that the session sends, in
+# dB below full scale. A mobile network stops sending during exact digital
+# silence, and stretched the first word after each silence on a test call.
+# A real caller always has room noise, at about this level.
+COMFORT_NOISE_DB = -55
 
 _STUN_MAGIC = 0x2112A442
 _STUN_BINDING_REQUEST = 0x0001
@@ -166,7 +171,9 @@ class RtpSender:
 
     A kqueue timer fires every 20 ms, and the thread sends one packet for
     each time the timer fired: speech when speech is queued, else silence,
-    which keeps the stream and the mapping of the router alive. `stop()`
+    which keeps the stream and the mapping of the router alive. Every packet
+    carries a faint noise floor, `COMFORT_NOISE_DB`, so that the line is
+    never exactly silent. `stop()`
     writes to a pipe that the same kqueue watches, so the thread waits on
     the kernel and never polls. The thread calls `on_drained` and the meter
     on the event loop, as the audio callbacks of the local line do.
@@ -182,6 +189,7 @@ class RtpSender:
         self._sent = sent
 
         self._lock = threading.Lock()
+        self._noise = np.random.default_rng()
         self._outgoing: deque[float] = deque()
         self._is_playing = False
         self._encode = g711.ulaw_encode
@@ -257,6 +265,8 @@ class RtpSender:
             is_drained = self._is_playing and not self._outgoing
             if is_drained:
                 self._is_playing = False
+        samples += self._noise.normal(
+            0, 10 ** (COMFORT_NOISE_DB / 20), PACKET_SAMPLES).astype(np.float32)
         header = self._header
         packet = struct.pack("!BBHII", 0x80, self._payload_type,
                              header["seq"], header["timestamp"],
