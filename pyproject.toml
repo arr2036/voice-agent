@@ -2,7 +2,7 @@
 name = "voice-agent"
 description = "Telephone voice agent with local speech models and Claude"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.13"
 dynamic = ["version"]
 dependencies = [
     "aiohttp>=3.14,<4",
