@@ -63,6 +63,10 @@ END_CALL_CODES = ("completed", "not_completed", "voicemail")
 # person.
 NOTHING_SAID = "(The other person has said nothing since your last reply.)"
 
+# The end of a reply that the other person cut off, in the history that
+# Claude reads, so that Claude knows the other person did not hear the rest.
+CUT_MARK = " ..."
+
 # The modes in which the agent can ask for help, as `assist_request` events
 # report the modes.
 ASSIST_MODES = ("text", "listen_in", "take_over")
@@ -582,7 +586,15 @@ class Conversation:
         if reply.task.done() and not reply.heard:
             self._reply = None
             self._turn_reset()
-            self._prompted_reply_check()
+            # Noise that cuts off a reply leaves the other person waiting for
+            # a reply that the other person did not hear.
+            if self._is_last_reply_cut:
+                self.notice("Noise on the line cut off your last reply, and "
+                            "the other person did not hear the reply. Say "
+                            "the reply again, briefly.")
+                self.reply_request()
+            else:
+                self._prompted_reply_check()
             return
         silence_ms = self._pause_detector.silence_ms
         if silence_ms < END_MS:
@@ -592,6 +604,14 @@ class Conversation:
         if is_finished:
             self._commit(reply)
             self._reply = None
+
+    @property
+    def _is_last_reply_cut(self) -> bool:
+        """Whether the other person cut off the last reply, and has said no
+        words since."""
+        return bool(self._history) \
+            and self._history[-1]["role"] == "assistant" \
+            and self._history[-1]["content"].endswith(CUT_MARK.strip())
 
     def _turn_reset(self) -> None:
         self._pause_detector.reset()
@@ -706,11 +726,10 @@ class Conversation:
                 self._history.append(
                     {"role": "system",
                      "content": self._instruction_text(reply.instructions)})
-            # A reply cut off in the middle ends with "...", so that Claude
-            # knows the other person did not hear the rest.
             self._history.append({"role": "assistant",
-                                  "content": said + (" ..." if interrupted
-                                                     else "") or "..."})
+                                  "content": said + (CUT_MARK if interrupted
+                                                     else "")
+                                  or CUT_MARK.strip()})
         # The instructions of a reply reached Claude, unless the muted agent
         # only listened to the turn.
         for text in () if is_unanswered else reply.instructions:

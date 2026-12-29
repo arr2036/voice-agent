@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from voice_agent.brief import CallBrief
-from voice_agent.conversation import (HANG_UP_PAD_S, NOTHING_SAID,
+from voice_agent.conversation import (HANG_UP_PAD_S, INTERRUPT_FRAMES,
+                                      NOTHING_SAID, PAUSE_FRAMES,
                                       PREROLL_FRAMES, CallState,
                                       Conversation)
 from voice_agent.events import EventBus
@@ -42,6 +43,9 @@ class FakeSpeech:
     def __init__(self, heard: str = "") -> None:
         self.heard = heard
         self.turn_audio: list[np.ndarray] = []
+        # Set by a test that holds every piece after the first.
+        self.later_pieces_gate: asyncio.Event | None = None
+        self._pieces = 0
 
     def detector_create(self, _threshold: float) -> FakeDetector:
         """Return a detector that the test drives through the frames."""
@@ -62,6 +66,9 @@ class FakeSpeech:
 
     async def speak_stream(self, _text: str, _turn=None):
         """Yield one chunk of silence for the piece."""
+        self._pieces += 1
+        if self._pieces > 1 and self.later_pieces_gate is not None:
+            await self.later_pieces_gate.wait()
         yield np.zeros(240, dtype=np.float32)
 
     def turn_end(self, _turn) -> None:
@@ -126,11 +133,12 @@ class FakeClient:
     def __init__(self, text: str) -> None:
         self.requests: list[list[dict]] = []
         self.beta = SimpleNamespace(
-            messages=SimpleNamespace(stream=self._stream))
+            messages=SimpleNamespace(stream=self.stream))
         self._text = text
         self.tool_use: SimpleNamespace | None = None
 
-    def _stream(self, **request) -> FakeStream:
+    def stream(self, **request) -> FakeStream:
+        """Record the messages of the request, and start the reply."""
         self.requests.append(request["messages"])
         return FakeStream(self._text, self.tool_use)
 
@@ -144,6 +152,39 @@ def frames_make(pattern: list[tuple[bool, int]]):
                 yield np.full(VAD_FRAME_SAMPLES, 0.1 if is_speech else 0.0,
                               dtype=np.float32)
     return frames()
+
+
+class FrameFeed:
+    """Frames that the test feeds to one `Conversation.run` while the call
+    goes on, as a line does."""
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._is_taken = False
+
+    def __aiter__(self) -> "FrameFeed":
+        return self
+
+    async def __anext__(self) -> np.ndarray:
+        # The conversation asks for the next frame only after the
+        # conversation has handled the frame before.
+        if self._is_taken:
+            self._queue.task_done()
+        frame = await self._queue.get()
+        self._is_taken = True
+        return frame
+
+    async def feed(self, pattern: list[tuple[bool, int]]) -> None:
+        """Feed the frames of `pattern`, as `frames_make` describes, and
+        return once the conversation has handled every frame."""
+        async for frame in frames_make(pattern):
+            self._queue.put_nowait(frame)
+        await self._queue.join()
+
+    def end(self) -> None:
+        """Feed one frame, at which a conversation that has ended stops
+        asking for frames."""
+        self._queue.put_nowait(np.zeros(VAD_FRAME_SAMPLES, dtype=np.float32))
 
 
 class ConversationTest(unittest.IsolatedAsyncioTestCase):
@@ -226,6 +267,49 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                 if event["type"] == "stop"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
                          [("agent", "completed")])
+
+
+    async def _event_wait(self, event_type: str, by: str) -> None:
+        seq = 0
+        while not any(event["type"] == event_type and event.get("by") == by
+                      for event in self.events.backlog):
+            seq = self.events.seq
+            await self.events.wait(seq)
+
+    async def test_noise_that_cuts_off_a_reply_repeats_the_reply(self) -> None:
+        self.client = FakeClient("Yes, sleep sounds good. When do you usually go to bed?")
+        self.conversation.client = self.client
+        self.speech.later_pieces_gate = asyncio.Event()
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        # The call starts listening before the reply.
+        await feed.feed([(False, 1)])
+        self.conversation.instruct("Answer them.", "user")
+        self.conversation.reply_request()
+        await self._event_wait("said", "agent")
+        # 1. Noise interrupts the reply after the first piece. The noise
+        # transcribes to nothing.
+        await feed.feed([(True, INTERRUPT_FRAMES), (False, PAUSE_FRAMES)])
+        self.assertIs(self.conversation.state, CallState.LISTENING)
+        await asyncio.gather(*asyncio.all_tasks()
+                             - {asyncio.current_task(), run})
+        # 2. The next frame ends the turn of the noise, and the agent says
+        # the reply again.
+        self.speech.later_pieces_gate.set()
+        await feed.feed([(False, 1)])
+        await self.conversation.playback_wait()
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+        self.assertEqual(len(self.client.requests), 2)
+        self.assertIn("cut off your last reply",
+                      self.client.requests[1][-1]["content"])
+
+    async def test_noise_without_a_cut_reply_gets_no_reply(self) -> None:
+        await self.conversation.run(frames_make([(True, 5), (False, 2)]))
+        await asyncio.gather(*asyncio.all_tasks() - {asyncio.current_task()})
+        await self.conversation.run(frames_make([(False, 1)]))
+        self.assertEqual(self.client.requests, [])
 
 
 if __name__ == "__main__":
