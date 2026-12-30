@@ -9,7 +9,7 @@
     {
       "name": "call.started",
       "summary": "The call started, with every setting it started with",
-      "description": "Always the first event of a call, with seq 1. Every default is filled in, so the event records the settings the call ran with even if a later daemon changes a default. The daemon never changes the call event; each later assist.sent event records a change.",
+      "description": "Always the first event of a call, with seq 1. Every default is filled in, so the event records the settings the call ran with even if a later daemon changes a default. The daemon never changes the call event; each later assist.action event records a change.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -197,7 +197,7 @@
     {
       "name": "line.keys",
       "summary": "Keys were pressed on the phone keypad",
-      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.sent event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
+      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -495,6 +495,114 @@
               "type": "string"
             },
             "description": "text mode: the facts that the agent asks for, as may_give_out keys. Empty otherwise."
+          }
+        }
+      ]
+    },
+    {
+      "name": "assist.action",
+      "summary": "A client sent call.assist: the request exactly as sent",
+      "description": "Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.mode and call.state once the sentence that plays has finished. Inside brief.may_give_out, a key set to null withdraws the fact.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "by",
+          "required": true,
+          "schema": {
+            "enum": [
+              "user",
+              "claude"
+            ]
+          }
+        },
+        {
+          "name": "assist_id",
+          "required": true,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "brief",
+          "required": true,
+          "schema": {
+            "oneOf": [
+              {
+                "$ref": "requests.json#/components/schemas/BriefUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "audio",
+          "required": true,
+          "schema": {
+            "oneOf": [
+              {
+                "$ref": "requests.json#/components/schemas/AudioUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "debug",
+          "required": true,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "keys",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ]

@@ -421,7 +421,7 @@
             "seq": {
               "type": "integer",
               "minimum": 1,
-              "description": "The seq of the assist.sent event that records the request."
+              "description": "The seq of the assist.action event that records the request."
             }
           }
         }
@@ -858,7 +858,7 @@
           "line.interrupted",
           "reply.latency",
           "assist.request",
-          "assist.sent",
+          "assist.action",
           "audio.mode",
           "call.stopped",
           "call.error",
