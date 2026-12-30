@@ -72,7 +72,7 @@ def _audio_mode(audio: dict) -> str:
 _AUDIO_CHANGES = {
     ("agent", "listen_in"): "User began listening",
     ("listen_in", "agent"): "User stopped listening",
-    ("take_over", "listen_in"): "User handed the call back, and is still "
+    ("take_over", "listen_in"): "User handed the call back and kept "
                                 "listening",
     ("take_over", "agent"): "User handed the call back",
 }

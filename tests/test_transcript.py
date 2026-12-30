@@ -158,7 +158,7 @@ class AudioChangeTextTest(unittest.TestCase):
                 (listening, agent, "User stopped listening"),
                 (listening, taken, "User took over"),
                 (taken, listening,
-                 "User handed the call back, and is still listening"),
+                 "User handed the call back and kept listening"),
                 (taken, agent, "User handed the call back"),
                 (agent, paused, "Call paused"),
                 (paused, agent, "Call resumed"),
