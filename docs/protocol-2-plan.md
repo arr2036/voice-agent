@@ -10,7 +10,7 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 ## Review status
 
 1. Methods: done. `rpc.discover`, `events.discover`, `ping`, `call.start`, `call.list`, `call.get`, `call.subscribe`, `call.unsubscribe`, `call.assist`, `call.stop`, `call.delete`.
-2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`, `state` (one field with substates of listening; the `hold` event goes), `said` (unchanged: absolute `audio_path`, no recorded event, one event per piece). To do: `keys`, `interrupt`, `latency`, `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
+2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`, `state` (one field with substates of listening; the `hold` event goes), `said` (unchanged: absolute `audio_path`, no recorded event, one event per piece), `keys` (adds `assist_seq`, null for the agent). To do: `interrupt`, `latency`, `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
 3. The tools of the agent: to do.
 
 ## Decisions
@@ -35,5 +35,5 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 18. The daemon validates `params` against the schemas in `requests.json`, and a test checks every example in `docs/protocol.md` against the schemas. `docs/protocol.md` keeps the narrative (terms, connection, parties, flows), and links to the OpenRPC documents for each message.
 19. `PROTOCOL_VERSION` becomes 2.
 20. Examples, tests, and fixtures never hold real people, numbers, addresses, accounts, or companies.
-21. Events: `client` names the client that sent a request (`user` or `claude`), in `call` and `assist`, as in `ping`; `by` names who spoke or acted on the call. Every notification carries `call_id` and `time`, and `seq` when logged. The `call` event fills in every default of `brief` and `audio`.
+21. Events: `by` names who did something on the call, from one set of actors (`agent`, `user`, `claude`, `other`, `daemon`), and each event narrows the set: `call` and `assist` take `user` or `claude`, `said` takes `agent`, `user`, or `other`, `keys` takes `agent`, `user`, or `claude`. `ping` keeps `client`, because `ping` names the connection. Every notification carries `call_id` and `time`, and `seq` when logged. The `call` event fills in every default of `brief` and `audio`.
 22. `state` values: `ringing`, `listening.speech`, `listening.hold`, `listening.paused`, `listening.user`, `speaking`, `ended`; `call.list` uses the same values. The `hold` event goes: a hold starts with a change to `listening.hold` and ends with a change from `listening.hold` to `listening.speech`. `listening.paused` while `audio.output_mode` is `none`, `listening.user` while the user has taken over. attach reads ON HOLD and PAUSED from the state.

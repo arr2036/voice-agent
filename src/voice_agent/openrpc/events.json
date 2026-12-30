@@ -34,10 +34,13 @@
           }
         },
         {
-          "name": "client",
+          "name": "by",
           "required": true,
           "schema": {
-            "$ref": "#/components/schemas/Client"
+            "enum": [
+              "user",
+              "claude"
+            ]
           }
         },
         {
@@ -165,7 +168,11 @@
           "name": "by",
           "required": true,
           "schema": {
-            "$ref": "requests.json#/components/schemas/Party"
+            "enum": [
+              "agent",
+              "user",
+              "other"
+            ]
           }
         },
         {
@@ -186,6 +193,65 @@
           }
         }
       ]
+    },
+    {
+      "name": "keys",
+      "summary": "Keys were pressed on the phone keypad",
+      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "by",
+          "required": true,
+          "schema": {
+            "enum": [
+              "agent",
+              "user",
+              "claude"
+            ]
+          }
+        },
+        {
+          "name": "assist_seq",
+          "required": true,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        },
+        {
+          "name": "keys",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9*#A-D]{1,32}$"
+          }
+        }
+      ]
     }
   ],
   "components": {
@@ -200,12 +266,15 @@
         "minimum": 1,
         "description": "The position of the event in the call log, with no gaps."
       },
-      "Client": {
+      "Actor": {
         "enum": [
+          "agent",
           "user",
-          "claude"
+          "claude",
+          "other",
+          "daemon"
         ],
-        "description": "The client that sent the request: the same name and values as the client of ping."
+        "description": "Who did something on the call: the agent, the user, Claude, the other person, or the daemon itself. Each event narrows the set to the actors that can cause it."
       }
     }
   }
