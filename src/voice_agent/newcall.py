@@ -146,7 +146,6 @@ class NewCallScreen(Screen[str | None]):
 
     BINDINGS = [
         Binding("ctrl+s", "start", "Start the call", priority=True),
-        Binding("ctrl+a", "fact_add", "Add fact", priority=True),
         Binding("escape", "cancel", "Cancel")]
 
     def compose(self) -> ComposeResult:
@@ -210,9 +209,9 @@ class NewCallScreen(Screen[str | None]):
         elif row.fact == ("", ""):
             self.query_one("#principal", Input).focus()
         else:
-            self.action_fact_add()
+            self._fact_add()
 
-    def action_fact_add(self) -> None:
+    def _fact_add(self) -> None:
         """Adds an empty fact, and puts the cursor in the row."""
         row = FactRow(is_focused=True)
         self.query_one("#facts").mount(row)
