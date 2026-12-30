@@ -699,6 +699,62 @@
           }
         }
       ]
+    },
+    {
+      "name": "call.stopped",
+      "summary": "The call ended: who ended the call, and why",
+      "description": "The only event after call.stopped is call.state with ended. reason is free text, possibly empty; for call.no_answer, call.busy, call.rejected, and call.bad_number, reason holds the SIP status.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "by",
+          "required": true,
+          "schema": {
+            "enum": [
+              "agent",
+              "other",
+              "daemon",
+              "user",
+              "claude"
+            ]
+          }
+        },
+        {
+          "name": "code",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/StopCode"
+          }
+        },
+        {
+          "name": "reason",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     }
   ],
   "components": {
@@ -722,6 +778,23 @@
           "daemon"
         ],
         "description": "Who did something on the call: the agent, the user, Claude, the other person, or the daemon itself. Each event narrows the set to the actors that can cause it."
+      },
+      "StopCode": {
+        "enum": [
+          "goal.completed",
+          "goal.not_completed",
+          "goal.voicemail",
+          "call.hung_up",
+          "call.no_answer",
+          "call.busy",
+          "call.rejected",
+          "call.bad_number",
+          "call.dropped",
+          "daemon.error",
+          "daemon.shutdown",
+          "client.requested"
+        ],
+        "description": "goal.*: the agent ended the call with the end_call tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
       }
     }
   }
