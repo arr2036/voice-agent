@@ -826,6 +826,19 @@ class AttachApp(App):
     to create the control socket again, and then connects again."""
 
     TITLE = "voice-agent"
+    # Textual draws the "tall" border of a field with partial block
+    # characters, which many terminal fonts draw narrower than a cell, so the
+    # edge shows as a stray bar beside the field. A round border uses line
+    # characters, which every font draws whole.
+    CSS = """
+    Input, TextArea, ToggleButton, SelectCurrent, SelectOverlay {
+        border: round $border-blurred;
+    }
+    Input:focus, TextArea:focus, ToggleButton:focus,
+    Select:focus > SelectCurrent, SelectOverlay:focus {
+        border: round $border;
+    }
+    """
     # Ctrl-P pauses the agent, and the command palette would take Ctrl-P.
     ENABLE_COMMAND_PALETTE = False
     # A screen key on Ctrl-C, such as the stop key, goes first. Ctrl-C comes
