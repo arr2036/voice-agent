@@ -706,10 +706,14 @@
       "CallState": {
         "enum": [
           "ringing",
-          "listening",
+          "listening.speech",
+          "listening.hold",
+          "listening.paused",
+          "listening.user",
           "speaking",
           "ended"
-        ]
+        ],
+        "description": "The state of the call. The part before the dot says whether the agent listens; the part after it says what to."
       },
       "AssistMode": {
         "enum": [
@@ -853,7 +857,6 @@
           "keys",
           "interrupt",
           "latency",
-          "hold",
           "assist_request",
           "assist",
           "audio",
