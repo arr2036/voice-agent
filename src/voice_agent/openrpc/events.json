@@ -63,7 +63,7 @@
                   "goal",
                   "may_give_out",
                   "principal_name",
-                  "agent_request_user_assist"
+                  "assist_request_allowed"
                 ]
               }
             ]
