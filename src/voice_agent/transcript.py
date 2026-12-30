@@ -42,7 +42,7 @@ _SPEAKERS = {"other": ("Them:  ", "bold cyan"),
 
 def audio_text(audio: dict) -> str:
     """Return who has the call under the audio settings `audio`, in words,
-    with the headset gain while the user hears the call."""
+    with the gain on the other person while the user hears the call."""
     is_user_hearing = "user" in audio["input_mode"]
     match audio["output_mode"]:
         case "none":
@@ -54,7 +54,7 @@ def audio_text(audio: dict) -> str:
                 else "the agent runs the call"
     gain_db = audio.get("headset_gain_db")
     if is_user_hearing and gain_db is not None:
-        text += f", headset {gain_db:+g} dB"
+        text += f", level {gain_db:+g} dB"
     return text
 
 
