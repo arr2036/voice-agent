@@ -65,11 +65,22 @@ class AgentRecording:
         """
         if not self._pieces or self._end <= now:
             return None
-        piece = self._pieces[-1]
-        piece["interrupted"] = True
-        piece["end"] = now
+        # The speaker queues the later pieces of a reply behind the piece that
+        # is playing at `now`. Because the `start` of a queued piece is after
+        # `now`, the queued piece never plays. The loop marks the queued piece
+        # as interrupted, with `end` equal to `start`.
+        cut = None
+        for piece in self._pieces:
+            if piece["end"] <= now:
+                continue
+            piece["interrupted"] = True
+            piece["end"] = max(now, piece["start"])
+            if cut is None:
+                cut = piece
+        self._chunks = [(start, chunk) for start, chunk in self._chunks
+                        if start < now]
         self._end = now
-        return piece["said_seq"], max(0, round((now - piece["start"]) * 1000))
+        return cut["said_seq"], max(0, round((now - cut["start"]) * 1000))
 
     def pieces(self) -> list[dict]:
         """Return each piece with its text, the words sent to the speech
