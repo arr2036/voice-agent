@@ -37,12 +37,12 @@ ENDED_CALL = [
     {"type": "call.state", "time": "2026-12-29T01:45:08.100Z", "seq": 2,
      "state": "listening.speech"},
     {"type": "line.said", "time": "2026-12-29T01:45:10.000Z", "seq": 3,
-     "by": "other", "text": "Hello?"},
+     "by": "other", "text": "Hello?", "audio_path": None},
     {"type": "assist.request", "time": "2026-12-29T01:45:12.000Z", "seq": 4,
      "assist_id": 1, "mode": "text", "reason": "Need a number",
      "needed": ["callback number"]},
     {"type": "line.said", "time": "2026-12-29T01:45:13.000Z", "seq": 5,
-     "by": "agent", "text": "Goodbye."},
+     "by": "agent", "text": "Goodbye.", "audio_path": None},
     {"type": "call.stopped", "time": "2026-12-29T01:45:14.000Z", "seq": 6,
      "by": "agent", "code": "goal_result.completed", "reason": "done"},
     {"type": "call.state", "time": "2026-12-29T01:45:14.001Z", "seq": 7,
@@ -64,7 +64,7 @@ class FakeCall:
     async def __aenter__(self) -> "FakeCall":
         self.events.__enter__()
         self.events.publish("call.started", by="claude", to="simulated:",
-                            brief={"goal": "Test"},
+                            brief=ENDED_CALL[0]["brief"],
                             audio=ENDED_CALL[0]["audio"], debug=False)
         return self
 
@@ -80,7 +80,8 @@ class FakeCall:
     async def run(self) -> None:
         """Listen until `end`, then end."""
         self.events.publish("call.state", state="listening.speech")
-        self.events.publish("line.said", by="other", text="Hello?")
+        self.events.publish("line.said", by="other", text="Hello?",
+                            audio_path=None)
         await self._end.wait()
         self.events.publish("call.state", state="ended")
 
@@ -318,7 +319,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                     (["call.state"], "event has the wrong type"),
                     ({"call.state": {"x": 1}}, 'unknown field'),
                     ({"audio.levels": {"resolution_db": 0}},
-                     "resolution_db must be between")):
+                     "resolution_db must be from 0.1 to 60")):
                 with self.subTest(event=event):
                     with self.assertRaisesRegex(ControlError, error):
                         await client.request("call.subscribe",
@@ -494,7 +495,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 (self._request(1, "ping"),
                  (1, -32602, "client is required")),
                 (self._request(1, "ping", client="robot"),
-                 (1, -32602, 'unknown client "robot"')),
+                 (1, -32602, "client must be one of: user, claude")),
                 (self._request(1, "call.list", colour="blue"),
                  (1, -32602, 'unknown field "colour"'))):
             with self.subTest(request=request):
@@ -596,7 +597,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         async with self._client() as client:
             for fields, error in (
                     ({"to": "fax:123", "brief": {"goal": "x"}},
-                     'unknown scheme "fax"'),
+                     "to must be a URI with the scheme tel:"),
                     ({"to": "tel:+18005550100", "brief": {"goal": "x"}},
                      "SIP is not configured"),
                     ({"to": "simulated:"}, "brief is required"),
@@ -621,6 +622,61 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
+    """The client checks each result and each notification against the
+    OpenRPC documents, with a fake daemon that breaks the documents."""
+
+    async def asyncSetUp(self) -> None:
+        self._folder = tempfile.TemporaryDirectory()
+        self.socket_path = Path(self._folder.name) / "daemon.sock"
+        self._server = await asyncio.start_unix_server(
+            self._serve, path=str(self.socket_path))
+
+    async def asyncTearDown(self) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+        self._folder.cleanup()
+
+    @staticmethod
+    async def _serve(reader: asyncio.StreamReader,
+                     writer: asyncio.StreamWriter) -> None:
+        # The ping gets a good result. call.subscribe gets a bad
+        # notification and a good one, then a result without seq_pos.
+        async for line in reader:
+            request = json.loads(line)
+            replies = []
+            match request["method"]:
+                case "ping":
+                    replies.append({"result": {"version": "0",
+                                               "protocol": PROTOCOL_VERSION}})
+                case "call.subscribe":
+                    params = {"call_id": ENDED_CALL_ID,
+                              "time": "2026-12-29T01:45:08.000Z", "seq": 2}
+                    replies += [
+                        {"method": "call.state",
+                         "params": {**params, "state": "dancing"}},
+                        {"method": "call.state",
+                         "params": {**params, "state": "ended"}},
+                        {"result": {}}]
+            for reply in replies:
+                if "result" in reply:
+                    reply["id"] = request["id"]
+                writer.write(json.dumps({"jsonrpc": "2.0", **reply}).encode()
+                             + b"\n")
+            await writer.drain()
+        writer.close()
+
+    async def test_a_bad_result_fails_and_a_bad_event_is_dropped(
+            self) -> None:
+        async with ControlClient("user", self.socket_path) as client:
+            with self.assertLogs("voice_agent.protocol") as logs:
+                with self.assertRaisesRegex(ControlError,
+                                            "seq_pos is required"):
+                    async for _ in client.subscribe(ENDED_CALL_ID):
+                        pass
+        self.assertIn("Dropping a call.state notification", logs.output[0])
 
 
 class LevelsTest(unittest.IsolatedAsyncioTestCase):

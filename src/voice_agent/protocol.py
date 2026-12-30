@@ -3,18 +3,25 @@
 `ControlClient` is the one client that the terminal interface, the MCP
 server, and the practice call use. The client is asyncio throughout: one
 reader task takes every message from the daemon, resolves the future of the
-request that a reply answers, and puts each stream message on the queue of
-the call that the message belongs to. Nothing blocks and nothing polls.
+request that a reply answers, and puts each notification on the queue of
+the call that the notification belongs to. Nothing blocks and nothing
+polls. The client checks each result and each notification against the
+OpenRPC documents, as the daemon checks each request.
 """
 
 import asyncio
 import contextlib
 import itertools
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 from .paths import SOCKET_PATH
+from .settings import RequestError
+from .validation import params_check, result_check
+
+LOG = logging.getLogger("voice_agent.protocol")
 
 # A stream message line can hold a whole `call` event, which stays well
 # below this limit.
@@ -134,6 +141,13 @@ class ControlClient:
                 future.set_result(message)
             return
         method, params = message["method"], message["params"]
+        try:
+            params_check("events.json", method, params)
+        except RequestError as error:
+            # An exception here would end the reader, and every call of the
+            # connection with the reader, so the one bad event goes.
+            LOG.warning("Dropping a %s notification, %s", method, error)
+            return
         call_id = params["call_id"]
         if call_id in self._streams:
             self._streams[call_id].put_nowait(
@@ -154,7 +168,8 @@ class ControlClient:
     async def request(self, method: str, **params) -> dict:
         """Send one request, and return the `result` of the reply.
 
-        An `error` reply raises `ControlError`.
+        An `error` reply raises `ControlError`, and so does a `result` that
+        does not match the schema of the method in requests.json.
         """
         request_id = next(self._request_ids)
         future = asyncio.get_running_loop().create_future()
@@ -167,6 +182,10 @@ class ControlClient:
         if "error" in reply:
             raise ControlError(reply["error"]["message"],
                                reply["error"]["code"])
+        try:
+            result_check(method, reply["result"])
+        except RequestError as error:
+            raise ControlError(str(error)) from error
         return reply["result"]
 
     @contextlib.asynccontextmanager

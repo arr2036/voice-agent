@@ -14,24 +14,14 @@ import functools
 import json
 import logging
 import math
-from importlib import resources
 from importlib.metadata import version
 
 from .events import time_now
-from .paths import CALL_ID
 from .protocol import PROTOCOL_VERSION
-from .settings import ErrorCode, RequestError, fields_check
+from .settings import ErrorCode, RequestError
+from .validation import document, params_check
 
 LOG = logging.getLogger("voice_agent.daemon")
-
-PARTIES = ("user", "claude")
-
-# The types of the events of a call, as `call.subscribe` and `call.get`
-# filter the events.
-EVENT_TYPES = ("call.started", "call.state", "line.said", "line.keys",
-               "line.interrupted", "reply.latency", "assist.request",
-               "assist.action", "audio.modify", "call.stopped", "call.error",
-               "audio.levels", "debug.speech", "debug.music", "debug.detail")
 
 # Each method that needs the party of the connection, and so a `ping` first.
 _PARTY_METHODS = ("call.start", "call.assist", "call.stop", "call.delete")
@@ -48,13 +38,6 @@ _LEVELS_DEFAULT = (1.0, 20.0)
 
 def _db(peak: float) -> float:
     return 20 * math.log10(peak) if peak > 0 else -math.inf
-
-
-@functools.cache
-def _document(name: str) -> dict:
-    """Return one of the OpenRPC documents that the package holds."""
-    return json.loads(resources.files("voice_agent.openrpc")
-                      .joinpath(name).read_text())
 
 
 class _Levels:
@@ -144,66 +127,25 @@ class _EventFilter:
     out at the default settings.
     """
 
-    def __init__(self, value) -> None:
+    def __init__(self, value: dict | None) -> None:
         self.types: frozenset[str] | None = None
         self.levels: tuple[float, float] | None = _LEVELS_DEFAULT
         if value is None:
             return
-        if not isinstance(value, dict):
-            raise RequestError("event has the wrong type")
-        for kind, settings in value.items():
-            if kind not in EVENT_TYPES:
-                raise RequestError(f'unknown event type "{kind}"')
-            if not isinstance(settings, dict):
-                raise RequestError(f'event."{kind}" has the wrong type')
-            if kind != "audio.levels":
-                fields_check(settings, (), f'event."{kind}".')
         self.types = frozenset(value)
-        self.levels = _levels_check(value["audio.levels"]) \
-            if "audio.levels" in value else None
+        levels = value.get("audio.levels")
+        self.levels = None if levels is None else (
+            levels.get("resolution_db", _LEVELS_DEFAULT[0]),
+            levels.get("max_refresh_hz", _LEVELS_DEFAULT[1]))
 
     def matches(self, event: dict) -> bool:
         """Whether the filter passes a logged event."""
         return self.types is None or event["type"] in self.types
 
 
-def _levels_check(levels: dict) -> tuple[float, float]:
-    fields_check(levels, ("resolution_db", "max_refresh_hz"),
-                 'event."audio.levels".')
-    resolution_db = levels.get("resolution_db", _LEVELS_DEFAULT[0])
-    max_refresh_hz = levels.get("max_refresh_hz", _LEVELS_DEFAULT[1])
-    if not _is_number(resolution_db) or not 0.1 <= resolution_db <= 60:
-        raise RequestError('event."audio.levels".resolution_db must be '
-                           "between 0.1 and 60")
-    if not _is_number(max_refresh_hz) or not 1 <= max_refresh_hz <= 31:
-        raise RequestError('event."audio.levels".max_refresh_hz must be '
-                           "between 1 and 31")
-    return resolution_db, max_refresh_hz
-
-
-def _is_number(value) -> bool:
-    # A bool is an int to Python, and is not a number of the protocol.
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _is_integer(value) -> bool:
+    # A bool is an int to Python, and is not an integer of the protocol.
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _call_id_check(params: dict) -> str:
-    call_id = params.get("call_id")
-    if call_id is None:
-        raise RequestError("call_id is required")
-    if not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id):
-        raise RequestError("call_id must be a call ID")
-    return call_id
-
-
-def _seq_pos_check(params: dict) -> int:
-    seq_pos = params.get("seq_pos", 0)
-    if not _is_integer(seq_pos) or seq_pos < 0:
-        raise RequestError("seq_pos must be 0 or more")
-    return seq_pos
 
 
 class _EnvelopeError(Exception):
@@ -341,6 +283,11 @@ class ClientConnection:
             self._error(request_id, ErrorCode.PING_REQUIRED,
                         f"{method} needs a ping first")
             return
+        try:
+            params_check("requests.json", method, params)
+        except RequestError as error:
+            self._error(request_id, error.code, str(error))
+            return
         task = asyncio.create_task(
             self._handle(self._handlers[method], request_id, params))
         self._tasks.add(task)
@@ -362,22 +309,15 @@ class ClientConnection:
         self._send({"id": request_id, "result": result})
 
     @staticmethod
-    async def _rpc_discover(params: dict) -> dict:
-        fields_check(params, ())
-        return _document("requests.json")
+    async def _rpc_discover(_params: dict) -> dict:
+        return document("requests.json")
 
     @staticmethod
-    async def _events_discover(params: dict) -> dict:
-        fields_check(params, ())
-        return _document("events.json")
+    async def _events_discover(_params: dict) -> dict:
+        return document("events.json")
 
     async def _ping(self, params: dict) -> dict:
-        fields_check(params, ("client",))
-        client = params.get("client")
-        if client is None:
-            raise RequestError("client is required")
-        if client not in PARTIES:
-            raise RequestError(f'unknown client "{client}"')
+        client = params["client"]
         if self._party is not None and client != self._party:
             raise RequestError(f'client is already "{self._party}"',
                                ErrorCode.CLIENT_ALREADY_SET)
@@ -391,25 +331,14 @@ class ClientConnection:
         return {"call_id": call.call_id}
 
     async def _list(self, params: dict) -> dict:
-        fields_check(params, ("include_ended", "limit", "before"))
-        include_ended = params.get("include_ended", True)
-        limit = params.get("limit", 20)
-        before = params.get("before")
-        if not isinstance(include_ended, bool):
-            raise RequestError("include_ended has the wrong type")
-        if not _is_integer(limit) or not 1 <= limit <= 100:
-            raise RequestError("limit must be from 1 to 100")
-        if before is not None and (not isinstance(before, str)
-                                   or not CALL_ID.fullmatch(before)):
-            raise RequestError("before must be a call ID")
         entries, is_more, total = self._registry.summaries(
-            include_ended, limit, before)
+            params.get("include_ended", True), params.get("limit", 20),
+            params.get("before"))
         return {"call": entries, "more": is_more, "total": total}
 
     async def _get(self, params: dict) -> dict:
-        fields_check(params, ("call_id", "seq_pos", "event"))
-        call_id = _call_id_check(params)
-        seq_pos = _seq_pos_check(params)
+        call_id = params["call_id"]
+        seq_pos = params.get("seq_pos", 0)
         events = _EventFilter(params.get("event"))
         if events.types is not None and "audio.levels" in events.types:
             raise RequestError("audio.levels events are not logged")
@@ -419,13 +348,12 @@ class ClientConnection:
                           if events.matches(event)]}
 
     async def _subscribe(self, params: dict) -> dict:
-        fields_check(params, ("call_id", "seq_pos", "event"))
         events = _EventFilter(params.get("event"))
         if "call_id" not in params:
             return self._subscribe_all(params, events)
-        call_id = _call_id_check(params)
+        call_id = params["call_id"]
         has_seq_pos = "seq_pos" in params
-        seq_pos = _seq_pos_check(params)
+        seq_pos = params.get("seq_pos", 0)
         call = self._registry.find(call_id)
         if self._all_calls is not None:
             raise RequestError("this connection follows every call, and "
@@ -559,9 +487,8 @@ class ClientConnection:
             self._ended_send(call.call_id)
 
     async def _unsubscribe(self, params: dict) -> dict:
-        fields_check(params, ("call_id",))
         if "call_id" in params:
-            tasks = [self._subscriptions.get(_call_id_check(params))]
+            tasks = [self._subscriptions.get(params["call_id"])]
         else:
             tasks = [self._all_calls, *self._subscriptions.values()]
             self._all_calls = None
@@ -574,7 +501,7 @@ class ClientConnection:
         return {}
 
     async def _assist(self, params: dict) -> dict:
-        call = self._registry.running(_call_id_check(params))
+        call = self._registry.running(params["call_id"])
         fields = {name: value for name, value in params.items()
                   if name != "call_id"}
         audio = fields.get("audio")
@@ -586,16 +513,11 @@ class ClientConnection:
         return {"seq": call.assist(self._party, fields)}
 
     async def _stop(self, params: dict) -> dict:
-        fields_check(params, ("call_id", "reason"))
-        call_id = _call_id_check(params)
-        reason = params.get("reason", "")
-        if not isinstance(reason, str):
-            raise RequestError("reason has the wrong type")
-        return {"seq": self._registry.stop(call_id, self._party, reason)}
+        return {"seq": self._registry.stop(params["call_id"], self._party,
+                                           params.get("reason", ""))}
 
     async def _delete(self, params: dict) -> dict:
-        fields_check(params, ("call_id",))
-        call_id = _call_id_check(params)
+        call_id = params["call_id"]
         # The call log is the record of the user, which Claude can read but
         # cannot erase.
         if self._party != "user":

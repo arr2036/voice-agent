@@ -35,7 +35,7 @@ from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
 from .connection import ClientConnection
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
-                       audio_settings_update, brief_create, fields_check)
+                       audio_settings_update, brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
 from .summary import call_summary
 
@@ -92,26 +92,15 @@ class CallRegistry:
         self._start_queues: set[asyncio.Queue] = set()
 
     def start(self, request: dict, by: str) -> Call:
-        """Check a `start` request, and return the call, not yet opened."""
-        fields_check(request, ("to", "brief", "audio", "debug"))
-        to = request.get("to")
-        if not isinstance(to, str) or not to:
-            raise RequestError("to is required")
+        """Check a `call.start` request, whose `params` match the schema, and
+        return the call, not yet opened."""
+        to = request["to"]
         line_scheme_check(to, self._resources.sip)
-        brief = request.get("brief")
-        if brief is None:
-            raise RequestError("brief is required")
-        if not isinstance(brief, dict):
-            raise RequestError("brief has the wrong type")
-        audio = request.get("audio", {})
-        if not isinstance(audio, dict):
-            raise RequestError("audio has the wrong type")
         settings = CallSettings(
-            audio=audio_settings_update(AudioSettings(), audio,
+            audio=audio_settings_update(AudioSettings(),
+                                        request.get("audio", {}),
                                         is_running=False),
             debug=request.get("debug", False))
-        if not isinstance(settings.debug, bool):
-            raise RequestError("debug has the wrong type")
         if to.startswith("local:") and settings.audio.input_mode != "agent":
             raise RequestError("a local: call takes audio.input_mode agent, "
                                "because the user is the other person")
@@ -119,7 +108,7 @@ class CallRegistry:
             raise RequestError("audio.output_mode must be agent at the start "
                                "of a call")
         call = Call(self._call_id_create(),
-                    CallStart(to, brief_create(brief), settings, by),
+                    CallStart(to, brief_create(request["brief"]), settings, by),
                     self._resources)
         self.local_audio_check(call)
         return call

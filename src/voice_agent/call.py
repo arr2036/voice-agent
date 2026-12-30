@@ -29,16 +29,14 @@ from .audio import LevelMeter
 from .brief import CallBrief
 from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
 from .events import EventBus
-from .keypad import KEYS
 from .config import SipSettings
 from .line import AbstractLine, LineContext, LineFailure, line_create
 from .operator_audio import OperatorAudio, duplex_create
 from .paths import call_log_path
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
-                       audio_settings_update, brief_update, fields_check)
+                       audio_settings_update, brief_update)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
-from .tools import KEYS_MAX, keys_check
 
 
 def _local_audio_free(_call: "Call", _modes: tuple[str, str]) -> None:
@@ -228,15 +226,13 @@ class Call:
             is_speech=self.conversation.is_speech)
 
     def assist(self, by: str, request: dict) -> int:
-        """Apply an `assist` command, and return the `seq` of the `assist`
-        event.
+        """Apply a `call.assist` request, and return the `seq` of the
+        `assist.action` event.
 
-        `request` holds the fields of the command after `call_id`. Every
-        field is checked before any change, so a refused command changes
-        nothing.
+        `request` holds the parameters after `call_id`, which match the
+        schema of `call.assist`. The checks that a schema cannot make run
+        before any change, so a refused request changes nothing.
         """
-        fields_check(request, ("assist_id", "text", "brief", "audio",
-                               "debug", "keys"))
         assist_id = request.get("assist_id")
         text = request.get("text")
         keys = request.get("keys")
@@ -244,23 +240,14 @@ class Call:
                    for name in ("text", "brief", "audio", "debug", "keys")):
             raise RequestError("assist needs text, brief, audio, debug, or "
                                "keys")
-        if keys is not None and not keys_check(keys):
-            raise RequestError(f"keys must be 1 to {KEYS_MAX} of "
-                               f"{KEYS}")
         if assist_id is not None:
             self._assist_id_check(assist_id)
-        if text is not None and not isinstance(text, str):
-            raise RequestError("text has the wrong type")
-        if text == "":
-            raise RequestError("text must not be empty")
         brief = brief_update(self.start.brief, request["brief"]) \
             if request.get("brief") is not None else None
         audio = audio_settings_update(self.start.settings.audio,
                                       request["audio"], is_running=True) \
             if request.get("audio") is not None else None
         debug = request.get("debug")
-        if debug is not None and not isinstance(debug, bool):
-            raise RequestError("debug has the wrong type")
 
         seq = self.events.publish(
             "assist.action", by=by, assist_id=assist_id, text=text,
