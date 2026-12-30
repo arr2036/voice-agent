@@ -40,6 +40,24 @@ _SPEAKERS = {"other": ("Them:  ", "bold cyan"),
              "user": ("You:   ", "bold green")}
 
 
+def audio_text(audio: dict) -> str:
+    """Return who has the call under the audio settings `audio`, in words,
+    with the headset gain while the user hears the call."""
+    is_user_hearing = "user" in audio["input_mode"]
+    match audio["output_mode"]:
+        case "none":
+            text = "paused" + (", you listen in" if is_user_hearing else "")
+        case "user":
+            text = "you took over"
+        case _:
+            text = "you listen in" if is_user_hearing \
+                else "the agent runs the call"
+    gain_db = audio.get("headset_gain_db")
+    if is_user_hearing and gain_db is not None:
+        text += f", headset {gain_db:+g} dB"
+    return text
+
+
 def event_text(event: dict) -> Text | None:
     """Return the log line for an event, or None for an event not shown."""
     line = None
@@ -79,9 +97,8 @@ def event_text(event: dict) -> Text | None:
                         f"{event['text'] or f'changes {changed}'}",
                         "bold yellow")
         case "audio.modify":
-            modes = event["audio"]
-            line = Text(f"Audio: in {modes['input_mode']}, "
-                        f"out {modes['output_mode']}", "bold yellow")
+            line = Text(f"Audio: {audio_text(event['audio'])}",
+                        "bold yellow")
         case "call.stopped":
             line = Text(f"Stopped by {event['by']} ({event['code']}): "
                         f"{event['reason']}", "bold")

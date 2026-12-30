@@ -3,8 +3,9 @@
 import unittest
 
 from voice_agent.audio import LevelMeter
-from voice_agent.transcript import (FLOOR_DB, METER_WIDTH, elapsed_text,
-                                  event_text, log_text, meter_text)
+from voice_agent.transcript import (FLOOR_DB, METER_WIDTH, audio_text,
+                                    elapsed_text, event_text, log_text,
+                                    meter_text)
 
 
 class LevelMeterTest(unittest.TestCase):
@@ -117,3 +118,20 @@ class KeysTextTest(unittest.TestCase):
             with self.subTest(by=by):
                 line = event_text({"type": "line.keys", "by": by, "keys": "1"})
                 self.assertEqual(str(line.style), style)
+
+
+class AudioTextTest(unittest.TestCase):
+    """The audio settings in words."""
+
+    def test_each_mode_names_who_has_the_call(self) -> None:
+        for (input_mode, output_mode), text in (
+                (("agent", "agent"), "the agent runs the call"),
+                (("agent+user", "agent"), "you listen in, headset +6 dB"),
+                (("agent+user", "user"), "you took over, headset +6 dB"),
+                (("agent", "none"), "paused"),
+                (("agent+user", "none"),
+                 "paused, you listen in, headset +6 dB")):
+            with self.subTest(modes=(input_mode, output_mode)):
+                self.assertEqual(audio_text({
+                    "input_mode": input_mode, "output_mode": output_mode,
+                    "headset_gain_db": 6.0}), text)

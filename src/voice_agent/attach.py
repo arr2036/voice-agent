@@ -61,7 +61,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from .summary import CallSummary
-from .transcript import log_text, meter_text
+from .transcript import audio_text, log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
@@ -709,8 +709,6 @@ class CallScreen(Screen):
 
     def _header_show(self) -> None:
         goal = self._details.get("brief", {}).get("goal", "")
-        gain_db = self._audio.get("headset_gain_db")
-        gain = "" if gain_db is None else f", headset {gain_db:+g} dB"
         self.query_one("#header", Static).update(Text.assemble(
             (f"{self.call_id}  ", "bold"), (self._state, "bold yellow"),
             ("  PAUSED" if self._state == "listening.paused" else "",
@@ -718,8 +716,7 @@ class CallScreen(Screen):
             ("  ON HOLD" if self._state == "listening.hold" else "",
              "bold magenta"),
             f"  to {self._details.get('to', '?')}  ",
-            (f"in {self._audio['input_mode']}, "
-             f"out {self._audio['output_mode']}{gain}", "dim"),
+            (audio_text(self._audio), "dim"),
             f"\n{goal}"))
 
     def _meters_show(self) -> None:
