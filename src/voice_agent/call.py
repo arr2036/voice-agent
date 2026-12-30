@@ -221,9 +221,10 @@ class Call:
         # Each audio block reports the peaks of the block. Every subscriber
         # combines the peaks at the resolution and rate that the subscriber
         # asked for, so the peaks go out unchanged.
-        input_peak, output_peak = self.meter.read()
+        from_line_peak, to_line_peak = self.meter.read()
         self.events.publish_transient(
-            "levels", input=round(input_peak, 4), output=round(output_peak, 4),
+            "levels", from_line=round(from_line_peak, 4),
+            to_line=round(to_line_peak, 4),
             is_speech=self.conversation.is_speech)
 
     def assist(self, by: str, request: dict) -> int:

@@ -548,7 +548,7 @@ class CallScreen(Screen):
         self._state = "?"
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
         self._started_at = None
-        self._levels = {"input": 0.0, "output": 0.0, "is_speech": False}
+        self._levels = {"from_line": 0.0, "to_line": 0.0, "is_speech": False}
         self._player: Process | None = None
         self._playing: TranscriptLine | None = None
         self._is_replaying = False
@@ -598,7 +598,7 @@ class CallScreen(Screen):
                     self._controls_hide()
                     # No `levels` event follows the end of a call, so the
                     # meters would hold the last reading.
-                    self._levels = {"input": 0.0, "output": 0.0,
+                    self._levels = {"from_line": 0.0, "to_line": 0.0,
                                     "is_speech": False}
                     self._meters_show()
             case "audio":
@@ -755,13 +755,12 @@ class CallScreen(Screen):
             f"\n{goal}"))
 
     def _meters_show(self) -> None:
-        audio = self._details.get("audio", {})
+        # During a take-over, the voice that goes to the line is the user's.
+        speaker = "You" if self._audio["output_mode"] == "user" else "Agent"
         self.query_one("#meters", Static).update(Text("\n").join([
-            meter_text("Them", self._levels["input"],
-                       audio.get("input_device") or "default input",
+            meter_text("Them", self._levels["from_line"], "from the line",
                        self._levels["is_speech"]),
-            meter_text("Agent", self._levels["output"],
-                       audio.get("output_device") or "default output")]))
+            meter_text(speaker, self._levels["to_line"], "to the line")]))
 
     async def _request(self, command: str, **fields) -> None:
         try:

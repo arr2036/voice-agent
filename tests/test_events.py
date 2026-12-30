@@ -40,7 +40,7 @@ class EventBusTest(unittest.IsolatedAsyncioTestCase):
     async def test_transient_events_reach_subscribers_but_not_the_log(
             self) -> None:
         queue = self.bus.subscribe()
-        self.bus.publish_transient("levels", input=0.5)
+        self.bus.publish_transient("levels", from_line=0.5)
         event = queue.get_nowait()
         self.assertNotIn("seq", event)
         self.assertEqual(self.bus.seq, 0)

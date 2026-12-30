@@ -420,11 +420,11 @@ class _Levels:
         """Take the peaks of one block of audio."""
         now = self._loop.time()
         if self._timer is None and now >= self._window_at + self._interval_s:
-            self._peaks = [event["input"], event["output"]]
+            self._peaks = [event["from_line"], event["to_line"]]
             self._window_at = now
         else:
-            self._peaks = [max(self._peaks[0], event["input"]),
-                           max(self._peaks[1], event["output"])]
+            self._peaks = [max(self._peaks[0], event["from_line"]),
+                           max(self._peaks[1], event["to_line"])]
         self._is_speech = event["is_speech"]
         if not self._is_changed() or self._timer is not None:
             return
@@ -437,11 +437,11 @@ class _Levels:
     def _is_changed(self) -> bool:
         if self._sent is None:
             return True
-        sent_input, sent_output, sent_is_speech = self._sent
+        sent_from_line, sent_to_line, sent_is_speech = self._sent
         if self._is_speech != sent_is_speech:
             return True
         levels = (_db(self._peaks[0]), _db(self._peaks[1]))
-        sent = (_db(sent_input), _db(sent_output))
+        sent = (_db(sent_from_line), _db(sent_to_line))
         if all(level < _SILENCE_DB for level in levels):
             # One event announces the silence, then nothing until a change.
             return not all(level < _SILENCE_DB for level in sent)
@@ -455,7 +455,7 @@ class _Levels:
         self._sent_at = self._loop.time()
         self._window_at = self._sent_at
         self._send({"type": "levels", "time": time_now(),
-                    "input": self._peaks[0], "output": self._peaks[1],
+                    "from_line": self._peaks[0], "to_line": self._peaks[1],
                     "is_speech": self._is_speech})
         self._peaks = [0.0, 0.0]
 

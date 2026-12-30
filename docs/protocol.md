@@ -376,7 +376,7 @@ The last stream message of a subscription is:
 | `call_id` | string | The call to follow. Without `call_id`, the subscription follows every call. |
 | `seq_pos` | integer | The `seq` that the client has read up to. The daemon sends the events with a higher `seq`, then each new event. A client that reconnects passes the highest `seq` that the client received before the connection closed. Default: 0. |
 | `levels` | object or null | Asks the daemon to send `levels` events. When `levels` is null or absent, the daemon does not send `levels` events. |
-| `levels.resolution_db` | number | The smallest change in `input` or `output`, in decibels (dB), that makes the daemon send a `levels` event. Default: 1.0. |
+| `levels.resolution_db` | number | The smallest change in `from_line` or `to_line`, in decibels (dB), that makes the daemon send a `levels` event. Default: 1.0. |
 | `levels.max_refresh_hz` | number | The largest number of `levels` events that the daemon sends in one second. Default: 20. |
 | `event` | array of strings | The event types to send, as values of the `type` field of an event. The daemon does not send an event of any other type. Without `event`, the daemon sends every event. |
 
@@ -395,10 +395,10 @@ For an ended call, the daemon replays the call log after `seq_pos`, then sends `
 
 The daemon sends a `levels` event on a subscription only when both of the following conditions hold:
 
-1. `is_speech` changed, or `input` or `output` changed by at least `resolution_db` since the previous `levels` event to the subscriber.
+1. `is_speech` changed, or `from_line` or `to_line` changed by at least `resolution_db` since the previous `levels` event to the subscriber.
 2. At least `1 / max_refresh_hz` seconds passed since the previous `levels` event to the subscriber. When a change arrives before the interval has passed, the daemon holds the change until the interval ends. The `levels` event then carries the peak levels of the whole interval.
 
-When both `input` and `output` fall below -60 dB, the daemon sends one `levels` event with the low values, so that a level meter in the client does not stay at the last loud reading. The daemon then does not send another `levels` event until the levels change.
+When both `from_line` and `to_line` fall below -60 dB, the daemon sends one `levels` event with the low values, so that a level meter in the client does not stay at the last loud reading. The daemon then does not send another `levels` event until the levels change.
 
 When a client reads the connection more slowly than the daemon sends stream messages, the daemon drops `levels` events instead of queueing the events. The daemon never drops a logged event.
 
@@ -1133,19 +1133,19 @@ The `levels` event reports the peak levels of both sides of the call, for level 
 {
   "type": "levels",
   "time": "2026-12-29T01:45:22.050Z",
-  "input": 0.031,
-  "output": 0.0,
+  "from_line": 0.031,
+  "to_line": 0.0,
   "is_speech": true
 }
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
-| `input` | number | The loudest sample from the other person since the previous `levels` event to the subscriber, from 0 to 1. |
-| `output` | number | The loudest sample sent to the other person since the previous `levels` event to the subscriber, from 0 to 1. During a take-over, `output` measures the user's voice. |
+| `from_line` | number | The loudest sample from the line, the voice of the other person, since the previous `levels` event to the subscriber, from 0 to 1. |
+| `to_line` | number | The loudest sample sent to the line since the previous `levels` event to the subscriber, from 0 to 1. During a take-over, `to_line` measures the user's voice. |
 | `is_speech` | boolean | Whether the speech detector counts the latest frame from the other person as speech. |
 
-Because `input` and `output` are linear values, a client can convert the values to any scale. [`subscribe`](#subscribe) describes when the daemon sends `levels` events.
+Because `from_line` and `to_line` are linear values, a client can convert the values to any scale. [`subscribe`](#subscribe) describes when the daemon sends `levels` events.
 
 ### speech
 

@@ -218,9 +218,9 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 pass
             # The first level goes out at once, and the throttle holds the
             # second for a refresh interval.
-            call.events.publish_transient("levels", input=0.5, output=0.0,
+            call.events.publish_transient("levels", from_line=0.5, to_line=0.0,
                                           is_speech=False)
-            call.events.publish_transient("levels", input=0.05, output=0.0,
+            call.events.publish_transient("levels", from_line=0.05, to_line=0.0,
                                           is_speech=False)
             call.end()
             while (await connection.read()).get("event", {}) \
@@ -499,8 +499,9 @@ class LevelsTest(unittest.IsolatedAsyncioTestCase):
     """The `levels` throttle of one subscription."""
 
     @staticmethod
-    def _block(input_peak: float, output_peak: float = 0.0) -> dict:
-        return {"type": "levels", "input": input_peak, "output": output_peak,
+    def _block(from_line_peak: float, to_line_peak: float = 0.0) -> dict:
+        return {"type": "levels", "from_line": from_line_peak,
+                "to_line": to_line_peak,
                 "is_speech": False}
 
     async def test_silence_after_a_quiet_block(self) -> None:
@@ -511,7 +512,7 @@ class LevelsTest(unittest.IsolatedAsyncioTestCase):
 
         def send(event):
             sent.append(event)
-            if event["input"] < 0.001:
+            if event["from_line"] < 0.001:
                 silence_sent.set()
 
         levels = _Levels(1.0, 20, send)
@@ -528,4 +529,4 @@ class LevelsTest(unittest.IsolatedAsyncioTestCase):
             for handle in handles:
                 handle.cancel()
             levels.close()
-        self.assertEqual(sent[0]["input"], 0.5)
+        self.assertEqual(sent[0]["from_line"], 0.5)

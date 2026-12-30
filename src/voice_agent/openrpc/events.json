@@ -798,6 +798,56 @@
           }
         }
       ]
+    },
+    {
+      "name": "audio.levels",
+      "summary": "The peak levels of both sides of the call, for level meters",
+      "description": "Sent only to a subscription whose event filter selects audio.levels, at the resolution and rate of the settings of the filter. Never logged, so an audio.levels event has no seq. from_line and to_line are linear, so a client can convert the values to any scale.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "from_line",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "The loudest sample from the line, the voice of the other person, since the previous audio.levels event to the subscription."
+          }
+        },
+        {
+          "name": "to_line",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "The loudest sample sent to the line since the previous audio.levels event to the subscription. During a take-over, the voice of the user."
+          }
+        },
+        {
+          "name": "is_speech",
+          "required": true,
+          "schema": {
+            "type": "boolean",
+            "description": "Whether the speech detector counts the latest frame from the other person as speech."
+          }
+        }
+      ]
     }
   ],
   "components": {

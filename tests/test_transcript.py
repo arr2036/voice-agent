@@ -44,9 +44,9 @@ class MeterTextTest(unittest.TestCase):
     def test_half_way_in_db_fills_half_the_bar(self) -> None:
         self.assertEqual(self._filled(10 ** (FLOOR_DB / 40)), METER_WIDTH // 2)
 
-    def test_the_line_names_the_device(self) -> None:
-        self.assertIn("Razer Kiyo Pro",
-                      meter_text("Them", 0.1, "Razer Kiyo Pro").plain)
+    def test_the_line_shows_the_note(self) -> None:
+        self.assertIn("from the line",
+                      meter_text("Them", 0.1, "from the line").plain)
 
     def test_the_speech_marker_lights_only_during_speech(self) -> None:
         self.assertIn("●", meter_text("Them", 0.1, "mic", True).plain)

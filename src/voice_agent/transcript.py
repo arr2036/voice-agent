@@ -16,9 +16,10 @@ FLOOR_DB = -60
 METER_WIDTH = 40
 
 
-def meter_text(label: str, peak: float, device: str,
+def meter_text(label: str, peak: float, note: str,
                is_speech: bool = False) -> Text:
-    """Return one meter line: label, bar, level in dB, and device name.
+    """Return one meter line: label, bar, level in dB, and a note that says
+    which way the audio goes.
 
     `is_speech` lights a marker after the level, for the side that the speech
     detector listens to.
@@ -30,7 +31,7 @@ def meter_text(label: str, peak: float, device: str,
     return Text.assemble(
         (f"{label:<6}", "bold"), ("█" * filled, colour),
         ("·" * (METER_WIDTH - filled), "dim"), f" {level} ",
-        ("●" if is_speech else " ", "bold green"), " ", (device, "dim"))
+        ("●" if is_speech else " ", "bold green"), " ", (note, "dim"))
 
 
 # The label and style of each party in the transcript.
