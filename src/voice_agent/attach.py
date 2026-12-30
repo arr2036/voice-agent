@@ -815,7 +815,7 @@ class WaitScreen(Screen):
         """Lays out the reason, and what the screen waits for."""
         yield Static(f"{self._reason}\n\nWaiting for the daemon on "
                      f"`{self.app.socket_path}`. Start the daemon with "
-                     "`voice-agent daemon`, and the calls will appear here.",
+                     "`voice-agent daemon`.",
                      id="wait", markup=False)
         yield Footer()
 
@@ -919,7 +919,7 @@ class AttachApp(App):
                         await client.closed.wait()
                     reason = "The daemon closed the connection."
                 except DaemonAbsentError:
-                    reason = "No daemon answers."
+                    reason = "No daemon answered."
                 except _DaemonOldError as error:
                     reason = str(error)
                 except ControlError as error:
