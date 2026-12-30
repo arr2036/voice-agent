@@ -190,6 +190,9 @@ class CallSelectScreen(Screen):
                 self._row_show(call_id)
                 if is_new or message["event"]["type"] == "state":
                     self._rows_sort()
+                    # The keys follow the state of the selected call, such
+                    # as Stop call, which goes when the call ends.
+                    self.refresh_bindings()
 
     async def _page_load(self) -> None:
         """Load the next page of older calls: as many rows as the table

@@ -6,6 +6,8 @@ import json
 import tempfile
 import unittest
 import unittest.mock
+
+from textual.widgets._footer import FooterKey
 from pathlib import Path
 
 from textual.widgets import Checkbox, DataTable, Input, TextArea
@@ -453,6 +455,29 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+c")
             async with asyncio.timeout(5):
                 await call.closed.wait()
+
+    async def test_the_keys_change_when_the_selected_call_ends(self) -> None:
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self._rows_wait(pilot, table, 2)
+
+            def shown() -> set[str]:
+                return {key.description for key in screen.query(FooterKey)}
+
+            await pilot.pause()
+            self.assertIn("Stop call", shown())
+            # The other person hangs up, and the cursor stays on the call.
+            call.end()
+            async with asyncio.timeout(5):
+                while table.get_row_at(0)[1] != "ended":
+                    await pilot.pause()
+            await pilot.pause()
+            self.assertNotIn("Stop call", shown())
 
     async def test_ctrl_e_fills_the_form_from_the_selected_call(
             self) -> None:
