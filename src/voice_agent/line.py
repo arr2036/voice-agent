@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .audio import (DuplexAudio, LevelMeter, Microphone, Speaker,
-                    device_find, device_name)
+                    device_find, device_name, devices_refresh)
 from .config import ConfigError, SipSettings, sip_password_read
 from .events import EventBus
 from .keypad import keys_audio, keys_tail
@@ -159,6 +159,8 @@ class LocalLine(AbstractLine):
         self._meter = meter
         # A device name that matches nothing raises LookupError here, before
         # any audio opens.
+        # A headset connected since the daemon started is the new default.
+        devices_refresh()
         self._devices = (device_find(audio.input_device, "input"),
                          device_find(audio.output_device, "output"))
         self._is_separate = audio.separate_streams

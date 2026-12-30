@@ -22,7 +22,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from .audio import DuplexAudio, LevelMeter, device_find
+from .audio import DuplexAudio, LevelMeter, device_find, devices_refresh
 from .line import AbstractLine
 from .resample import StreamResampler
 from .settings import AudioSettings
@@ -182,6 +182,8 @@ class OperatorAudio:
 
 def duplex_create(audio: AudioSettings) -> DuplexAudio:
     """Return the audio of this computer, on the devices of `audio`."""
+    # A headset connected since the daemon started is the new default.
+    devices_refresh()
     return DuplexAudio(_nothing, LevelMeter(),
                        device_find(audio.input_device, "input"),
                        device_find(audio.output_device, "output"),

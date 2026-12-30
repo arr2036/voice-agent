@@ -23,6 +23,22 @@ from .resample import StreamResampler
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
 
 
+def devices_refresh() -> None:
+    """Read the audio devices of this computer, and the system defaults, again.
+
+    `sounddevice` starts PortAudio once, when Python imports `sounddevice`,
+    and PortAudio keeps the devices and the defaults of that moment. A
+    headset that connects later is unknown to PortAudio, and the default
+    output stays the device that was the default when the daemon started.
+    Starting PortAudio again closes every open stream of this process, so
+    call `devices_refresh()` only while no stream is open. The daemon lets
+    one call at a time hold the audio of this computer.
+    """
+    # pylint: disable=protected-access
+    sounddevice._terminate()
+    sounddevice._initialize()
+
+
 def device_find(name: str | None, kind: str) -> int | None:
     """Return the index of the first device whose name contains `name`.
 

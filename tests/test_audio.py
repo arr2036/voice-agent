@@ -2,11 +2,14 @@
 
 import asyncio
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 import numpy as np
 
 from voice_agent.audio import DuplexAudio, LevelMeter
+from voice_agent.operator_audio import duplex_create
+from voice_agent.settings import AudioSettings
 
 FRAME = 512
 _STATUS = SimpleNamespace(output_underflow=False)
@@ -45,6 +48,23 @@ class DuplexAudioTest(unittest.IsolatedAsyncioTestCase):
         # One late frame alone does not start the speaker again.
         self.duplex.hearing_write(np.full(FRAME, 0.3, dtype=np.float32))
         np.testing.assert_array_equal(self._play(), 0)
+
+
+class DevicesRefreshTest(unittest.TestCase):
+    """The audio of a call starts from the devices of the moment."""
+
+    def test_the_headset_reads_the_devices_again(self) -> None:
+        # The order of the calls matters: the devices are read again before
+        # any device is looked up.
+        calls = []
+        with unittest.mock.patch("sounddevice._terminate",
+                                 lambda: calls.append("terminate")), \
+                unittest.mock.patch("sounddevice._initialize",
+                                    lambda: calls.append("initialize")), \
+                unittest.mock.patch("voice_agent.operator_audio.device_find",
+                                    lambda name, kind: calls.append(kind)):
+            duplex_create(AudioSettings())
+        self.assertEqual(calls, ["terminate", "initialize", "input", "output"])
 
 
 if __name__ == "__main__":
