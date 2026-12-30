@@ -828,15 +828,15 @@ class AttachApp(App):
     TITLE = "voice-agent"
     # Textual draws the "tall" border of a field with partial block
     # characters, which many terminal fonts draw narrower than a cell, so the
-    # edge shows as a stray bar beside the field. A round border uses line
-    # characters, which every font draws whole.
+    # edge shows as a stray bar beside the field. A solid border uses box
+    # line characters, which every font draws whole.
     CSS = """
     Input, TextArea, ToggleButton, SelectCurrent, SelectOverlay {
-        border: round $border-blurred;
+        border: solid $border-blurred;
     }
     Input:focus, TextArea:focus, ToggleButton:focus,
     Select:focus > SelectCurrent, SelectOverlay:focus {
-        border: round $border;
+        border: solid $border;
     }
     """
     # Ctrl-P pauses the agent, and the command palette would take Ctrl-P.
