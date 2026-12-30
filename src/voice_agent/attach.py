@@ -838,6 +838,17 @@ class AttachApp(App):
     Select:focus > SelectCurrent, SelectOverlay:focus {
         border: solid $border;
     }
+    /* Scrollbars in greys of the text colour, which adds no colour of its
+       own to the screen. */
+    * {
+        scrollbar-background: $surface;
+        scrollbar-background-hover: $surface;
+        scrollbar-background-active: $surface;
+        scrollbar-color: $foreground 20%;
+        scrollbar-color-hover: $foreground 35%;
+        scrollbar-color-active: $foreground 50%;
+        scrollbar-corner-color: $surface;
+    }
     """
     # Ctrl-P pauses the agent, and the command palette would take Ctrl-P.
     ENABLE_COMMAND_PALETTE = False
