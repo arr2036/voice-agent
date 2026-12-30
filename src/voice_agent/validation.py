@@ -149,6 +149,22 @@ def result_check(method: str, result) -> None:
                            f"requests.json: {_message(error)}")
 
 
+@functools.cache
+def _summary_validator() -> Draft202012Validator:
+    return Draft202012Validator(
+        {"$ref": f"{_BASE}requests.json#/components/schemas/CallSummary"},
+        registry=_registry())
+
+
+def summary_check(entry: dict) -> None:
+    """Raise `RequestError` when a `call.list` entry does not match the
+    `CallSummary` schema, as the entry of a call log in an older format
+    does."""
+    error = best_match(_summary_validator().iter_errors(entry))
+    if error is not None:
+        raise RequestError(_message(error))
+
+
 def params_check(name: str, method: str, params: dict) -> None:
     """Raise `RequestError` when `params` does not match the schema of
     `method` in the document `name`. An unknown method passes."""

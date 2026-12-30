@@ -435,6 +435,20 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["assist_open"], [])
         self.assertEqual(got["call"], entry)
 
+    async def test_a_log_in_an_older_format_is_left_out_of_the_list(
+            self) -> None:
+        # A log from before ISO times holds the time as a Unix float.
+        call_id = "20261228T010000Z"
+        folder = Path(self._folder.name) / call_id
+        folder.mkdir()
+        (folder / "events.jsonl").write_text(json.dumps(
+            {"type": "state", "time": 1798490125.317,
+             "state": "listening"}) + "\n")
+        async with self._client() as client:
+            reply = await client.request("call.list")
+        self.assertEqual([entry["call_id"] for entry in reply["call"]],
+                         [ENDED_CALL_ID])
+
     async def _raw(self, *requests, count: int | None = None) -> list[dict]:
         """Send requests without the client's ping, and return `count`
         replies, one for each request by default."""

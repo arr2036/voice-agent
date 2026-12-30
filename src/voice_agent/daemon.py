@@ -38,6 +38,7 @@ from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
 from .summary import call_summary
+from .validation import summary_check
 
 LOG = logging.getLogger("voice_agent.daemon")
 
@@ -343,10 +344,12 @@ class CallRegistry:
                 return entries, True, total
             try:
                 entry = _ended_summary(call_id, self.log_read(call_id))
-            except (OSError, ValueError, KeyError):
-                # One damaged log must not fail the whole list.
-                LOG.warning("Skipping the log %s, the log is unreadable",
-                            self.log_path(call_id))
+                summary_check(entry)
+            except (OSError, ValueError, KeyError, RequestError) as error:
+                # One damaged log, or a log in an older format, must not fail
+                # the whole list.
+                LOG.warning("Skipping the log %s, %s", self.log_path(call_id),
+                            error)
                 continue
             entries.append(entry)
         return entries, False, total
