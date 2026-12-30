@@ -40,7 +40,7 @@ A connection carries three kinds of message:
 | Reply | Daemon to client | `response_id` and `response` |
 | Stream message | Daemon to client | `call_id`, then `event` or `end` |
 
-The daemon sends exactly one reply to every request. The `response_id` of the reply equals the `request_id` of the request. A client can send several requests without waiting for the replies. The client then matches each reply to a request by `response_id`.
+The daemon sends exactly one reply to every request. Every request carries a `request_id`. The `response_id` of the reply equals the `request_id` of the request. A client can send several requests without waiting for the replies. The client then matches each reply to a request by `response_id`.
 
 A reply's `response` is `ok` or `error`. An error reply also carries `error`, which states the cause as text:
 
@@ -51,6 +51,19 @@ A reply's `response` is `ok` or `error`. An error reply also carries `error`, wh
   "error": "the local audio is in use by call 20261229T013708Z"
 }
 ```
+
+Every command can return these errors:
+
+| `error` | `response_id` | Cause |
+|---|---|---|
+| `the request is not JSON` | `null` | The line does not parse as JSON. |
+| `the request is not a JSON object` | `null` | The line is JSON, but not an object. |
+| `request_id is required` | `null` | The request has no `request_id`. |
+| `request_id must be an integer` | `null` | `request_id` is not an integer. |
+| `ping must be the first command` | the `request_id` | Another command arrived before the first `ping`. |
+| `unknown command "<name>"` | the `request_id` | `command` is missing, or names no command. |
+| `unknown field "<name>"` | the `request_id` | The request has a field that the command does not take. |
+| `the daemon failed, see the daemon log` | the `request_id` | The daemon failed while handling the request. |
 
 The daemon sends stream messages on a connection that sent `subscribe`. Because a stream message does not reply to any one request, a stream message does not carry a `response_id`.
 
@@ -139,7 +152,7 @@ A `ping` request declares the party of the connection. `ping` must be the first 
 
 | `error` | Cause |
 |---|---|
-| `ping must be the first command` | Another command arrived before the first `ping`. |
+| `client is required` | The request has no `client`. |
 | `unknown client "<name>"` | `client` is not `user` or `claude`. |
 | `client is already "<name>"` | A later `ping` names a different party from the first `ping`. |
 

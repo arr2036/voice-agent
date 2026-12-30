@@ -384,6 +384,26 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("version", first)
         self.assertEqual(second["error"], 'client is already "user"')
 
+    async def test_a_request_without_request_id_is_refused(self) -> None:
+        reply, = await self._raw({"command": "ping", "client": "user"})
+        self.assertEqual(reply, {"response_id": None, "response": "error",
+                                 "error": "request_id is required"})
+
+    async def test_a_request_id_that_is_not_an_integer_is_refused(
+            self) -> None:
+        for request_id in ("1", 1.5, True):
+            with self.subTest(request_id=request_id):
+                reply, = await self._raw({"request_id": request_id,
+                                          "command": "ping",
+                                          "client": "user"})
+                self.assertEqual(reply["response_id"], None)
+                self.assertEqual(reply["error"],
+                                 "request_id must be an integer")
+
+    async def test_a_ping_without_client_is_refused(self) -> None:
+        reply, = await self._raw({"request_id": 1, "command": "ping"})
+        self.assertEqual(reply["error"], "client is required")
+
     async def test_an_unknown_client_is_refused(self) -> None:
         reply, = await self._raw(
             {"request_id": 1, "command": "ping", "client": "robot"})

@@ -544,14 +544,21 @@ class ClientConnection:
         try:
             request = json.loads(line)
         except ValueError:
-            self._send({"response_id": None, "response": "error",
-                        "error": "the request is not JSON"})
+            self._error(None, "the request is not JSON")
             return
         if not isinstance(request, dict):
-            self._send({"response_id": None, "response": "error",
-                        "error": "the request is not a JSON object"})
+            self._error(None, "the request is not a JSON object")
             return
+        # A client with several requests in flight matches each reply to a
+        # request by the `request_id`.
         request_id = request.pop("request_id", None)
+        if request_id is None:
+            self._error(None, "request_id is required")
+            return
+        # A bool is an int to Python, and is not an integer of the protocol.
+        if not isinstance(request_id, int) or isinstance(request_id, bool):
+            self._error(None, "request_id must be an integer")
+            return
         command = request.pop("command", None)
         if command != "ping" and self._party is None:
             self._error(request_id, "ping must be the first command")
@@ -586,6 +593,8 @@ class ClientConnection:
     async def _ping(self, _request_id, request: dict) -> dict:
         fields_check(request, ("client",))
         client = request.get("client")
+        if client is None:
+            raise RequestError("client is required")
         if client not in PARTIES:
             raise RequestError(f'unknown client "{client}"')
         if self._party is not None and client != self._party:
