@@ -37,16 +37,18 @@ from .simulate import CallerLine, SimulatedSpeaker
 from .sip import SipAccount, SipCall, SipConnection, SipError
 from .speech import SPEAKING_RATE, SpeechEngine
 
-# The `stop` codes of a call that never connects, by the party that the code
-# blames: the other side declined, or the network failed.
-_FAILURE_PARTIES = {"busy": "other", "no_answer": "other",
-                    "rejected": "other", "requested": "other"}
+# The `call.stopped` codes of a call that never connects that blame the
+# other side. Every other code blames the daemon. A `client.requested` from
+# the line follows the `call.stop` of a client, which has already ended the
+# call.
+_FAILURE_PARTIES = {"call.busy": "other", "call.no_answer": "other",
+                    "call.rejected": "other"}
 
 
 class LineFailure(Exception):
     """A call that the line could not connect.
 
-    `code` is the `stop` code, and `by` the party that the failure blames.
+    `code` is the `call.stopped` code, and `by` the party that the failure blames.
     """
 
     def __init__(self, code: str, reason: str) -> None:
@@ -314,7 +316,7 @@ class SipLine(AbstractLine):
         try:
             password = await sip_password_read(settings)
         except ConfigError as error:
-            raise LineFailure("call_dropped", str(error)) from error
+            raise LineFailure("call.dropped", str(error)) from error
         account = SipAccount(settings.proxy, settings.port, settings.domain,
                              settings.username, password)
         self._call = SipCall(self._connection, account,
@@ -327,7 +329,7 @@ class SipLine(AbstractLine):
             raise LineFailure(error.code, str(error)) from error
         except ValueError as error:
             self._call.bye()
-            raise LineFailure("call_dropped", str(error)) from error
+            raise LineFailure("call.dropped", str(error)) from error
         self._is_answered = True
         self._rtp.start(remote)
 

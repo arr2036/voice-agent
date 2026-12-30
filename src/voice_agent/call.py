@@ -142,7 +142,7 @@ class Call:
         try:
             await self._operator_stack.aclose()
             if self.conversation.state is not CallState.ENDED:
-                self.conversation.stop("daemon", "shutdown")
+                self.conversation.stop("daemon", "daemon.shutdown")
             if self._recordings.is_kept:
                 self._recording_save()
             await self._recordings.wait()
@@ -176,7 +176,7 @@ class Call:
             done, _ = await asyncio.wait({agent, other},
                                          return_when=asyncio.FIRST_COMPLETED)
             if other in done:
-                self.conversation.stop("other", "hung_up")
+                self.conversation.stop("other", "call.hung_up")
                 # The agent sees the end of the call at the next frame, and
                 # no frame arrives once the other person has hung up.
                 agent.cancel()

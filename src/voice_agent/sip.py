@@ -24,11 +24,14 @@ from dataclasses import dataclass, field
 _CRLF = "\r\n"
 
 # Final responses that end an outbound call before the call connects, and
-# the `stop` code of each. Any other failure is `call_dropped`.
-FAILURE_CODES = {404: "bad_number", 484: "bad_number", 410: "bad_number",
-                 408: "no_answer", 480: "no_answer", 486: "busy",
-                 600: "busy", 603: "rejected", 403: "rejected",
-                 487: "requested"}
+# the `call.stopped` code of each. Any other failure is `call.dropped`. A
+# 487 answers our CANCEL of a ringing call, so the client that sent
+# `call.stop` ended the call.
+FAILURE_CODES = {404: "call.bad_number", 484: "call.bad_number",
+                 410: "call.bad_number", 408: "call.no_answer",
+                 480: "call.no_answer", 486: "call.busy", 600: "call.busy",
+                 603: "call.rejected", 403: "call.rejected",
+                 487: "client.requested"}
 
 
 class SipError(Exception):
@@ -315,7 +318,7 @@ class SipCall:
                 response = await self._final_wait(responses, deadline)
             except TimeoutError as error:
                 await self.cancel()
-                raise SipError("no_answer", "nobody answered") from error
+                raise SipError("call.no_answer", "nobody answered") from error
             finally:
                 self._connection.transaction_end(self._invite)
             if response.status in (401, 407) and not has_authenticated:
@@ -326,7 +329,7 @@ class SipCall:
             if response.status >= 300:
                 self._error_ack(response)
                 raise SipError(FAILURE_CODES.get(response.status,
-                                                 "call_dropped"),
+                                                 "call.dropped"),
                                f"SIP {response.start[8:]}")
             self._answer_take(response)
             return response.body

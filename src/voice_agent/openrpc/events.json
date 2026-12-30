@@ -1326,7 +1326,7 @@
               "code",
               "detail"
             ],
-            "description": "The call is in a menu and the reply called keys_press or silence_keep, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence_keep, or while the call is on hold.",
+            "description": "The call is in a menu and the reply called keys_press or silence, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence, or while the call is on hold.",
             "properties": {
               "code": {
                 "const": "menu.text_dropped"

@@ -142,9 +142,9 @@ def brief_update(brief: CallBrief, fields: dict) -> CallBrief:
     if "principal_name" in changes:
         _type_check("brief.principal_name", changes["principal_name"],
                     (str, type(None)))
-    if "agent_request_user_assist" in changes:
-        _type_check("brief.agent_request_user_assist",
-                    changes["agent_request_user_assist"], bool)
+    if "assist_request_allowed" in changes:
+        _type_check("brief.assist_request_allowed",
+                    changes["assist_request_allowed"], bool)
     if "may_give_out" in changes:
         _type_check("brief.may_give_out", changes["may_give_out"], dict)
         facts = dict(brief.may_give_out)

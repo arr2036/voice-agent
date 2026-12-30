@@ -83,7 +83,7 @@ class CallEndTest(unittest.IsolatedAsyncioTestCase):
         stop = [event for event in call.events.backlog
                 if event["type"] == "stop"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
-                         [("other", "hung_up")])
+                         [("other", "call.hung_up")])
 
 
 class FakeOperator:

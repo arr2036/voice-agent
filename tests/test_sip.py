@@ -145,7 +145,7 @@ class SipCallTest(unittest.IsolatedAsyncioTestCase):
             call = SipCall(connection, ACCOUNT, "sip:1@example.com")
             with self.assertRaises(SipError) as raised:
                 await call.invite(b"", ring_timeout_s=5)
-        self.assertEqual(raised.exception.code, "busy")
+        self.assertEqual(raised.exception.code, "call.busy")
         self.assertEqual(str(raised.exception), "SIP 486 Busy Here")
 
 

@@ -185,11 +185,11 @@ class CallRegistry:
                         stack: contextlib.AsyncExitStack) -> None:
         try:
             await call.run()
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as error:  # pylint: disable=broad-exception-caught
             # One failed call must not take the daemon or the other calls
             # down, so the failure ends this call only.
             LOG.exception("Stopping call %s, the call failed", call.call_id)
-            call.stop("daemon", "call_dropped", "the call failed")
+            call.stop("daemon", "daemon.error", repr(error))
         finally:
             try:
                 await stack.aclose()
@@ -369,7 +369,7 @@ class CallRegistry:
     async def close(self) -> None:
         """Stop every running call, and wait until every call has closed."""
         for call in list(self._calls.values()):
-            call.stop("daemon", "shutdown")
+            call.stop("daemon", "daemon.shutdown")
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
@@ -887,7 +887,7 @@ class ClientConnection:
         reason = request.get("reason", "")
         if not isinstance(reason, str):
             raise RequestError("reason has the wrong type")
-        seq = call.stop(self._party, "requested", reason)
+        seq = call.stop(self._party, "client.requested", reason)
         if seq is None:
             raise RequestError(f'call "{call_id}" has already ended')
         return {"seq": seq}

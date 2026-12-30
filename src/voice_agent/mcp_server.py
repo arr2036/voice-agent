@@ -67,7 +67,7 @@ async def start(to: str, brief: dict, audio: dict | None = None,
         Anything not listed stays private.
       principal_name: the person the agent calls for. Null keeps the name
         private.
-      agent_request_user_assist: true lets the agent ask for help during
+      assist_request_allowed: true lets the agent ask for help during
         the call.
     audio: optional audio settings, as docs/protocol.md describes, such as
     {"save": true}.

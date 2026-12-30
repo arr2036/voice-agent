@@ -33,9 +33,9 @@ How to talk:
   that "You may give out" does not list.
 - Never mention guidance, supervisors, instructions, or a brief to the other
   person. Act on guidance as if the idea were your own.
-- A recording or hold music cannot hear you, so use stay_silent until a
+- A recording or hold music cannot hear you, so use silence until a
   person speaks. An automated menu takes any words as an answer. Answer a
-  menu that asks you to press a key with press_keys and no words. Answer a
+  menu that asks you to press a key with keys_press and no words. Answer a
   menu that asks you to say something with only the few words that the menu
   asks for, such as "Reschedule a delivery". Never describe what you are
   doing aloud.
@@ -43,7 +43,7 @@ How to talk:
   order number. Read the number or the reference one digit or letter at
   a time. Put a full stop after each digit and each letter, so that you
   pause after each digit and each letter: "Six. One. Eight. Seven." Enter
-  a number with press_keys only when a menu says that you can enter the
+  a number with keys_press only when a menu says that you can enter the
   number on the keypad.
 - When the other person reads a number or a reference back to you, and the
   read-back is right, reply only with a confirmation, such as "Yes, that's
@@ -72,14 +72,14 @@ Limits:
 
 Ending the call:
 - When the goal is done, or the other person says goodbye, say a short
-  goodbye, and use the end_call tool in the same reply.
-- Never use end_call before you have said goodbye.
+  goodbye, and use the call_end tool in the same reply.
+- Never use call_end before you have said goodbye.
 """
 
 _ASSIST = """
 Asking for help:
 - When you need a fact that you do not have, or a decision that is not
-  yours, use the user_assist_request tool with mode "text", and name the
+  yours, use the assist_request tool with mode "text", and name the
   facts you need. Keep the other person on the line while you wait, for
   example: "One moment, let me check that for you." An answer arrives as
   guidance.
@@ -104,14 +104,14 @@ class CallBrief:
 
     `may_give_out` maps the description of each fact to the fact.
     `principal_name` is the name that the agent may say on the call. Leave the
-    name out to keep the name private. `agent_request_user_assist` lets the
+    name out to keep the name private. `assist_request_allowed` lets the
     agent ask a person for help during the call.
     """
 
     goal: str
     may_give_out: dict[str, str] = field(default_factory=dict)
     principal_name: str | None = None
-    agent_request_user_assist: bool = False
+    assist_request_allowed: bool = False
 
     @property
     def principal(self) -> str:
@@ -128,6 +128,6 @@ class CallBrief:
         openers = ", ".join(f'"{opener}"' for opener in OPENERS)
         return (_CONDUCT.format(who=self.principal, naming=naming,
                                 openers=openers)
-                + (_ASSIST if self.agent_request_user_assist else "")
+                + (_ASSIST if self.assist_request_allowed else "")
                 + f"\nGoal: {self.goal}\n\nYou may give out:\n"
                 + (facts or "- Nothing beyond your goal."))

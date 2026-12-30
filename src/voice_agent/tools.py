@@ -2,9 +2,10 @@
 
 from .keypad import KEYS
 
-# The codes with which the agent can end a call, as the `stop` event reports
-# the codes.
-END_CALL_CODES = ("completed", "not_completed", "voicemail")
+# The codes with which the agent can end a call, as the `call.stopped` event
+# reports the codes.
+CALL_END_CODES = ("goal_result.completed", "goal_result.not_completed",
+                  "goal_result.voicemail")
 
 # The modes in which the agent can ask for help, as `assist_request` events
 # report the modes.
@@ -13,7 +14,7 @@ ASSIST_MODES = ("text", "listen_in", "take_over")
 # The agent asks a person for help with this tool, when the brief allows.
 # The tool needs no result: an answer arrives as guidance.
 ASSIST_TOOL = {
-    "name": "user_assist_request",
+    "name": "assist_request",
     "description": ("Ask a person for help during the call. text: ask for "
                     "facts or a decision, and keep the other person on the "
                     "line. listen_in: a person listens while you carry on. "
@@ -38,19 +39,20 @@ ASSIST_TOOL = {
 
 # The agent ends the call with this tool. The call ends when the reply that
 # carries the tool call has finished playing, so that the goodbye is heard.
-END_CALL_TOOL = {
-    "name": "end_call",
+CALL_END_TOOL = {
+    "name": "call_end",
     "description": ("Hang up the phone. Use in the same reply as your "
                      "goodbye, after the goal is done or the other person "
                      "says goodbye."),
     "input_schema": {
         "type": "object",
         "properties": {
-            "code": {"type": "string", "enum": list(END_CALL_CODES),
-                     "description": ("completed: the goal is met. "
-                                     "not_completed: the goal cannot be met. "
-                                     "voicemail: an answering machine or "
-                                     "voicemail answered.")},
+            "code": {"type": "string", "enum": list(CALL_END_CODES),
+                     "description": ("goal_result.completed: the goal "
+                                     "is met. goal_result.not_completed: the "
+                                     "goal cannot be met. "
+                                     "goal_result.voicemail: an answering "
+                                     "machine or voicemail answered.")},
             "reason": {"type": "string",
                        "description": "Why the call is over"},
         },
@@ -62,8 +64,8 @@ END_CALL_TOOL = {
 }
 
 
-PRESS_KEYS_TOOL = {
-    "name": "press_keys",
+KEYS_PRESS_TOOL = {
+    "name": "keys_press",
     "description": ("Press keys on the phone keypad to answer an automated "
                      "phone menu, such as 'press 1 for English', or to enter "
                      "a number that a menu asks for. Do not write text before "
@@ -85,8 +87,8 @@ PRESS_KEYS_TOOL = {
     "eager_input_streaming": True,
 }
 
-STAY_SILENT_TOOL = {
-    "name": "stay_silent",
+SILENCE_TOOL = {
+    "name": "silence",
     "description": ("Say nothing this turn. Use this tool when the other "
                      "side is an automated menu, a recording, or hold music, "
                      "and the other side asks for neither a key nor words. A "
@@ -109,9 +111,9 @@ STAY_SILENT_TOOL = {
 # The tools for an automated menu, a recording, or hold music. The call is in
 # a menu while the last turn of the agent called a tool of `MENU_TOOLS`, or
 # while the call is on hold (see `Conversation._is_menu`).
-MENU_TOOLS = ("press_keys", "stay_silent")
+MENU_TOOLS = ("keys_press", "silence")
 
-# The most keys that one `press_keys` call or one `assist` request presses.
+# The most keys that one `keys_press` call or one `assist` request presses.
 KEYS_MAX = 32
 
 

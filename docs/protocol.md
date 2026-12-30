@@ -172,7 +172,7 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
       "reason": "the number belongs to someone else"
     },
     "principal_name": null,
-    "agent_request_user_assist": true
+    "assist_request_allowed": true
   },
   "audio": {
     "input_device": null,
@@ -201,7 +201,7 @@ A `start` request starts a call. The reply holds the `call_id` of the call.
 | `brief.goal` | string | What the agent calls to achieve. Required. |
 | `brief.may_give_out` | object | Facts that the agent may tell the other person. Write each key as a description of the value, because the agent learns what each fact is from the key. The agent keeps private every fact that `may_give_out` does not list. Default: empty. |
 | `brief.principal_name` | string or null | The name of the person that the agent calls for. Null keeps the name private. Default: null. |
-| `brief.agent_request_user_assist` | boolean | When true, the daemon gives the agent the `user_assist_request` tool. The agent uses the tool to ask the user for help, or to add the user to the call. Default: false. |
+| `brief.assist_request_allowed` | boolean | When true, the daemon gives the agent the `assist_request` tool. The agent uses the tool to ask the user for help, or to add the user to the call. Default: false. |
 | `audio.input_device` | string or null | Part of the name of the local microphone, for example `Razer`. Null selects the system default. |
 | `audio.output_device` | string or null | Part of the name of the local speaker. Null selects the system default. |
 | `audio.separate_streams` | boolean | When true, the daemon opens the microphone and the speaker as two separate audio streams. Separate audio streams keep the speaker at full quality. Do not set `separate_streams` with a Bluetooth headset. A Bluetooth headset switches to the call profile of the headset when a program opens the microphone. With two streams, the switch happens while the speaker plays, and the switch garbles the sound. Default: false. |
@@ -583,7 +583,7 @@ The following table lists what an `assist` does to each field from `start` durin
 | `brief.goal` | Replaces the goal. The daemon tells the agent that the goal changed. |
 | `brief.may_give_out` | Merges into the facts: a new key adds a fact, an existing key replaces the fact, and a key set to null withdraws the fact. |
 | `brief.principal_name` | Replaces the name. After the change, null keeps the name private. Null does not withdraw a name that the agent already said. |
-| `brief.agent_request_user_assist` | Gives or withdraws the `user_assist_request` tool. |
+| `brief.assist_request_allowed` | Gives or withdraws the `assist_request` tool. |
 | `audio.input_mode`, `audio.output_mode` | Change the modes. See [audio mode changes](#audio-mode-changes). |
 | `audio.mute_while_speaking` | Takes effect on the next frame of audio. |
 | `audio.headset_gain_db` | Takes effect at once, even in an `assist` that also changes a mode. The daemon publishes an `audio` event at once, unless a change of mode still waits. The `audio` event of the change of mode then holds the new gain. |
@@ -757,7 +757,7 @@ The `call` event records the settings that the call started with. The `call` eve
       "reason": "the number belongs to someone else"
     },
     "principal_name": null,
-    "agent_request_user_assist": true
+    "assist_request_allowed": true
   },
   "audio": {
     "input_device": null,
@@ -842,7 +842,7 @@ The file at `audio_path` holds:
 
 ### keys
 
-The `keys` event records keys that a party pressed on the phone keypad. The agent presses keys with the `press_keys` tool, and a client presses keys with an `assist` request.
+The `keys` event records keys that a party pressed on the phone keypad. The agent presses keys with the `keys_press` tool, and a client presses keys with an `assist` request.
 
 ```json
 {
@@ -856,7 +856,7 @@ The `keys` event records keys that a party pressed on the phone keypad. The agen
 
 | Field | Type | Meaning |
 |---|---|---|
-| `by` | string | Who pressed the keys: `agent` for the `press_keys` tool, or `user` or `claude` for the client that sent the `assist` request. |
+| `by` | string | Who pressed the keys: `agent` for the `keys_press` tool, or `user` or `claude` for the client that sent the `assist` request. |
 | `keys` | string | The keys, in order. |
 
 The daemon sends each key as a Real-time Transport Protocol (RTP) event, as RFC 4733 defines, when both of these conditions hold:
@@ -944,7 +944,7 @@ Because nothing scores the audio between the pauses of the call, the `ended` eve
 
 ### assist_request
 
-The `assist_request` event records that the agent asked for help with the `user_assist_request` tool. The agent has the tool only when `brief.agent_request_user_assist` is true.
+The `assist_request` event records that the agent asked for help with the `assist_request` tool. The agent has the tool only when `brief.assist_request_allowed` is true.
 
 ```json
 {
@@ -1093,7 +1093,7 @@ The `stop` event records that the call ended. The only event after a `stop` even
 | `requested` | `user`, `claude` | A client sent a `stop` command. |
 | `shutdown` | `daemon` | The daemon stopped. |
 
-The agent's `end_call` tool requires a `code` of `completed`, `not_completed`, or `voicemail`. With `no_answer`, `busy`, `rejected`, or `bad_number`, the call did not connect. For those four codes, `reason` holds the SIP status.
+The agent's `call_end` tool requires a `code` of `completed`, `not_completed`, or `voicemail`. With `no_answer`, `busy`, `rejected`, or `bad_number`, the call did not connect. For those four codes, `reason` holds the SIP status.
 
 ### error
 
@@ -1200,7 +1200,7 @@ The `debug` event records a diagnostic detail of the audio or the timing of the 
 | `heard_nothing` | `audio_ms` | Because speech recognition returned no words for a turn of `audio_ms` milliseconds, the agent does not reply to the turn. |
 | `music` | `music`, `speech` | The music model scored the 3 seconds before a pause. `music` and `speech` are probabilities from 0 to 1. A window that scores at least 0.25 for music and less than 0.2 for speech is music, and puts the call on hold for 60 seconds. |
 | `music_dropped` | `heard` | Because the 3 seconds before the pause were music, the agent does not reply to the turn, and `heard` holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music. |
-| `menu_text_dropped` | `text` | Because the call is in a menu and the reply called `press_keys` or `stay_silent`, the agent did not say `text`. Claude wrote `text` before the tool call. An automated menu takes any words as an answer. The call is in a menu while the last reply of the agent called `press_keys` or `stay_silent`, or while the call is on hold. |
+| `menu_text_dropped` | `text` | Because the call is in a menu and the reply called `keys_press` or `silence`, the agent did not say `text`. Claude wrote `text` before the tool call. An automated menu takes any words as an answer. The call is in a menu while the last reply of the agent called `keys_press` or `silence`, or while the call is on hold. |
 | `reply_dropped` | `stage` | Because the other person resumed speaking, the agent dropped the reply that the agent had started at the pause. `stage` names the last step that the reply reached. |
 | `claude_text` | `text`, `at` | A piece of text arrived from Claude, `at` milliseconds after the pause that started the reply. |
 | `piece_start` | `text`, `at` | The voice started to render a piece, `at` milliseconds after the pause that started the reply. |
@@ -1209,13 +1209,13 @@ Because the daemon publishes the `said` event of each piece before any audio of 
 
 ## The tools of the agent
 
-The agent on a call has four tools. When the agent calls `end_call`, `press_keys`, or `user_assist_request`, the daemon publishes the event that the table names.
+The agent on a call has four tools. When the agent calls `call_end`, `keys_press`, or `assist_request`, the daemon publishes the event that the table names.
 
 | Tool | Input | Effect |
 |---|---|---|
-| `end_call` | `code` (`completed`, `not_completed`, or `voicemail`), and `reason` | Ends the call, with a `stop` event that has `by` set to `agent`. |
-| `press_keys` | `keys`, and `reason` | Presses `keys` on the phone keypad after the words of the same reply have played. The daemon publishes a `keys` event with `by` set to `agent`. [`keys`](#keys) describes how the daemon sends the keys. |
-| `stay_silent` | `reason` | Says nothing for the turn. The agent calls `stay_silent` for a recording, an automated menu, or hold music. The daemon does not publish an event. |
-| `user_assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, and `needed` | Asks the user for help. The daemon publishes an `assist_request` event. The agent has the tool only when `brief.agent_request_user_assist` is true. |
+| `call_end` | `code` (`completed`, `not_completed`, or `voicemail`), and `reason` | Ends the call, with a `stop` event that has `by` set to `agent`. |
+| `keys_press` | `keys`, and `reason` | Presses `keys` on the phone keypad after the words of the same reply have played. The daemon publishes a `keys` event with `by` set to `agent`. [`keys`](#keys) describes how the daemon sends the keys. |
+| `silence` | `reason` | Says nothing for the turn. The agent calls `silence` for a recording, an automated menu, or hold music. The daemon does not publish an event. |
+| `assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, and `needed` | Asks the user for help. The daemon publishes an `assist_request` event. The agent has the tool only when `brief.assist_request_allowed` is true. |
 
-The call is in a menu while the last reply of the agent called `press_keys` or `stay_silent`, or while the call is on hold. In a menu, a reply that calls `press_keys` or `stay_silent` does not say any words, because an automated menu takes any words as an answer.
+The call is in a menu while the last reply of the agent called `keys_press` or `silence`, or while the call is on hold. In a menu, a reply that calls `keys_press` or `silence` does not say any words, because an automated menu takes any words as an answer.

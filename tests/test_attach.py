@@ -66,7 +66,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             transcript = "\n".join(lines)
             self.assertIn("Them:  Hello?", transcript)
             self.assertIn("Agent: Goodbye.", transcript)
-            self.assertIn("Stopped by agent (completed): done", transcript)
+            self.assertIn("Stopped by agent (goal_result.completed): done", transcript)
 
     async def test_ctrl_c_twice_quits(self) -> None:
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
@@ -229,7 +229,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request["to"], "tel:+16135550123")
             self.assertEqual(request["brief"], {
                 "goal": "Book a table.", "may_give_out": {"party size": "2"},
-                "principal_name": None, "agent_request_user_assist": True})
+                "principal_name": None, "assist_request_allowed": True})
             self.assertEqual(request["audio"], {
                 "input_device": None, "output_device": None,
                 "mute_while_speaking": False, "save": True})
@@ -524,8 +524,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             brief = ENDED_CALL[0]["brief"]
             self.assertEqual(request["to"], ENDED_CALL[0]["to"])
             self.assertEqual(request["brief"]["goal"], brief["goal"])
-            self.assertEqual(request["brief"]["agent_request_user_assist"],
-                             brief["agent_request_user_assist"])
+            self.assertEqual(request["brief"]["assist_request_allowed"],
+                             brief["assist_request_allowed"])
 
     async def test_a_retry_from_a_call_goes_back_to_the_list(self) -> None:
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)

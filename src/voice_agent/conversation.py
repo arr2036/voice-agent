@@ -27,8 +27,8 @@ from .pronunciation import pronunciation_fix
 from .recordings import CallRecordings
 from .settings import CallSettings
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
-from .tools import (ASSIST_MODES, ASSIST_TOOL, END_CALL_CODES, END_CALL_TOOL,
-                    MENU_TOOLS, PRESS_KEYS_TOOL, STAY_SILENT_TOOL,
+from .tools import (ASSIST_MODES, ASSIST_TOOL, CALL_END_CODES, CALL_END_TOOL,
+                    MENU_TOOLS, KEYS_PRESS_TOOL, SILENCE_TOOL,
                     keys_check)
 from .turn import PauseDetector, TurnEvent
 
@@ -111,7 +111,7 @@ NOTHING_SPOKEN = CUT_MARK.strip()
 
 # The notice that tells the agent that the call waits on hold.
 HOLD_NOTICE = ("Hold music is playing, so you are on hold. Recorded "
-               "announcements may play over the music. Use stay_silent for "
+               "announcements may play over the music. Use silence for "
                "a recording, and answer when a person greets you.")
 
 async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
@@ -152,7 +152,7 @@ class Reply:
         self.turn_probability: float | None = None
         self.heard: str | None = NOTHING_SAID if self.is_prompted else None
         self.text = ""
-        self.end_call: tuple[str, str] | None = None
+        self.call_end: tuple[str, str] | None = None
         # The tool calls of the reply, as `tool_use` blocks for the history.
         self.tool_uses: list[dict] = []
         self.assist_requests: list[dict] = []
@@ -311,7 +311,7 @@ class Reply:
 
     def _tools_find(self, message) -> None:
         # With eager input streaming the API does not validate the input, so
-        # the fields are checked here. An end_call code outside the enum
+        # the fields are checked here. An call_end code outside the enum
         # cannot claim success, and an assist request with a bad mode asks
         # in text.
         for block in message.content:
@@ -323,16 +323,17 @@ class Reply:
             reason = fields.get("reason")
             reason = reason if isinstance(reason, str) else ""
             match block.name:
-                case "end_call":
+                case "call_end":
                     code = fields.get("code")
-                    self.end_call = (
-                        code if code in END_CALL_CODES else "not_completed",
+                    self.call_end = (
+                        code if code in CALL_END_CODES
+                        else "goal_result.not_completed",
                         reason)
-                case "press_keys":
+                case "keys_press":
                     keys = fields.get("keys")
                     if keys_check(keys):
                         self.keys = keys
-                case "user_assist_request":
+                case "assist_request":
                     mode = fields.get("mode")
                     needed = fields.get("needed")
                     self.assist_requests.append({
@@ -461,10 +462,10 @@ class Conversation:
 
     @property
     def tools(self) -> list[dict]:
-        """The tools that the agent has: end_call, press_keys, stay_silent,
+        """The tools that the agent has: call_end, keys_press, silence,
         and the assist tool when the brief allows."""
-        tools = [END_CALL_TOOL, PRESS_KEYS_TOOL, STAY_SILENT_TOOL]
-        if self._brief.agent_request_user_assist:
+        tools = [CALL_END_TOOL, KEYS_PRESS_TOOL, SILENCE_TOOL]
+        if self._brief.assist_request_allowed:
             tools.append(ASSIST_TOOL)
         return tools
 
@@ -741,8 +742,8 @@ class Conversation:
         if self.on_assist_request is not None:
             for request in reply.assist_requests:
                 self.on_assist_request(request)
-        if reply.end_call is not None and not is_cut:
-            code, reason = reply.end_call
+        if reply.call_end is not None and not is_cut:
+            code, reason = reply.call_end
             self._drained.clear()
             self.speaker.write(np.zeros(int(HANG_UP_PAD_S * SPEAKING_RATE),
                                         dtype=np.float32))
@@ -792,7 +793,7 @@ class Conversation:
         self._events.publish("hold", state=change.value)
 
     def _reply_keys_press(self, reply: Reply) -> None:
-        # The result of the press_keys tool call tells the agent that the
+        # The result of the keys_press tool call tells the agent that the
         # keys went out, as an act of the agent, not as guidance.
         self._keys_send(reply.keys, "agent")
         reply.is_keys_pressed = True
@@ -877,12 +878,12 @@ class Conversation:
     @staticmethod
     def _tool_result_text(reply: Reply, name: str) -> str:
         match name:
-            case "press_keys":
+            case "keys_press":
                 return f"Pressed the keys {reply.keys}." \
                     if reply.is_keys_pressed else "The keys were not pressed."
-            case "stay_silent":
+            case "silence":
                 return "You stayed silent."
-            case "end_call":
+            case "call_end":
                 return "The call is ending."
             case _:
                 return "Your supervisors have the request."

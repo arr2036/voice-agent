@@ -309,8 +309,8 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
         self.conversation.speaker = speaker
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="end_call",
-            input={"code": "completed", "reason": "Done."})
+            type="tool_use", id="toolu_1", name="call_end",
+            input={"code": "goal_result.completed", "reason": "Done."})
         self.conversation.instruct("Say goodbye.", "user")
         self.conversation.reply_request()
         await self.conversation.playback_wait()
@@ -320,7 +320,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         stop = [event for event in self.events.backlog
                 if event["type"] == "stop"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
-                         [("agent", "completed")])
+                         [("agent", "goal_result.completed")])
 
 
     async def _event_wait(self, event_type: str, by: str) -> None:
@@ -354,7 +354,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await self._turn_feed(feed, run, "Mm.")
         self.assertEqual(self.client.requests, [])
         self.assertEqual(self._said(), [])
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -389,7 +389,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(HOLD_NOTICE, messages[-1]["content"])
         self.assertEqual(self._said(), [("other", "Hi, this is Aileen."),
                                         ("agent", "Thanks for waiting.")])
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -414,7 +414,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(self.speech.turn_audio[-1]),
                                 (10 + PAUSE_FRAMES + 1 + 10)
                                 * VAD_FRAME_SAMPLES)
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -440,7 +440,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech.later_pieces_gate.set()
         await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
         await self.conversation.playback_wait()
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
         self.assertEqual(len(self.client.requests), 2)
@@ -468,7 +468,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         while self.conversation.state is CallState.LISTENING:
             await feed.feed([(False, 1)])
             quiet_frames += 1
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
         return quiet_frames * FRAME_MS
@@ -550,7 +550,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech.second_chunk_gate.set()
         await self.conversation.playback_wait()
         self.assertEqual(len(self._latencies()), 1)
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -561,7 +561,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech.heard = "For English, press 1."
         self.client = FakeClient("")
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="press_keys",
+            type="tool_use", id="toolu_1", name="keys_press",
             input={"keys": "1", "reason": "English"})
         self.conversation.claude_stream = self.client.stream
         feed = FrameFeed()
@@ -577,7 +577,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(latency[0]["latency_ms"]["first_sound"])
         self.assertIsNotNone(latency[0]["latency_ms"]["keys"])
         self.assertIsNotNone(latency[0]["latency_ms"]["claude"])
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -589,7 +589,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         latencies = self._latencies()
         self.assertEqual(len(latencies), 1)
         self.assertIsNone(latencies[0]["speech"])
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -644,7 +644,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         while self.conversation.state is CallState.LISTENING:
             await feed.feed([(False, 1)])
         await self.conversation.playback_wait()
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
         await recordings.wait()
@@ -678,7 +678,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.speaker = speaker
         self.client = FakeClient("I'll choose English.")
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="press_keys",
+            type="tool_use", id="toolu_1", name="keys_press",
             input={"keys": "1", "reason": "English"})
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("Choose English.", "user")
@@ -693,7 +693,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         # the next turn starts with the result of the tool call.
         self.assertEqual(self.conversation._history.messages[-1]["content"], [
             {"type": "text", "text": "I'll choose English."},
-            {"type": "tool_use", "id": "toolu_1", "name": "press_keys",
+            {"type": "tool_use", "id": "toolu_1", "name": "keys_press",
              "input": {"keys": "1", "reason": "English"}}])
         self.assertEqual(
             self.conversation.messages_for("For billing, press 2.", [])[-1],
@@ -706,7 +706,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         speaker = FakeSpeaker()
         self.conversation.speaker = speaker
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="press_keys",
+            type="tool_use", id="toolu_1", name="keys_press",
             input={"keys": "1x", "reason": "English"})
         self.conversation.instruct("Choose English.", "user")
         self.conversation.reply_request()
@@ -723,7 +723,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.speaker = speaker
         self.client = FakeClient("Pressing one.")
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="press_keys",
+            type="tool_use", id="toolu_1", name="keys_press",
             input={"keys": "1", "reason": "English"})
         self.conversation.claude_stream = self.client.stream
         feed = FrameFeed()
@@ -736,7 +736,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                                if task.get_coro().__name__ == "_run"])
         await feed.feed([(True, INTERRUPT_FRAMES)])
         self.assertEqual(speaker.keys, ["1"])
-        self.conversation.stop("user", "completed")
+        self.conversation.stop("user", "client.requested")
         feed.end()
         await run
 
@@ -746,7 +746,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.speaker = speaker
         self.client = FakeClient("")
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="stay_silent",
+            type="tool_use", id="toolu_1", name="silence",
             input={"reason": "A recording"})
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("A recording plays.", "user")
@@ -760,7 +760,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         # Claude writes a note to itself before the tool call.
         self.client._text = "None of the options match, so"
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_2", name="press_keys",
+            type="tool_use", id="toolu_2", name="keys_press",
             input={"keys": "4", "reason": "Anything else"})
         self.conversation.instruct("For anything else, press 4.", "user")
         self.conversation.reply_request()
@@ -783,7 +783,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_silent_reply_is_not_a_cut_reply(self) -> None:
         self.client = FakeClient("")
         self.client.tool_use = SimpleNamespace(
-            type="tool_use", id="toolu_1", name="stay_silent",
+            type="tool_use", id="toolu_1", name="silence",
             input={"reason": "A recording"})
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("Hold music plays.", "user")
@@ -794,7 +794,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         # and speak.
         self.assertEqual(self.conversation._history.messages[-1], {
             "role": "assistant", "content": [
-                {"type": "tool_use", "id": "toolu_1", "name": "stay_silent",
+                {"type": "tool_use", "id": "toolu_1", "name": "silence",
                  "input": {"reason": "A recording"}}]})
         # The instructions reached Claude, so the next reply has none.
         self.assertEqual(self.conversation._instructions, [])

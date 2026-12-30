@@ -100,7 +100,7 @@ class FactRow(Horizontal):
 # The fields of a `call` event that a new call starts from: the fields that
 # the form for a new call shows.
 _BRIEF_FIELDS = ("goal", "may_give_out", "principal_name",
-                 "agent_request_user_assist")
+                 "assist_request_allowed")
 _AUDIO_FIELDS = ("input_device", "output_device", "mute_while_speaking",
                  "save")
 
@@ -191,7 +191,7 @@ class NewCallScreen(Screen[str | None]):
                         placeholder="Leave empty to keep your name private",
                         id="principal")
             yield Checkbox("The agent may ask for help",
-                           brief.get("agent_request_user_assist", True),
+                           brief.get("assist_request_allowed", True),
                            id="assist")
             for kind in ("input", "output"):
                 names = device_names(kind)
@@ -250,7 +250,7 @@ class NewCallScreen(Screen[str | None]):
                 "goal": self.query_one("#goal", TextArea).text.strip(),
                 "may_give_out": facts,
                 "principal_name": principal or None,
-                "agent_request_user_assist":
+                "assist_request_allowed":
                     self.query_one("#assist", Checkbox).value},
             "audio": {
                 **{name: None if value is Select.NULL else value

@@ -27,7 +27,7 @@ ENDED_CALL = [
      "by": "claude", "to": "simulated:",
      "brief": {"goal": "Ask them to stop texting this number",
                "may_give_out": {}, "principal_name": None,
-               "agent_request_user_assist": True},
+               "assist_request_allowed": True},
      "audio": {"input_mode": "agent", "output_mode": "agent"},
      "debug": False},
     {"type": "state", "time": "2026-12-29T01:45:08.100Z", "seq": 2,
@@ -40,7 +40,7 @@ ENDED_CALL = [
     {"type": "said", "time": "2026-12-29T01:45:13.000Z", "seq": 5,
      "by": "agent", "text": "Goodbye."},
     {"type": "stop", "time": "2026-12-29T01:45:14.000Z", "seq": 6,
-     "by": "agent", "code": "completed", "reason": "done"},
+     "by": "agent", "code": "goal_result.completed", "reason": "done"},
     {"type": "state", "time": "2026-12-29T01:45:14.001Z", "seq": 7,
      "state": "ended"},
 ]
@@ -442,7 +442,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                                          call_id=ENDED_CALL_ID, seq_pos=0,
                                          event=["stop"], timeout_s=0)
         self.assertEqual([event["code"] for event in reply["event"]],
-                         ["completed"])
+                         ["goal_result.completed"])
         self.assertEqual(reply["seq_pos"], 7)
 
     async def test_wait_for_event_checks_its_fields(self) -> None:
