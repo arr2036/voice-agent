@@ -197,7 +197,7 @@
     {
       "name": "line.keys",
       "summary": "Keys were pressed on the phone keypad",
-      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
+      "description": "by agent: the agent pressed the keys with the keys_press tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1098,7 +1098,7 @@
           "daemon.shutdown",
           "client.requested"
         ],
-        "description": "goal_result.*: the agent ended the call with the end_call tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
+        "description": "goal_result.*: the agent ended the call with the call_end tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
       },
       "ErrorCode": {
         "enum": [
@@ -1326,7 +1326,7 @@
               "code",
               "detail"
             ],
-            "description": "The call is in a menu and the reply called press_keys or stay_silent, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called press_keys or stay_silent, or while the call is on hold.",
+            "description": "The call is in a menu and the reply called keys_press or silence_keep, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence_keep, or while the call is on hold.",
             "properties": {
               "code": {
                 "const": "menu.text_dropped"
