@@ -502,7 +502,7 @@
     {
       "name": "assist.action",
       "summary": "A client sent call.assist: the request exactly as sent",
-      "description": "Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.mode and call.state once the sentence that plays has finished. Inside brief.may_give_out, a key set to null withdraws the fact.",
+      "description": "Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.modify and call.state once the sentence that plays has finished. Inside brief.may_give_out, a key set to null withdraws the fact.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -603,6 +603,99 @@
               "string",
               "null"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "audio.modify",
+      "summary": "A live audio setting changed, and the change took effect",
+      "description": "audio holds every live audio setting as it now stands, even when only one changed. by agent: a listen_in or take_over assist.request asked for the change, and assist_seq is null; by user or claude: the assist.action that assist_seq names asked. A change that moves the output of the agent to none or user waits for the sentence that plays; every other change takes effect at once. When the call ends before that sentence finishes, the daemon publishes no audio.modify and does not apply the modes; a change of any other setting in the same call.assist has already taken effect. When a second change of the modes arrives before the daemon applies the first, the daemon applies only the second, and publishes one audio.modify with the assist_seq of the second. When a change of another setting arrives while a change of the modes waits, the other setting takes effect at once, and the one audio.modify, published when the modes take effect, holds the new value.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "by",
+          "required": true,
+          "schema": {
+            "enum": [
+              "agent",
+              "user",
+              "claude"
+            ]
+          }
+        },
+        {
+          "name": "assist_seq",
+          "required": true,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        },
+        {
+          "name": "audio",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input_mode",
+              "output_mode",
+              "headset_gain_db",
+              "mute_while_speaking",
+              "save"
+            ],
+            "properties": {
+              "input_mode": {
+                "enum": [
+                  "agent",
+                  "user",
+                  "agent+user"
+                ]
+              },
+              "output_mode": {
+                "enum": [
+                  "agent",
+                  "user",
+                  "none"
+                ]
+              },
+              "headset_gain_db": {
+                "type": "number",
+                "minimum": -20,
+                "maximum": 30
+              },
+              "mute_while_speaking": {
+                "type": "boolean"
+              },
+              "save": {
+                "type": "boolean"
+              }
+            }
           }
         }
       ]

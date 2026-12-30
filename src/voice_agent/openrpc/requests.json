@@ -859,7 +859,7 @@
           "reply.latency",
           "assist.request",
           "assist.action",
-          "audio.mode",
+          "audio.modify",
           "call.stopped",
           "call.error",
           "audio.levels",
