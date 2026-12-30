@@ -848,6 +848,62 @@
           }
         }
       ]
+    },
+    {
+      "name": "debug.speech",
+      "summary": "The speech detector switched between speech and quiet, on the audio from the line",
+      "description": "Only while debug is on. Only the switches, not every 32 ms frame, so a minute of steady talk adds two events. When call.assist turns debug on, the daemon publishes one debug.speech with the current state. A run of debug.speech events with is_speech_prob close to 0.5 shows audio from the line that is too quiet for the speech detector.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "is_speech",
+          "required": true,
+          "schema": {
+            "type": "boolean",
+            "description": "True when a frame counts as speech after quiet: the frame reaches the threshold of 0.5 and the gate of the speech detector passes the frame. False when a frame stops counting as speech."
+          }
+        },
+        {
+          "name": "is_speech_prob",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "The score of the speech detector for the frame, before the gate, rounded to 2 decimals."
+          }
+        },
+        {
+          "name": "level_db",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "maximum": 0,
+            "description": "The level of the frame, in dB below full scale, rounded to 1 decimal."
+          }
+        }
+      ]
     }
   ],
   "components": {
