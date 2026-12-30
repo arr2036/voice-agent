@@ -68,6 +68,32 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Agent: Goodbye.", transcript)
             self.assertIn("Stopped by agent (goal_result.completed): done", transcript)
 
+    async def test_an_interruption_drops_the_pieces_nobody_heard(
+            self) -> None:
+        call_id = "20261229T020000Z"
+        events = ENDED_CALL[:3] + [
+            {"type": "line.said", "time": "2026-12-29T01:45:11.000Z",
+             "seq": 4, "by": "agent", "text": "That's right,",
+             "audio_path": None},
+            {"type": "line.said", "time": "2026-12-29T01:45:11.500Z",
+             "seq": 5, "by": "agent", "text": "ending in nine four.",
+             "audio_path": None},
+            {"type": "line.interrupted", "time": "2026-12-29T01:45:11.700Z",
+             "seq": 6, "said_seq": 4, "played_ms": 700,
+             "unplayed_said_seq": [5]}]
+        folder = Path(self._folder.name) / call_id
+        folder.mkdir()
+        (folder / "events.jsonl").write_text(
+            "".join(json.dumps(event) + "\n" for event in events))
+        app = AttachApp(call_id, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._screen_workers_wait(app.screen)
+            await pilot.pause()
+            transcript = "\n".join(line.text for line in app.screen.lines)
+        self.assertIn("Agent: That's right,", transcript)
+        self.assertNotIn("nine four", transcript)
+
     async def test_ctrl_c_twice_quits(self) -> None:
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
         async with app.run_test(notifications=True) as pilot:

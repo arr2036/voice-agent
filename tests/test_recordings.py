@@ -20,7 +20,7 @@ class AgentRecordingTest(unittest.TestCase):
 
     def test_an_interruption_cuts_the_piece_that_plays(self) -> None:
         self.recording.add(chunk(1.0), 10.0, "Yes,", 1)
-        self.assertEqual(self.recording.interrupt(10.25), (1, 250))
+        self.assertEqual(self.recording.interrupt(10.25), (1, 250, []))
         self.assertEqual(len(self.recording.piece_audio(1)),
                          SPEAKING_RATE // 4)
 
@@ -29,7 +29,7 @@ class AgentRecordingTest(unittest.TestCase):
         other person cuts in before the queued piece starts."""
         self.recording.add(chunk(1.0), 10.0, "that's right,", 1)
         self.recording.add(chunk(1.0), 10.5, "ending in nine four.", 2)
-        self.assertEqual(self.recording.interrupt(10.75), (1, 750))
+        self.assertEqual(self.recording.interrupt(10.75), (1, 750, [2]))
         self.assertEqual(len(self.recording.piece_audio(1)),
                          SPEAKING_RATE * 3 // 4)
         self.assertEqual(len(self.recording.piece_audio(2)), 0)

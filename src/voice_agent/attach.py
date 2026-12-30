@@ -493,8 +493,11 @@ class TranscriptLine(Horizontal):
     TranscriptLine.-playing { background: $accent 30%; }
     """
 
-    def __init__(self, text: Text, audio_path: str | None = None) -> None:
+    def __init__(self, text: Text, audio_path: str | None = None,
+                 seq: int | None = None) -> None:
         self.audio_path = audio_path
+        # The `seq` of the event that the line shows.
+        self.seq = seq
         self._text = text
         super().__init__(classes="-has-audio" if audio_path else "")
 
@@ -603,6 +606,12 @@ class CallScreen(Screen):
             case "audio.modify":
                 self._audio = event["audio"]
                 self.refresh_bindings()
+            case "line.interrupted":
+                # Nobody heard the queued pieces, so the transcript drops the
+                # words of the pieces.
+                for line in self.lines:
+                    if line.seq in event["unplayed_said_seq"]:
+                        line.remove()
         self._header_show()
         if self._started_at is None:
             return
@@ -610,7 +619,8 @@ class CallScreen(Screen):
             .total_seconds()
         line = log_text(event, seconds)
         if line is not None:
-            self._line_add(TranscriptLine(line, event.get("audio_path")))
+            self._line_add(TranscriptLine(line, event.get("audio_path"),
+                                          event.get("seq")))
 
     def _line_add(self, line: TranscriptLine) -> None:
         # A reader who has scrolled up keeps the place, and a reader at the

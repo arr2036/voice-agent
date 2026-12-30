@@ -1,6 +1,6 @@
 """The recordings of one call, written as FLAC files.
 
-The daemon writes one fragment for each `said` event, named after the `seq`
+The daemon writes one fragment for each `line.said` event, named after the `seq`
 of the event, and the whole call, in the folder of the call that `paths.py`
 lays out. FLAC at 16 bits keeps the speech whole in a fraction
 of the space of 32-bit WAV files.
@@ -46,7 +46,7 @@ class AgentRecording:
             said_seq: int) -> None:
         """Add a chunk of `piece` that the speaker received at time `now`.
 
-        `said_seq` is the `seq` of the `said` event of the piece.
+        `said_seq` is the `seq` of the `line.said` event of the piece.
         """
         start = max(now, self._end)
         self._chunks.append((start, chunk))
@@ -57,11 +57,12 @@ class AgentRecording:
                                  "interrupted": False})
         self._pieces[-1]["end"] = self._end
 
-    def interrupt(self, now: float) -> tuple[int, int] | None:
+    def interrupt(self, now: float) -> tuple[int, int, list[int]] | None:
         """Cut the recording at `now`, where the other person cut in.
 
-        Return the `said_seq` of the piece that was cut, and how many
-        milliseconds of the piece played, or None when nothing was playing.
+        Return the `said_seq` of the piece that was cut, how many
+        milliseconds of the piece played, and the `said_seq` of each queued
+        piece that never played. Return None when nothing was playing.
         """
         if not self._pieces or self._end <= now:
             return None
@@ -70,6 +71,7 @@ class AgentRecording:
         # `now`, the queued piece never plays. The loop marks the queued piece
         # as interrupted, with `end` equal to `start`.
         cut = None
+        unplayed = []
         for piece in self._pieces:
             if piece["end"] <= now:
                 continue
@@ -77,10 +79,13 @@ class AgentRecording:
             piece["end"] = max(now, piece["start"])
             if cut is None:
                 cut = piece
+            else:
+                unplayed.append(piece["said_seq"])
         self._chunks = [(start, chunk) for start, chunk in self._chunks
                         if start < now]
         self._end = now
-        return cut["said_seq"], max(0, round((now - cut["start"]) * 1000))
+        return (cut["said_seq"], max(0, round((now - cut["start"]) * 1000)),
+                unplayed)
 
     def pieces(self) -> list[dict]:
         """Return each piece with its text, the words sent to the speech

@@ -701,9 +701,14 @@ class Conversation:
         self._playback.cancel()
         reply.task.cancel()
         if cut is not None:
-            said_seq, played_ms = cut
+            said_seq, played_ms, unplayed = cut
             self._events.publish("line.interrupted", said_seq=said_seq,
-                                 played_ms=played_ms)
+                                 played_ms=played_ms,
+                                 unplayed_said_seq=unplayed)
+            # The queued pieces are the last pieces of the reply, and the
+            # history keeps only the words that the other person heard.
+            if unplayed:
+                del self._spoken[-len(unplayed):]
         # A menu talks over the agent, and the keys are the answer that the
         # menu waits for, so the keys of a finished reply still go out. The
         # keys go out after the speech is cleared, which would clear keys
