@@ -781,9 +781,9 @@
       },
       "StopCode": {
         "enum": [
-          "goal.completed",
-          "goal.not_completed",
-          "goal.voicemail",
+          "goal_result.completed",
+          "goal_result.not_completed",
+          "goal_result.voicemail",
           "call.hung_up",
           "call.no_answer",
           "call.busy",
@@ -794,7 +794,7 @@
           "daemon.shutdown",
           "client.requested"
         ],
-        "description": "goal.*: the agent ended the call with the end_call tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
+        "description": "goal_result.*: the agent ended the call with the end_call tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
       }
     }
   }
