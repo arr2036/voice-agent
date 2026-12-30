@@ -55,7 +55,10 @@ def _delay(seconds: float) -> asyncio.Future:
     """
     loop = asyncio.get_running_loop()
     future = loop.create_future()
-    loop.call_later(seconds, future.set_result, None)
+    timer = loop.call_later(seconds, future.set_result, None)
+    # A stopped call cancels the future. Cancelling the timer when the future
+    # is done stops the timer from setting a result on a cancelled future.
+    future.add_done_callback(lambda _future: timer.cancel())
     return future
 
 
