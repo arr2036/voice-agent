@@ -794,7 +794,7 @@
           },
           "assist_open": {
             "type": "array",
-            "description": "The assist requests of every mode that have no answer yet. Empty for an ended call.",
+            "description": "The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until the handover line has played. A listen_in request is answered as the daemon publishes the request. Empty for an ended call.",
             "items": {
               "type": "object",
               "additionalProperties": false,
