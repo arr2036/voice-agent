@@ -904,6 +904,117 @@
           }
         }
       ]
+    },
+    {
+      "name": "debug.music",
+      "summary": "The music model scored the 3 seconds before a pause",
+      "description": "Only while debug is on, once for each window that the music model scores. A window that counts as music puts the call on hold (call.state listening.hold). is_speech_prob here is the speech score of the music model, not of the speech detector, so the value is not comparable with is_speech_prob in debug.speech.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "is_music",
+          "required": true,
+          "schema": {
+            "type": "boolean",
+            "description": "Whether the window counts as music: is_music_prob at least 0.25 and is_speech_prob under 0.2."
+          }
+        },
+        {
+          "name": "is_music_prob",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        {
+          "name": "is_speech_prob",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "debug.detail",
+      "summary": "A diagnostic detail of the audio or the timing of the agent",
+      "description": "Only while debug is on. code says what the event reports, and detail holds the fields that the code defines; components.schemas.DebugDetail lists each code with its fields. The line.said event of each piece goes out before any audio of the piece plays, so a debug.detail can always refer to the piece by said_seq.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "code",
+          "required": true,
+          "schema": {
+            "enum": [
+              "speaker.gap",
+              "speaker.underflows",
+              "voice.chunk",
+              "voice.piece_start",
+              "claude.text",
+              "recognition.heard_nothing",
+              "music.dropped",
+              "menu.text_dropped",
+              "reply.dropped"
+            ]
+          }
+        },
+        {
+          "name": "detail",
+          "required": true,
+          "schema": {
+            "type": "object"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "#/components/schemas/DebugDetail"
+      }
     }
   ],
   "components": {
@@ -955,6 +1066,268 @@
           "simulated.no_reply"
         ],
         "description": "claude.timeout: a request to Claude timed out. claude.refusal: Claude declined to reply, even after a retry with the fallback model. claude.failed: a request to Claude failed in any other way. recognition.failed: speech recognition failed on a turn. voice.failed: the voice failed to render a piece. simulated.no_reply: the simulated caller got no reply from the agent within the time limit of the caller."
+      },
+      "DebugDetail": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The speaker ran out of audio inside a reply, before the piece of said_seq; the other person heard the gap.",
+            "properties": {
+              "code": {
+                "const": "speaker.gap"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "said_seq",
+                  "gap_ms"
+                ],
+                "properties": {
+                  "said_seq": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "gap_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "How many times the speaker had no audio to play during playback; sent when the call ends.",
+            "properties": {
+              "code": {
+                "const": "speaker.underflows"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "count"
+                ],
+                "properties": {
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "A rendered chunk of speech arrived from the voice, at_ms after the pause that started the reply.",
+            "properties": {
+              "code": {
+                "const": "voice.chunk"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "said_seq",
+                  "at_ms"
+                ],
+                "properties": {
+                  "said_seq": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "at_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The voice started to render a piece, at_ms after the pause that started the reply.",
+            "properties": {
+              "code": {
+                "const": "voice.piece_start"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "at_ms"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "at_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "A piece of text arrived from Claude, at_ms after the pause that started the reply.",
+            "properties": {
+              "code": {
+                "const": "claude.text"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "at_ms"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "at_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "Speech recognition returned no words for a turn of audio_ms, so the agent does not reply to the turn.",
+            "properties": {
+              "code": {
+                "const": "recognition.heard_nothing"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "audio_ms"
+                ],
+                "properties": {
+                  "audio_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The 3 seconds before the pause were music, so the agent does not reply; heard holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music.",
+            "properties": {
+              "code": {
+                "const": "music.dropped"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "heard"
+                ],
+                "properties": {
+                  "heard": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The call is in a menu and the reply called press_keys or stay_silent, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called press_keys or stay_silent, or while the call is on hold.",
+            "properties": {
+              "code": {
+                "const": "menu.text_dropped"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The other person resumed speaking, so the agent dropped the reply started at the pause; stage names the last step that the reply reached.",
+            "properties": {
+              "code": {
+                "const": "reply.dropped"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "stage"
+                ],
+                "properties": {
+                  "stage": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   }

@@ -864,6 +864,7 @@
           "call.error",
           "audio.levels",
           "debug.speech",
+          "debug.music",
           "debug.detail"
         ]
       },
