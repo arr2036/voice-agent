@@ -217,10 +217,12 @@ class ControlClient:
         while (message := await self._all_calls.get()) is not None:
             yield message
 
-    async def subscribe(self, call_id: str, seq_pos: int = 0,
+    async def subscribe(self, call_id: str, seq_pos: int | None = 0,
                         event: dict | None = None) -> AsyncIterator[dict]:
         """Yield the events of a call, in the form of the call log, from the
         event after `seq_pos`, until the daemon ends the subscription.
+
+        `seq_pos` None yields only the events from now on.
 
         `event` is the filter of `call.subscribe`. Without `event`, every
         type arrives, `audio.levels` included. Leaving the loop early sends
@@ -230,7 +232,9 @@ class ControlClient:
         # The queue exists before the request goes out, so no event that
         # follows the reply can arrive before the queue.
         self._streams[call_id] = queue
-        params = {"call_id": call_id, "seq_pos": seq_pos}
+        params = {"call_id": call_id}
+        if seq_pos is not None:
+            params["seq_pos"] = seq_pos
         if event is not None:
             params["event"] = event
         is_subscribed = False
