@@ -7,9 +7,9 @@
   },
   "methods": [
     {
-      "name": "call",
+      "name": "call.started",
       "summary": "The call started, with every setting it started with",
-      "description": "Always the first event of a call, with seq 1. Every default is filled in, so the event records the settings the call ran with even if a later daemon changes a default. The daemon never changes the call event; each later assist event records a change.",
+      "description": "Always the first event of a call, with seq 1. Every default is filled in, so the event records the settings the call ran with even if a later daemon changes a default. The daemon never changes the call event; each later assist.sent event records a change.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -102,9 +102,9 @@
       ]
     },
     {
-      "name": "state",
+      "name": "call.state",
       "summary": "The state of the call changed",
-      "description": "ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because hold music started and the music model has scored music within the last 60 seconds; the agent replies only when the music model scores a turn as speech. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event, after stop. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.",
+      "description": "ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because hold music started and the music model has scored music within the last 60 seconds; the agent replies only when the music model scores a turn as speech. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event, after call.stopped. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -138,7 +138,7 @@
       ]
     },
     {
-      "name": "said",
+      "name": "line.said",
       "summary": "A party said something",
       "description": "by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the local microphone. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false.",
       "paramStructure": "by-name",
@@ -195,9 +195,9 @@
       ]
     },
     {
-      "name": "keys",
+      "name": "line.keys",
       "summary": "Keys were pressed on the phone keypad",
-      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
+      "description": "by agent: the agent pressed the keys with the press_keys tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.sent event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -254,9 +254,9 @@
       ]
     },
     {
-      "name": "interrupt",
+      "name": "line.interrupted",
       "summary": "The other person cut the agent off",
-      "description": "said_seq names the said event of the piece that played when the other person cut in, and played_ms how much of the piece played. The speaker queues the later pieces of a reply, and each queued piece already has a said event; unplayed_said_seq names the said events of the queued pieces that never played, so that a transcript can drop the words that nobody heard.",
+      "description": "said_seq names the line.said event of the piece that played when the other person cut in, and played_ms how much of the piece played. The speaker queues the later pieces of a reply, and each queued piece already has a line.said event; unplayed_said_seq names the line.said events of the queued pieces that never played, so that a transcript can drop the words that nobody heard.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -310,9 +310,9 @@
       ]
     },
     {
-      "name": "latency",
+      "name": "reply.latency",
       "summary": "How long the agent took to reply, step by step",
-      "description": "One latency event for each reply that asked Claude for an answer to a turn. The daemon publishes the event as soon as the reply plays and the voice has rendered the first audio of the reply; the voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, a reply that only presses keys, and a reply that stays silent, the daemon publishes the event when the reply ends. The daemon publishes no latency event for a reply that the agent dropped, or for a turn that never reached Claude, such as a turn of hold music. A step that did not happen is null. Because the agent starts a reply at every pause, the steps overlap, and do not add up to first_sound.",
+      "description": "One reply.latency event for each reply that asked Claude for an answer to a turn. The daemon publishes the event as soon as the reply plays and the voice has rendered the first audio of the reply; the voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, a reply that only presses keys, and a reply that stays silent, the daemon publishes the event when the reply ends. The daemon publishes no reply.latency event for a reply that the agent dropped, or for a turn that never reached Claude, such as a turn of hold music. A step that did not happen is null. Because the agent starts a reply at every pause, the steps overlap, and do not add up to first_sound.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -345,7 +345,7 @@
               "null"
             ],
             "minimum": 1,
-            "description": "The first said event of the reply, or null for a reply that said nothing."
+            "description": "The first line.said event of the reply, or null for a reply that said nothing."
           }
         },
         {
@@ -431,6 +431,70 @@
                 "description": "From the end of the other person's speech to the time that the daemon sends the keys of the reply, after the words of the reply have played. Null for a reply that presses no keys."
               }
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "assist.request",
+      "summary": "The agent asked for help with the assist_request tool",
+      "description": "The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the daemon switches to input_mode agent+user at once, and the switch answers the request. take_over: the agent says a handover line, then the daemon switches to input_mode agent+user and output_mode user, and the switch answers the request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. A listen_in or take_over request fails when another call holds the local audio: the daemon publishes no assist.request, and tells the agent to ask in text mode. A request that has no answer when the call ends stays unanswered in the call log.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "assist_id",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of the request within the call, from 1."
+          }
+        },
+        {
+          "name": "mode",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/AssistMode"
+          }
+        },
+        {
+          "name": "reason",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Why the agent asks, in the agent's words."
+          }
+        },
+        {
+          "name": "needed",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "text mode: the facts that the agent asks for, as may_give_out keys. Empty otherwise."
           }
         }
       ]

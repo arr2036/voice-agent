@@ -205,7 +205,7 @@
     {
       "name": "call.subscribe",
       "summary": "Follow the events of one call, or of every call",
-      "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends end. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. levels events: the daemon sends one when is_speech changes, or input or output changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When input and output both fall below -60 dB, the daemon sends one levels event with the low values, then none until the levels change. A client that reads slowly loses levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",
+      "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends subscription.end. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. audio.levels events: the daemon sends one when is_speech changes, or input or output changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When input and output both fall below -60 dB, the daemon sends one audio.levels event with the low values, then none until the levels change. A client that reads slowly loses audio.levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -263,7 +263,7 @@
     {
       "name": "call.unsubscribe",
       "summary": "End the subscription to one call, or to every call",
-      "description": "Needs no ping. With call_id, ends the subscription to that call; without call_id, ends the subscription to every call. The daemon sends end for each followed call before the result, so no notification of the subscription follows the result. Unsubscribing when no such subscription exists, such as after the call ended, succeeds.",
+      "description": "Needs no ping. With call_id, ends the subscription to that call; without call_id, ends the subscription to every call. The daemon sends subscription.end for each followed call before the result, so no notification of the subscription follows the result. Unsubscribing when no such subscription exists, such as after the call ended, succeeds.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -285,7 +285,7 @@
     {
       "name": "call.get",
       "summary": "Return one call: its summary, and its logged events after seq_pos",
-      "description": "Needs no ping. Returns at once, for a running call or an ended call. Without event, the result holds every logged event after seq_pos; with event {}, the result holds the summary alone. levels events are not logged, so call.get never returns them. To follow a call as it happens, use call.subscribe.",
+      "description": "Needs no ping. Returns at once, for a running call or an ended call. Without event, the result holds every logged event after seq_pos; with event {}, the result holds the summary alone. audio.levels events are not logged, so call.get never returns them. To follow a call as it happens, use call.subscribe.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -350,7 +350,7 @@
     {
       "name": "call.assist",
       "summary": "Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off",
-      "description": "Needs a ping first. Answers an assist_request (assist_id set) or arrives unprompted (assist_id null); an assist_request takes one answer. When assist_id and text are both set, the agent replies to text as soon as the other person is not speaking. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.",
+      "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When assist_id and text are both set, the agent replies to text as soon as the other person is not speaking. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -421,7 +421,7 @@
             "seq": {
               "type": "integer",
               "minimum": 1,
-              "description": "The seq of the assist event that records the request."
+              "description": "The seq of the assist.sent event that records the request."
             }
           }
         }
@@ -447,7 +447,7 @@
     {
       "name": "call.stop",
       "summary": "End a call",
-      "description": "Needs a ping first. The daemon stops the agent at once, cutting off any reply that plays; closes the line (a SIP BYE on a SIP call, or a cancel on a call that still rings); then saves the recordings when audio.save is true, closes the call log, and sends end to every subscription to the call. The result follows the stop event in the call log; the end notification marks the moment the call has fully closed. The stop event records the code requested and the party of the connection. Stopping a call that has already ended succeeds, and returns the seq of the stop event in the call log.",
+      "description": "Needs a ping first. The daemon stops the agent at once, cutting off any reply that plays; closes the line (a SIP BYE on a SIP call, or a cancel on a call that still rings); then saves the recordings when audio.save is true, closes the call log, and sends subscription.end to every subscription to the call. The result follows the call.stopped event in the call log; the end notification marks the moment the call has fully closed. The call.stopped event records the code requested and the party of the connection. Stopping a call that has already ended succeeds, and returns the seq of the call.stopped event in the call log.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -478,7 +478,7 @@
             "seq": {
               "type": "integer",
               "minimum": 1,
-              "description": "The seq of the stop event that ended the call."
+              "description": "The seq of the call.stopped event that ended the call."
             }
           }
         }
@@ -495,7 +495,7 @@
     {
       "name": "call.delete",
       "summary": "Delete the call folder of an ended call",
-      "description": "Needs a ping first, from the user: Claude can read every call log and recording, and cannot delete one. The daemon renames the call folder to a name that starts with .deleting-, so that call.list and call.subscribe stop showing the call at once, then deletes the renamed folder, then returns the result. The daemon never follows a symbolic link while it deletes a call, and deletes every .deleting- folder left by a daemon that stopped between the two steps when it next starts. Every connection that follows every call receives a deleted notification for the call. Deleting a call that does not exist succeeds, and returns the path that the call folder would have.",
+      "description": "Needs a ping first, from the user: Claude can read every call log and recording, and cannot delete one. The daemon renames the call folder to a name that starts with .deleting-, so that call.list and call.subscribe stop showing the call at once, then deletes the renamed folder, then returns the result. The daemon never follows a symbolic link while it deletes a call, and deletes every .deleting- folder left by a daemon that stopped between the two steps when it next starts. Every connection that follows every call receives a call.deleted notification for the call. Deleting a call that does not exist succeeds, and returns the path that the call folder would have.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -634,10 +634,10 @@
             "default": null,
             "description": "The name of the person that the agent calls for. Null keeps the name private."
           },
-          "agent_request_user_assist": {
+          "assist_request_allowed": {
             "type": "boolean",
             "default": false,
-            "description": "When true, the agent has the user_assist_request tool, to ask the user for help or to add the user to the call."
+            "description": "When true, the agent has the assist_request tool, to ask the user for help or to add the user to the call."
           }
         }
       },
@@ -851,20 +851,20 @@
       },
       "EventType": {
         "enum": [
-          "call",
-          "state",
-          "said",
-          "keys",
-          "interrupt",
-          "latency",
-          "assist_request",
-          "assist",
-          "audio",
-          "stop",
-          "error",
-          "levels",
-          "speech",
-          "debug"
+          "call.started",
+          "call.state",
+          "line.said",
+          "line.keys",
+          "line.interrupted",
+          "reply.latency",
+          "assist.request",
+          "assist.sent",
+          "audio.mode",
+          "call.stopped",
+          "call.error",
+          "audio.levels",
+          "debug.speech",
+          "debug.detail"
         ]
       },
       "EventFilter": {
@@ -878,7 +878,7 @@
           "additionalProperties": false
         },
         "properties": {
-          "levels": {
+          "audio.levels": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
@@ -944,7 +944,7 @@
               "null"
             ]
           },
-          "agent_request_user_assist": {
+          "assist_request_allowed": {
             "type": "boolean"
           }
         }
