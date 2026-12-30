@@ -317,20 +317,6 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                          {"call_id": ENDED_CALL_ID, "deleted": True})
         connection.close()
 
-    def test_flat_files_move_into_the_folder_of_the_call(self) -> None:
-        folder = Path(self._folder.name)
-        call_id = "20261228T010203Z"
-        for name in (f"{call_id}.jsonl", f"{call_id}.agent.wav",
-                     f"{call_id}.agent.json", "notes.txt"):
-            (folder / name).write_text(name)
-        self.registry.flat_files_move()
-        self.assertEqual(sorted(path.name for path in
-                                (folder / call_id).iterdir()),
-                         ["agent.json", "agent.wav", "events.jsonl"])
-        self.assertEqual((folder / call_id / "events.jsonl").read_text(),
-                         f"{call_id}.jsonl")
-        self.assertTrue((folder / "notes.txt").exists())
-
     def _ended_calls_add(self, count: int) -> list[str]:
         """Add ended calls older than the ended call of the fixture, and
         return the IDs, newest first."""

@@ -19,7 +19,6 @@ import json
 import logging
 import math
 import os
-import re
 import secrets
 import shutil
 import signal
@@ -72,14 +71,6 @@ def _db(peak: float) -> float:
 # The start of the name that the folder of a deleted call takes until the
 # folder is erased.
 _TRASH_PREFIX = ".deleting-"
-
-# A file of a call from before each call had a folder: the call ID, and the
-# name of the file in the folder of the call. Worked example:
-# 20261229T014508Z.agent.wav -> 20261229T014508Z/agent.wav
-_FLAT_FILE = re.compile(r"(?P<call_id>\d{8}T\d{6}Z(?:-\d+)?)\."
-                        r"(?P<name>jsonl|agent\.json|(?:agent|them|line)"
-                        r"\.(?:wav|flac))")
-
 
 def _calls_folder_open(calls_path) -> int:
     """Open the folder of the calls, refusing a symlink in its place, and
@@ -297,20 +288,6 @@ class CallRegistry:
         the middle of a deletion."""
         for path in self._resources.calls_path.glob(f"{_TRASH_PREFIX}*"):
             await self.trash_erase(path.name)
-
-    def flat_files_move(self) -> None:
-        """Move the files of each call from before each call had a folder
-        into the folder of the call."""
-        calls_path = self._resources.calls_path
-        for path in sorted(calls_path.glob("*.*")):
-            match = _FLAT_FILE.fullmatch(path.name)
-            if match is None or not path.is_file():
-                continue
-            name = match["name"]
-            folder = calls_path / match["call_id"]
-            folder.mkdir(mode=0o700, exist_ok=True)
-            path.rename(folder / (CALL_LOG_NAME if name == "jsonl"
-                                  else name))
 
     @property
     def running_count(self) -> int:
@@ -954,7 +931,6 @@ async def _serve(args: argparse.Namespace) -> None:
                                               sip_settings_load(),
                                               args.model),
                                 is_notified=not args.no_notify)
-        registry.flat_files_move()
         await registry.trash_erase_left()
         connections: set[asyncio.Task] = set()
         server = await asyncio.start_unix_server(
