@@ -10,7 +10,7 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 ## Review status
 
 1. Methods: done. `rpc.discover`, `events.discover`, `ping`, `call.start`, `call.list`, `call.get`, `call.subscribe`, `call.unsubscribe`, `call.assist`, `call.stop`, `call.delete`.
-2. Events: to do, one at a time, in the order of `docs/protocol.md`: `call`, `state`, `said`, `keys`, `interrupt`, `latency`, `hold`, `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
+2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`. To do: `state`, `said`, `keys`, `interrupt`, `latency`, `hold`, `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
 3. The tools of the agent: to do.
 
 ## Decisions
@@ -35,3 +35,4 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 18. The daemon validates `params` against the schemas in `requests.json`, and a test checks every example in `docs/protocol.md` against the schemas. `docs/protocol.md` keeps the narrative (terms, connection, parties, flows), and links to the OpenRPC documents for each message.
 19. `PROTOCOL_VERSION` becomes 2.
 20. Examples, tests, and fixtures never hold real people, numbers, addresses, accounts, or companies.
+21. Events: `client` names the client that sent a request (`user` or `claude`), in `call` and `assist`, as in `ping`; `by` names who spoke or acted on the call. Every notification carries `call_id` and `time`, and `seq` when logged. The `call` event fills in every default of `brief` and `audio`.

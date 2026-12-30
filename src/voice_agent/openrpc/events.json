@@ -1,0 +1,123 @@
+{
+  "openrpc": "1.4.0",
+  "info": {
+    "title": "voice-agent daemon: events",
+    "description": "The JSON-RPC 2.0 notifications that the voice-agent daemon sends to a client that follows calls with call.subscribe. Each method is one event type; a notification has no id and no reply. params hold call_id, time, and, for a logged event, seq, then the fields of the event. In the call log, and in the event array of call.get, the same event is stored with type in place of the method, and without call_id. requests.json describes the methods that the daemon serves.",
+    "version": "2"
+  },
+  "methods": [
+    {
+      "name": "call",
+      "summary": "The call started, with every setting it started with",
+      "description": "Always the first event of a call, with seq 1. Every default is filled in, so the event records the settings the call ran with even if a later daemon changes a default. The daemon never changes the call event; each later assist event records a change.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "const": 1
+          }
+        },
+        {
+          "name": "client",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Client"
+          }
+        },
+        {
+          "name": "to",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "brief",
+          "required": true,
+          "schema": {
+            "allOf": [
+              {
+                "$ref": "requests.json#/components/schemas/Brief"
+              },
+              {
+                "required": [
+                  "goal",
+                  "may_give_out",
+                  "principal_name",
+                  "agent_request_user_assist"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "audio",
+          "required": true,
+          "schema": {
+            "allOf": [
+              {
+                "$ref": "requests.json#/components/schemas/Audio"
+              },
+              {
+                "required": [
+                  "input_device",
+                  "output_device",
+                  "separate_streams",
+                  "mute_while_speaking",
+                  "input_mode",
+                  "output_mode",
+                  "save",
+                  "headset_gain_db"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "debug",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ]
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Time": {
+        "type": "string",
+        "format": "date-time",
+        "description": "When the event happened, in UTC with milliseconds."
+      },
+      "Seq": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "The position of the event in the call log, with no gaps."
+      },
+      "Client": {
+        "enum": [
+          "user",
+          "claude"
+        ],
+        "description": "The client that sent the request: the same name and values as the client of ping."
+      }
+    }
+  }
+}
