@@ -1,0 +1,983 @@
+{
+  "openrpc": "1.4.0",
+  "info": {
+    "title": "voice-agent daemon: requests",
+    "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. Each message is one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends.",
+    "version": "2"
+  },
+  "methods": [
+    {
+      "name": "rpc.discover",
+      "summary": "Return the OpenRPC document of the requests that the daemon serves",
+      "description": "Needs no ping. Takes no parameters. events.discover returns the document of the notifications.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "openrpc_document",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "events.discover",
+      "summary": "Return the OpenRPC document of the notifications that the daemon sends",
+      "description": "Needs no ping. Takes no parameters. Each method of the document is a notification that the daemon sends to a client, one method for each type of event.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "openrpc_document",
+        "schema": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "ping",
+      "summary": "Declare the party of the connection, and check that the daemon answers",
+      "description": "A connection can send ping at any time. A later ping must name the same client. call.start, call.assist, call.stop, and call.delete need a ping first, because each needs the party.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "client",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "user",
+              "claude"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "ping_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "version",
+            "protocol"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "protocol": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/ClientAlreadySet"
+        }
+      ]
+    },
+    {
+      "name": "call.start",
+      "summary": "Start a call",
+      "description": "Needs a ping first. The scheme of `to` selects the line: tel: dials a phone number in E.164 form through the SIP trunk, sip: dials a SIP address, local: uses the microphone and the speaker of the computer that runs the daemon, and simulated: plays a scripted test caller. On a local: call the user is the other person, so audio.input_mode must be agent.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "to",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^(tel|sip|local|simulated):"
+          }
+        },
+        {
+          "name": "brief",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Brief"
+          }
+        },
+        {
+          "name": "audio",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/Audio"
+          }
+        },
+        {
+          "name": "debug",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      ],
+      "result": {
+        "name": "start_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "call_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "call_id": {
+              "$ref": "#/components/schemas/CallId"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        },
+        {
+          "$ref": "#/components/errors/AudioBusy"
+        },
+        {
+          "$ref": "#/components/errors/LineUnavailable"
+        }
+      ]
+    },
+    {
+      "name": "call.list",
+      "summary": "Return the running calls and the recent calls",
+      "description": "Needs no ping. Without before, the result lists the running calls, then the ended calls, each group newest first. With before, the result lists only ended calls older than the call that before names; send before set to the call_id of the last entry to get the next page. A call ID holds the start time of the call, so before stays correct while calls start and the user deletes calls. The daemon skips a call log that it cannot read, and names the call log in the daemon log.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "include_ended",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        },
+        {
+          "name": "before",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        }
+      ],
+      "result": {
+        "name": "list_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "call",
+            "more",
+            "total"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/CallSummary"
+              }
+            },
+            "more": {
+              "type": "boolean",
+              "description": "True when older calls follow the last entry."
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Every running and ended call, or only the running calls when include_ended is false."
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "call.subscribe",
+      "summary": "Follow the events of one call, or of every call",
+      "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends end. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. levels events: the daemon sends one when is_speech changes, or input or output changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When input and output both fall below -60 dB, the daemon sends one levels event with the low values, then none until the levels change. A client that reads slowly loses levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "seq_pos",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "event",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/EventFilter"
+          }
+        }
+      ],
+      "result": {
+        "name": "subscribe_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "seq_pos"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "seq_pos": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "With seq_pos in the request, the newest seq of the call when the subscription started; the replay ends there. Otherwise null."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        },
+        {
+          "$ref": "#/components/errors/AlreadySubscribed"
+        }
+      ]
+    },
+    {
+      "name": "call.unsubscribe",
+      "summary": "End the subscription to one call, or to every call",
+      "description": "Needs no ping. With call_id, ends the subscription to that call; without call_id, ends the subscription to every call. The daemon sends end for each followed call before the result, so no notification of the subscription follows the result. Unsubscribing when no such subscription exists, such as after the call ended, succeeds.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        }
+      ],
+      "result": {
+        "name": "unsubscribe_result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "call.get",
+      "summary": "Return one call: its summary, and its logged events after seq_pos",
+      "description": "Needs no ping. Returns at once, for a running call or an ended call. Without event, the result holds every logged event after seq_pos; with event {}, the result holds the summary alone. levels events are not logged, so call.get never returns them. To follow a call as it happens, use call.subscribe.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "seq_pos",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          }
+        },
+        {
+          "name": "event",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/EventFilter"
+          }
+        }
+      ],
+      "result": {
+        "name": "call_get_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "call",
+            "seq_pos",
+            "event"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "$ref": "#/components/schemas/CallSummary"
+            },
+            "seq_pos": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The newest seq in the call log when the daemon read the call log."
+            },
+            "event": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/LoggedEvent"
+              },
+              "description": "The matching events, oldest first, in call log form."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        }
+      ]
+    },
+    {
+      "name": "call.assist",
+      "summary": "Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off",
+      "description": "Needs a ping first. Answers an assist_request (assist_id set) or arrives unprompted (assist_id null); an assist_request takes one answer. When assist_id and text are both set, the agent replies to text as soon as the other person is not speaking. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "assist_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "brief",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/BriefUpdate"
+          }
+        },
+        {
+          "name": "audio",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/AudioUpdate"
+          }
+        },
+        {
+          "name": "debug",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "keys",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9*#A-D]{1,32}$"
+          }
+        }
+      ],
+      "result": {
+        "name": "assist_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "seq"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The seq of the assist event that records the request."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        },
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        },
+        {
+          "$ref": "#/components/errors/CallEnded"
+        },
+        {
+          "$ref": "#/components/errors/UnknownAssist"
+        },
+        {
+          "$ref": "#/components/errors/AudioBusy"
+        }
+      ]
+    },
+    {
+      "name": "call.stop",
+      "summary": "End a call",
+      "description": "Needs a ping first. The daemon stops the agent at once, cutting off any reply that plays; closes the line (a SIP BYE on a SIP call, or a cancel on a call that still rings); then saves the recordings when audio.save is true, closes the call log, and sends end to every subscription to the call. The result follows the stop event in the call log; the end notification marks the moment the call has fully closed. The stop event records the code requested and the party of the connection. Stopping a call that has already ended succeeds, and returns the seq of the stop event in the call log.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      ],
+      "result": {
+        "name": "stop_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "seq"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The seq of the stop event that ended the call."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        },
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        }
+      ]
+    },
+    {
+      "name": "call.delete",
+      "summary": "Delete the call folder of an ended call",
+      "description": "Needs a ping first, from the user: Claude can read every call log and recording, and cannot delete one. The daemon renames the call folder to a name that starts with .deleting-, so that call.list and call.subscribe stop showing the call at once, then deletes the renamed folder, then returns the result. The daemon never follows a symbolic link while it deletes a call, and deletes every .deleting- folder left by a daemon that stopped between the two steps when it next starts. Every connection that follows every call receives a deleted notification for the call. Deleting a call that does not exist succeeds, and returns the path that the call folder would have.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        }
+      ],
+      "result": {
+        "name": "delete_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The call folder, for example /Users/me/Library/Application Support/voice-agent/calls/20261229T014508Z."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        },
+        {
+          "$ref": "#/components/errors/NotPermitted"
+        },
+        {
+          "$ref": "#/components/errors/CallRunning"
+        }
+      ]
+    }
+  ],
+  "components": {
+    "errors": {
+      "ParseError": {
+        "code": -32700,
+        "message": "the request is not JSON"
+      },
+      "InvalidRequest": {
+        "code": -32600,
+        "message": "the request is not a JSON-RPC 2.0 request"
+      },
+      "MethodNotFound": {
+        "code": -32601,
+        "message": "unknown method"
+      },
+      "InvalidParams": {
+        "code": -32602,
+        "message": "a parameter is unknown, missing, or not allowed"
+      },
+      "InternalError": {
+        "code": -32603,
+        "message": "the daemon failed, see the daemon log"
+      },
+      "PingRequired": {
+        "code": -32001,
+        "message": "ping required"
+      },
+      "ClientAlreadySet": {
+        "code": -32002,
+        "message": "client is already set"
+      },
+      "UnknownCall": {
+        "code": -32003,
+        "message": "unknown call"
+      },
+      "CallRunning": {
+        "code": -32004,
+        "message": "the call is running"
+      },
+      "CallEnded": {
+        "code": -32005,
+        "message": "the call has ended"
+      },
+      "AudioBusy": {
+        "code": -32006,
+        "message": "the local audio is in use by another call"
+      },
+      "NotPermitted": {
+        "code": -32007,
+        "message": "the party may not send this request"
+      },
+      "LineUnavailable": {
+        "code": -32008,
+        "message": "the line is unavailable"
+      },
+      "AlreadySubscribed": {
+        "code": -32009,
+        "message": "the connection already holds that subscription, or holds the other kind"
+      },
+      "UnknownAssist": {
+        "code": -32011,
+        "message": "unknown assist request, or the request already has an answer"
+      }
+    },
+    "schemas": {
+      "CallId": {
+        "type": "string",
+        "pattern": "^\\d{8}T\\d{6}Z(-\\d+)?$"
+      },
+      "Brief": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "goal"
+        ],
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the agent calls to achieve."
+          },
+          "may_give_out": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "default": {},
+            "description": "Facts that the agent may tell the other person. Each key describes the value, because the agent learns what each fact is from the key. The agent keeps private every fact that may_give_out does not list."
+          },
+          "principal_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "The name of the person that the agent calls for. Null keeps the name private."
+          },
+          "agent_request_user_assist": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, the agent has the user_assist_request tool, to ask the user for help or to add the user to the call."
+          }
+        }
+      },
+      "Audio": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "input_device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Part of the name of the local microphone. Null selects the system default."
+          },
+          "output_device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Part of the name of the local speaker. Null selects the system default."
+          },
+          "separate_streams": {
+            "type": "boolean",
+            "default": false,
+            "description": "Open the local microphone and speaker as two streams. Do not set with a Bluetooth headset."
+          },
+          "mute_while_speaking": {
+            "type": "boolean",
+            "default": false,
+            "description": "Stop listening while the agent speaks, when the microphone hears the speaker."
+          },
+          "input_mode": {
+            "enum": [
+              "agent",
+              "user",
+              "agent+user"
+            ],
+            "default": "agent",
+            "description": "Who hears the other person."
+          },
+          "output_mode": {
+            "enum": [
+              "agent",
+              "user",
+              "none"
+            ],
+            "default": "agent",
+            "description": "Whose voice the other person hears. A call starts with agent."
+          },
+          "save": {
+            "type": "boolean",
+            "default": false,
+            "description": "Save a recording of each said event, and each side of the whole call as FLAC."
+          },
+          "headset_gain_db": {
+            "type": "number",
+            "minimum": -20,
+            "maximum": 30,
+            "default": 0,
+            "description": "The gain on the voice of the other person in the headset of the user."
+          }
+        }
+      },
+      "CallState": {
+        "enum": [
+          "ringing",
+          "listening",
+          "speaking",
+          "ended"
+        ]
+      },
+      "AssistMode": {
+        "enum": [
+          "text",
+          "listen_in",
+          "take_over"
+        ]
+      },
+      "Party": {
+        "enum": [
+          "agent",
+          "user",
+          "other"
+        ]
+      },
+      "CallSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "call_id",
+          "to",
+          "state",
+          "start_time",
+          "end_time",
+          "goal",
+          "audio",
+          "assist_open",
+          "last_said"
+        ],
+        "properties": {
+          "call_id": {
+            "$ref": "#/components/schemas/CallId"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The URI from start. Null when the call log has no call event."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CallState"
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null while the call runs."
+          },
+          "goal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "brief.goal from start. Null when the call log has no call event."
+          },
+          "audio": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input_mode",
+              "output_mode"
+            ],
+            "properties": {
+              "input_mode": {
+                "type": "string"
+              },
+              "output_mode": {
+                "type": "string"
+              }
+            }
+          },
+          "assist_open": {
+            "type": "array",
+            "description": "The assist requests of every mode that have no answer yet. Empty for an ended call.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assist_id",
+                "mode",
+                "reason",
+                "needed"
+              ],
+              "properties": {
+                "assist_id": {
+                  "type": "integer"
+                },
+                "mode": {
+                  "$ref": "#/components/schemas/AssistMode"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "needed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "last_said": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "by",
+                  "text"
+                ],
+                "properties": {
+                  "by": {
+                    "$ref": "#/components/schemas/Party"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
+            "description": "The latest said event of the call, or null before any party speaks."
+          }
+        }
+      },
+      "EventType": {
+        "enum": [
+          "call",
+          "state",
+          "said",
+          "keys",
+          "interrupt",
+          "latency",
+          "hold",
+          "assist_request",
+          "assist",
+          "audio",
+          "stop",
+          "error",
+          "levels",
+          "speech",
+          "debug"
+        ]
+      },
+      "EventFilter": {
+        "type": "object",
+        "description": "The event types to send, each with its settings. {} selects a type with its defaults. Without the object, every type.",
+        "propertyNames": {
+          "$ref": "#/components/schemas/EventType"
+        },
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false
+        },
+        "properties": {
+          "levels": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "resolution_db": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 60,
+                "default": 1.0
+              },
+              "max_refresh_hz": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 31,
+                "default": 20
+              }
+            }
+          }
+        }
+      },
+      "LoggedEvent": {
+        "type": "object",
+        "required": [
+          "type",
+          "time",
+          "seq"
+        ],
+        "description": "One event in call log form; events.json describes the fields of each type.",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/EventType"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "BriefUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "may_give_out": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          },
+          "principal_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_request_user_assist": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AudioUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The daemon refuses input_device, output_device, and separate_streams before it checks this schema, with the error 'audio.<field> cannot change during a call'.",
+        "properties": {
+          "input_mode": {
+            "enum": [
+              "agent",
+              "user",
+              "agent+user"
+            ]
+          },
+          "output_mode": {
+            "enum": [
+              "agent",
+              "user",
+              "none"
+            ]
+          },
+          "mute_while_speaking": {
+            "type": "boolean"
+          },
+          "save": {
+            "type": "boolean"
+          },
+          "headset_gain_db": {
+            "type": "number",
+            "minimum": -20,
+            "maximum": 30
+          }
+        }
+      }
+    }
+  }
+}
