@@ -4,7 +4,7 @@ voice-agent makes telephone calls on your behalf. You give the agent a goal and 
 
 You can follow a call as the call happens, steer the agent with text, listen to the call, or take over the call from the agent and then return the call to the agent. Claude Code can start and steer calls through the Model Context Protocol (MCP) server.
 
-![A call to a debt collector in voice-agent attach. The agent waits through the recordings, presses 5 for the operator, then asks the representative to remove a wrong number. Private details are blanked out.](docs/images/attach-call.svg)
+![A simulated call in voice-agent attach. The agent asks a collections agency to stop texting a wrong number, reads the number out one digit at a time, and shows the latency of each reply.](docs/images/attach-call.svg)
 
 In the call above, the agent asks a debt collector to stop texting a number that is not the debtor's. The agent stays silent through the recordings, presses 5 when the menu offers the operator, and then talks to the representative. The lines in grey show how long the agent took to answer. The screenshot blanks out the phone number and the names of private people.
 
