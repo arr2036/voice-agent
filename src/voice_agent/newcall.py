@@ -120,6 +120,25 @@ def start_request(call: dict) -> dict:
             "debug": call["debug"]}
 
 
+def redial_request(call: dict, audio: dict) -> dict:
+    """Return the fields of a `start` request that starts the call of the
+    `call` event again, as `start_request()` does, in the modes of `audio`.
+
+    `audio` is the `audio` field of the last `audio` event of the call, or
+    the modes of the `call` event. A user who listened in, or who took the
+    call over, listens in to the new call. A call starts with the agent
+    hearing and speaking, so the agent takes part in both modes.
+    """
+    request = start_request(call)
+    request["audio"] |= {
+        name: "agent+user" if "user" in audio[name].split("+") else "agent"
+        for name in ("input_mode", "output_mode")}
+    # A call that an older daemon logged has no headset gain.
+    if audio.get("headset_gain_db") is not None:
+        request["audio"]["headset_gain_db"] = audio["headset_gain_db"]
+    return request
+
+
 class NewCallScreen(Screen[str | None]):
     """The form for a new call. The fields follow the `start` request.
 

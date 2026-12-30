@@ -20,7 +20,8 @@ from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
                                 TranscriptLine, WaitScreen)
 from voice_agent.protocol import PROTOCOL_VERSION
 from voice_agent.settings import HEADSET_GAIN_DB_MAX
-from voice_agent.newcall import (FactRow, NewCallScreen, start_request,
+from voice_agent.newcall import (FactRow, NewCallScreen, redial_request,
+                                 start_request,
                                  to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
@@ -158,6 +159,26 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         # The modes and the gain of the old call are not part of the form,
         # so the new call starts with the defaults of the daemon.
         self.assertNotIn("input_mode", request["audio"])
+
+    def test_a_redial_keeps_the_user_listening(self) -> None:
+        call = ENDED_CALL[0]
+        cases = [
+            ({"input_mode": "agent+user", "output_mode": "agent+user"},
+             ("agent+user", "agent+user")),
+            # A call starts with the agent, so a take-over becomes listen-in.
+            ({"input_mode": "user", "output_mode": "user"},
+             ("agent+user", "agent+user")),
+            ({"input_mode": "agent", "output_mode": "none"},
+             ("agent", "agent")),
+        ]
+        for audio, modes in cases:
+            with self.subTest(audio=audio):
+                request = redial_request(call, audio | {
+                    "headset_gain_db": 6.0})
+                self.assertEqual((request["audio"]["input_mode"],
+                                  request["audio"]["output_mode"]), modes)
+                self.assertEqual(request["audio"]["headset_gain_db"], 6.0)
+                self.assertEqual(request["brief"], start_request(call)["brief"])
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")

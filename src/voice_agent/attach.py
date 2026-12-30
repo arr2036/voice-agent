@@ -64,7 +64,7 @@ from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
-from .newcall import NewCallScreen, start_request
+from .newcall import NewCallScreen, redial_request
 from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
 from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
@@ -354,8 +354,18 @@ class CallSelectScreen(Screen):
     async def action_call_redial(self) -> None:
         """Starts the selected call again, with the same details."""
         call = await self._call_event()
-        if call is not None:
-            await self.app.call_redial(call)
+        if call is None:
+            return
+        try:
+            reply = await self.app.client.request(
+                "wait_for_event", call_id=self._selected(), seq_pos=0,
+                timeout_s=0, event=["audio"])
+        except ControlError as error:
+            self.notify(str(error), severity="error")
+            return
+        audio = reply["event"][-1]["audio"] if reply["event"] \
+            else call["audio"]
+        await self.app.call_redial(call, audio)
 
     async def _call_event(self) -> dict | None:
         call_id = self._selected()
@@ -776,7 +786,7 @@ class CallScreen(Screen):
     async def action_redial(self) -> None:
         """Starts this call again, with the same details."""
         if self._details:
-            await self.app.call_redial(self._details)
+            await self.app.call_redial(self._details, self._audio)
 
     def action_retry(self) -> None:
         """Opens the form for a new call, filled from this call."""
@@ -931,11 +941,12 @@ class AttachApp(App):
                 await self._screens_reset(WaitScreen(reason))
                 await watch.changed()
 
-    async def call_redial(self, call: dict) -> None:
-        """Starts the call of the `call` event again, and opens the new
-        call."""
+    async def call_redial(self, call: dict, audio: dict) -> None:
+        """Starts the call of the `call` event again, in the modes of
+        `audio`, and opens the new call."""
         try:
-            reply = await self.client.request("start", **start_request(call))
+            reply = await self.client.request("start",
+                                              **redial_request(call, audio))
         except ControlError as error:
             self.notify(str(error), severity="error")
             return
