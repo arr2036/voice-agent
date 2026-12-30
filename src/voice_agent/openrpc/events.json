@@ -755,6 +755,49 @@
           }
         }
       ]
+    },
+    {
+      "name": "call.error",
+      "summary": "Something failed without ending the call",
+      "description": "A failure that ends the call is a call.stopped with by daemon instead. The daemon reports each failure once, and publishes no event for a retry that succeeds; the line.said events after the error show that the call continued. reason states what the daemon did and why: the action first, then the cause.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "code",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ErrorCode"
+          }
+        },
+        {
+          "name": "reason",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     }
   ],
   "components": {
@@ -795,6 +838,17 @@
           "client.requested"
         ],
         "description": "goal_result.*: the agent ended the call with the end_call tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang."
+      },
+      "ErrorCode": {
+        "enum": [
+          "claude.timeout",
+          "claude.refusal",
+          "claude.failed",
+          "recognition.failed",
+          "voice.failed",
+          "simulated.no_reply"
+        ],
+        "description": "claude.timeout: a request to Claude timed out. claude.refusal: Claude declined to reply, even after a retry with the fallback model. claude.failed: a request to Claude failed in any other way. recognition.failed: speech recognition failed on a turn. voice.failed: the voice failed to render a piece. simulated.no_reply: the simulated caller got no reply from the agent within the time limit of the caller."
       }
     }
   }
