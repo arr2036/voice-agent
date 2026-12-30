@@ -18,6 +18,31 @@ _REWRITES = (
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
                 "eight", "nine")
 
+# Because `_DIGIT_RUN` reads a year such as "2027" as "two zero two seven",
+# `pronunciation_fix()` turns every date into words before `_DIGIT_RUN` runs.
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December")
+# A month, written as the full name or as the first three letters, followed
+# by a day, a year, or both.
+# Worked example: "Jan 5th, 2027" -> month "Jan", day "5", year "2027"
+_MONTH_DATE = re.compile(
+    r"\b(?P<month>" + "|".join(f"{name[:3]}(?:{name[3:]}|\\.)?"
+                                for name in _MONTHS)
+    + r")(?=[\s,])(?:\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?\b)?"
+    r"(?:,?\s+(?P<year>(?:19|20)\d{2})\b)?")
+# A date written as year, month, and day.
+# Worked example: "2026-12-28" -> year "2026", month "12", day "28"
+_NUMERIC_DATE = re.compile(
+    r"\b(?P<year>(?:19|20)\d{2})-(?P<month>0[1-9]|1[0-2])"
+    r"-(?P<day>0[1-9]|[12]\d|3[01])\b")
+
+# A year after "in", "since", "until", or "year". `_DIGIT_RUN` reads any
+# other four-digit number one digit at a time, because the number can be a
+# personal identification number (PIN) or a reference.
+# Worked example: "placed in 2026" -> word "in", year "2026"
+_YEAR = re.compile(r"\b(?P<word>[Ii]n|[Ss]ince|[Uu]ntil|[Yy]ear)\s+"
+                   r"(?P<year>(?:19|20)\d{2})\b")
+
 # Worked example: "$1,250.50" -> dollars "1,250", cents "50"
 _MONEY = re.compile(r"\$(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?\b")
 
@@ -39,6 +64,38 @@ def _money_say(match: re.Match) -> str:
     if match.group(2) and (cents := int(match.group(2))):
         words += f" and {num2words(cents)} cent{'s' if cents != 1 else ''}"
     return words
+
+
+def _date_words(month: int, day: str | None, year: str | None) -> str:
+    words = _MONTHS[month - 1]
+    if day is not None:
+        words += f" {num2words(int(day), to='ordinal')}"
+    if year is not None:
+        words += f"{',' if day is not None else ''} {_year_words(year)}"
+    return words
+
+
+def _year_words(year: str) -> str:
+    return num2words(int(year), to="year")
+
+
+def _year_say(match: re.Match) -> str:
+    return f"{match.group('word')} {_year_words(match.group('year'))}"
+
+
+def _month_date_say(match: re.Match) -> str:
+    # A month name with neither a day nor a year, such as "May I", is not a
+    # date.
+    if match.group("day") is None and match.group("year") is None:
+        return match.group()
+    month = 1 + [name[:3] for name in _MONTHS].index(
+        match.group("month")[:3])
+    return _date_words(month, match.group("day"), match.group("year"))
+
+
+def _numeric_date_say(match: re.Match) -> str:
+    return _date_words(int(match.group("month")), match.group("day"),
+                       match.group("year"))
 
 
 def _digits_say(match: re.Match) -> str:
@@ -65,5 +122,8 @@ def pronunciation_fix(text: str) -> str:
     for pattern, replacement in _REWRITES:
         text = pattern.sub(replacement, text)
     text = _MONEY.sub(_money_say, text)
+    text = _NUMERIC_DATE.sub(_numeric_date_say, text)
+    text = _MONTH_DATE.sub(_month_date_say, text)
+    text = _YEAR.sub(_year_say, text)
     text = _DIGIT_RUN.sub(_digits_say, text)
     return _NUMBER.sub(_number_say, text)

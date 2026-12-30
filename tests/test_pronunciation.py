@@ -56,3 +56,31 @@ class NumberTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DateTest(unittest.TestCase):
+    """A year in a date is said as a year, not as digits."""
+
+    def test_says_a_date_with_a_month_name(self) -> None:
+        self.assertEqual(pronunciation_fix("Tuesday January 5, 2027."),
+                         "Tuesday January fifth, twenty twenty-seven.")
+        self.assertEqual(pronunciation_fix("Dec. 28, 2026"),
+                         "December twenty-eighth, twenty twenty-six")
+        self.assertEqual(pronunciation_fix("in January 2027"),
+                         "in January twenty twenty-seven")
+
+    def test_says_a_numeric_date(self) -> None:
+        self.assertEqual(pronunciation_fix("2026-12-28"),
+                         "December twenty-eighth, twenty twenty-six")
+
+    def test_says_a_year_after_in(self) -> None:
+        self.assertEqual(pronunciation_fix("placed in 2026"),
+                         "placed in twenty twenty-six")
+
+    def test_leaves_other_four_digit_numbers_as_digits(self) -> None:
+        self.assertEqual(pronunciation_fix("PIN 2026"),
+                         "PIN two zero two six")
+
+    def test_leaves_a_month_word_alone(self) -> None:
+        self.assertEqual(pronunciation_fix("May I have the order number?"),
+                         "May I have the order number?")
