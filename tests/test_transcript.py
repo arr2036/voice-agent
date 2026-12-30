@@ -3,7 +3,8 @@
 import unittest
 
 from voice_agent.audio import LevelMeter
-from voice_agent.transcript import (FLOOR_DB, METER_WIDTH, audio_text,
+from voice_agent.transcript import (FLOOR_DB, METER_WIDTH,
+                                    audio_change_text, audio_text,
                                     elapsed_text, event_text, log_text,
                                     meter_text)
 
@@ -135,3 +136,41 @@ class AudioTextTest(unittest.TestCase):
                 self.assertEqual(audio_text({
                     "input_mode": input_mode, "output_mode": output_mode,
                     "headset_gain_db": 6.0}), text)
+
+
+class AudioChangeTextTest(unittest.TestCase):
+    """The line of an audio.modify event names the change."""
+
+    @staticmethod
+    def _audio(input_mode: str, output_mode: str, gain_db: float = 0.0,
+               save: bool = False) -> dict:
+        return {"input_mode": input_mode, "output_mode": output_mode,
+                "headset_gain_db": gain_db, "mute_while_speaking": False,
+                "save": save}
+
+    def test_each_change_of_who_has_the_call(self) -> None:
+        agent = self._audio("agent", "agent")
+        listening = self._audio("agent+user", "agent")
+        taken = self._audio("agent+user", "user")
+        paused = self._audio("agent", "none")
+        for before, after, text in (
+                (agent, listening, "User began listening"),
+                (listening, agent, "User stopped listening"),
+                (listening, taken, "User took over"),
+                (taken, listening,
+                 "User handed the call back, and is still listening"),
+                (taken, agent, "User handed the call back"),
+                (agent, paused, "Call paused"),
+                (paused, agent, "Call resumed"),
+                (None, listening, "User began listening")):
+            with self.subTest(text=text):
+                self.assertEqual(audio_change_text(before, after), text)
+
+    def test_a_change_within_a_mode_names_the_setting(self) -> None:
+        listening = self._audio("agent+user", "agent")
+        self.assertEqual(audio_change_text(
+            listening, self._audio("agent+user", "agent", gain_db=6.0)),
+            "Level set to +6 dB")
+        self.assertEqual(audio_change_text(
+            listening, self._audio("agent+user", "agent", save=True)),
+            "Recording started")

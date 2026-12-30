@@ -542,6 +542,9 @@ class CallScreen(Screen):
         self._line_add(TranscriptLine(Text("The stream ended.", "dim")))
 
     def _event_show(self, event: dict) -> None:
+        # The line of an audio.modify event names the change from the
+        # settings before the event.
+        audio_before = self._audio
         match event["type"]:
             case "audio.levels":
                 self._levels = event
@@ -576,7 +579,7 @@ class CallScreen(Screen):
             return
         seconds = (time_parse(event["time"]) - self._started_at) \
             .total_seconds()
-        line = log_text(event, seconds)
+        line = log_text(event, seconds, audio_before)
         if line is not None:
             self._line_add(TranscriptLine(line, event.get("audio_path"),
                                           event.get("seq")))

@@ -58,8 +58,59 @@ def audio_text(audio: dict) -> str:
     return text
 
 
-def event_text(event: dict) -> Text | None:
-    """Return the log line for an event, or None for an event not shown."""
+def _audio_mode(audio: dict) -> str:
+    """Return who has the call: paused, take_over, listen_in, or agent."""
+    if audio["output_mode"] == "none":
+        return "paused"
+    if audio["output_mode"] == "user":
+        return "take_over"
+    return "listen_in" if "user" in audio["input_mode"] else "agent"
+
+
+# The line for each change of who has the call, by the modes before and
+# after the change.
+_AUDIO_CHANGES = {
+    ("agent", "listen_in"): "User began listening",
+    ("listen_in", "agent"): "User stopped listening",
+    ("take_over", "listen_in"): "User handed the call back, and is still "
+                                "listening",
+    ("take_over", "agent"): "User handed the call back",
+}
+
+
+def _audio_setting_text(before: dict, after: dict) -> str:
+    """Return the line for a change of a setting that leaves the same party
+    with the call."""
+    if after.get("headset_gain_db") != before.get("headset_gain_db"):
+        return f"Level set to {after['headset_gain_db']:+g} dB"
+    if after.get("save") != before.get("save"):
+        return "Recording started" if after["save"] else "Recording stopped"
+    return "Audio settings changed"
+
+
+def audio_change_text(before: dict | None, after: dict) -> str:
+    """Return the line for a change of the audio settings from `before`,
+    or from the defaults when `before` is None, to `after`."""
+    before = before or {"input_mode": "agent", "output_mode": "agent"}
+    old, new = _audio_mode(before), _audio_mode(after)
+    if new == old:
+        return _audio_setting_text(before, after)
+    if new == "paused":
+        return "Call paused"
+    if new == "take_over":
+        return "User took over"
+    if old == "paused":
+        return "Call resumed" + (", user listening" if new == "listen_in"
+                                 else "")
+    return _AUDIO_CHANGES[(old, new)]
+
+
+def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
+    """Return the log line for an event, or None for an event not shown.
+
+    `audio_before` is the audio settings of the call before the event, which
+    the line of an `audio.modify` event compares with the new settings.
+    """
     line = None
     match event["type"]:
         case "line.said":
@@ -97,7 +148,7 @@ def event_text(event: dict) -> Text | None:
                         f"{event['text'] or f'changes {changed}'}",
                         "bold yellow")
         case "audio.modify":
-            line = Text(f"Audio: {audio_text(event['audio'])}",
+            line = Text(audio_change_text(audio_before, event["audio"]),
                         "bold yellow")
         case "call.stopped":
             line = Text(f"Stopped by {event['by']} ({event['code']}): "
@@ -114,11 +165,12 @@ def elapsed_text(seconds: float) -> Text:
     return Text(f"{int(minutes):02d}:{seconds:06.3f} ", "dim")
 
 
-def log_text(event: dict, seconds: float) -> Text | None:
+def log_text(event: dict, seconds: float,
+             audio_before: dict | None = None) -> Text | None:
     """Return the log line for an event, after the time since the call started.
 
     `Text.assemble` keeps the dim style of the time on the time. Adding two
     `Text` objects would give the whole line the style of the first.
     """
-    line = event_text(event)
+    line = event_text(event, audio_before)
     return Text.assemble(elapsed_text(seconds), line) if line else None
