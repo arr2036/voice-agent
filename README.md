@@ -126,7 +126,7 @@ Register the MCP server once:
 claude mcp add --scope user voice-agent -- voice-agent mcp
 ```
 
-Claude Code then has the tools `start`, `list`, `get`, `assist`, and `stop`. Ask Claude Code to make a call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
+Claude Code then has the tools `start`, `list`, `get`, `wait`, `assist`, and `stop`. Ask Claude Code to make a call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
 
 To let Claude follow a call as the call happens, the server offers the MCP event `call.event`, through the MCP events extension. The extension is a beta of Claude Code 2.1.345 and later, and Claude Code offers the extension only when Claude Code starts with the variable set:
 
@@ -134,7 +134,7 @@ To let Claude follow a call as the call happens, the server offers the MCP event
 CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
 ```
 
-Claude subscribes to an event when you ask, such as "Subscribe to call.event for the call, for assist requests and the end of the call", and after you approve the permission prompt. Claude then wakes for each event of the subscription, without a tool call that waits. Claude stops reacting to events after 20 responses without a message from you. Without the extension, Claude reads a call with `get`.
+Claude subscribes to an event when you ask, such as "Subscribe to call.event for the call, for assist requests and the end of the call", and after you approve the permission prompt. Claude then wakes for each event of the subscription, without a tool call that waits. Claude stops reacting to events after 20 responses without a message from you. Without the extension, Claude follows a call with `wait`, which returns as soon as an event of the chosen types arrives.
 
 ## Files
 

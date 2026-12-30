@@ -184,6 +184,30 @@ Result:
 
 Errors: -32003 (unknown call).
 
+### call.wait
+
+Wait for logged events of a call after seq_pos.
+
+Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. audio.levels events are not logged, so call.wait never returns them.
+
+Parameters:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+| `seq_pos` | integer | yes | At least 0. |
+| `event` | [EventFilter](#eventfilter) | no |  |
+| `timeout_s` | number | no | From 0 to 300; default `60`. |
+
+Result:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `seq_pos` | integer | yes | The seq of the last event that the daemon read, matching or not. Pass the value in the next call.wait, so that the daemon does not read the same events again. At least 0. |
+| `event` | array of [LoggedEvent](#loggedevent) | yes | The matching events, oldest first, in call log form. Empty when timeout_s passed first. |
+
+Errors: -32003 (unknown call).
+
 ### call.assist
 
 Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off.

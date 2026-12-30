@@ -65,7 +65,8 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_tools_are_the_protocol_methods(self) -> None:
         async with Client(mcp_server.server) as client:
             tools = {tool.name for tool in (await client.list_tools()).tools}
-        self.assertEqual(tools, {"start", "list", "get", "assist", "stop"})
+        self.assertEqual(tools, {"start", "list", "get", "wait", "assist",
+                                 "stop"})
 
     async def test_list_and_get_read_an_ended_call(self) -> None:
         async with Client(mcp_server.server) as client:

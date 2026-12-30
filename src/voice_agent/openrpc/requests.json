@@ -349,6 +349,76 @@
       ]
     },
     {
+      "name": "call.wait",
+      "summary": "Wait for logged events of a call after seq_pos",
+      "description": "Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. audio.levels events are not logged, so call.wait never returns them.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "seq_pos",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "event",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/EventFilter"
+          }
+        },
+        {
+          "name": "timeout_s",
+          "required": false,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 300,
+            "default": 60
+          }
+        }
+      ],
+      "result": {
+        "name": "call_wait_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "seq_pos",
+            "event"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "seq_pos": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The seq of the last event that the daemon read, matching or not. Pass the value in the next call.wait, so that the daemon does not read the same events again."
+            },
+            "event": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/LoggedEvent"
+              },
+              "description": "The matching events, oldest first, in call log form. Empty when timeout_s passed first."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        }
+      ]
+    },
+    {
       "name": "call.assist",
       "summary": "Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off",
       "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When assist_id and text are both set, the agent replies to text as soon as the other person is not speaking. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.",

@@ -234,6 +234,8 @@ For an ended call, the daemon replays the call log, then sends `subscription.end
 
 To read a call once, without following the call, send `call.get`. `call.get` returns at once, for a running call or an ended call. With `event` `{}`, the result holds the summary of the call alone.
 
+A client that cannot hold a subscription, such as an MCP client without the events extension, follows a call with `call.wait`. `call.wait` returns the matching logged events after `seq_pos` as soon as at least one exists, when the call ends, or when `timeout_s` passes. The result holds `seq_pos`, the last event that the daemon read, matching or not. Pass that `seq_pos` in the next `call.wait`, so that the daemon does not read the same events again.
+
 ### Follow every call
 
 A subscription without a `call_id` follows every call: the new events of each running call, and every event of each call that starts later. When the user deletes a call, the daemon sends `call.deleted`.

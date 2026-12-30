@@ -556,6 +556,43 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["event"], [])
         self.assertEqual([event["seq"] for event in after["event"]], [6, 7])
 
+    async def test_wait_returns_an_event_that_arrives(self) -> None:
+        call = await self._call_run()
+        async with self._client() as client:
+            seq = call.events.seq
+            waiting = asyncio.create_task(client.request(
+                "call.wait", call_id=call.call_id, seq_pos=seq,
+                event={"call.stopped": {}}))
+            # An event of another type moves seq_pos without ending the
+            # wait. The wait replays the call log after seq_pos, so an
+            # event published before the daemon reads the request counts.
+            call.events.publish("line.said", by="other", text="Hi.",
+                                audio_path=None)
+            # The event alone, without the end of the call, so that the
+            # call is still running when the daemon reads the request.
+            stop_seq = call.events.publish("call.stopped", by="user",
+                                           code="client.requested",
+                                           reason="")
+            reply = await waiting
+            self.assertEqual(reply["seq_pos"], stop_seq)
+            self.assertEqual([event["type"] for event in reply["event"]],
+                             ["call.stopped"])
+            # A wait with nothing to return ends at the time limit.
+            reply = await client.request("call.wait", call_id=call.call_id,
+                                         seq_pos=call.events.seq,
+                                         timeout_s=0)
+            self.assertEqual(reply["event"], [])
+        call.end()
+        await call.closed.wait()
+
+    async def test_wait_on_an_ended_call_reads_the_log(self) -> None:
+        async with self._client() as client:
+            reply = await client.request("call.wait", call_id=ENDED_CALL_ID,
+                                         seq_pos=0,
+                                         event={"call.stopped": {}})
+        self.assertEqual((reply["seq_pos"], [event["seq"] for event
+                                             in reply["event"]]), (7, [6]))
+
     async def test_get_refuses_the_events_that_are_not_logged(self) -> None:
         async with self._client() as client:
             with self.assertRaisesRegex(ControlError,

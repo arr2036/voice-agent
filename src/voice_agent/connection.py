@@ -143,6 +143,15 @@ class _EventFilter:
         return self.types is None or event["type"] in self.types
 
 
+def _logged_filter(value: dict | None) -> _EventFilter:
+    """Return the event filter of `call.get` or `call.wait`, which return
+    logged events only."""
+    events = _EventFilter(value)
+    if events.types is not None and "audio.levels" in events.types:
+        raise RequestError("audio.levels events are not logged")
+    return events
+
+
 def _is_integer(value) -> bool:
     # A bool is an int to Python, and is not an integer of the protocol.
     return isinstance(value, int) and not isinstance(value, bool)
@@ -222,6 +231,7 @@ class ClientConnection:
             "ping": self._ping, "call.start": self._start,
             "call.list": self._list, "call.subscribe": self._subscribe,
             "call.unsubscribe": self._unsubscribe, "call.get": self._get,
+            "call.wait": self._wait,
             "call.assist": self._assist, "call.stop": self._stop,
             "call.delete": self._delete}
 
@@ -339,13 +349,48 @@ class ClientConnection:
     async def _get(self, params: dict) -> dict:
         call_id = params["call_id"]
         seq_pos = params.get("seq_pos", 0)
-        events = _EventFilter(params.get("event"))
-        if events.types is not None and "audio.levels" in events.types:
-            raise RequestError("audio.levels events are not logged")
+        events = _logged_filter(params.get("event"))
         summary, logged = self._registry.get(call_id)
         return {"call": summary, "seq_pos": len(logged),
                 "event": [event for event in logged[seq_pos:]
                           if events.matches(event)]}
+
+    async def _wait(self, params: dict) -> dict:
+        """Return the matching logged events after `seq_pos`, once at least
+        one exists, the call ends, or `timeout_s` passes."""
+        seq_pos = params["seq_pos"]
+        events = _logged_filter(params.get("event"))
+        call = self._registry.find(params["call_id"])
+        if call is None or call.is_ended:
+            logged = call.events.backlog if call is not None \
+                else self._registry.log_read(params["call_id"])
+            return {"seq_pos": max(seq_pos, len(logged)),
+                    "event": [event for event in logged[seq_pos:]
+                              if events.matches(event)]}
+        # The same queue that a subscription reads, from the event after
+        # seq_pos.
+        queue = call.events.subscribe(seq_pos)
+        found: list[dict] = []
+        try:
+            async with asyncio.timeout(params.get("timeout_s", 60)):
+                while not found:
+                    event = await queue.get()
+                    # An audio.levels event is not logged, and has no seq.
+                    if "seq" not in event:
+                        continue
+                    seq_pos = event["seq"]
+                    if events.matches(event):
+                        found.append(event)
+                    if event["type"] == "call.state" \
+                            and event["state"] == "ended":
+                        break
+        except TimeoutError:
+            pass
+        finally:
+            call.events.unsubscribe(queue)
+        # seq_pos is the last event read, matching or not, so the next
+        # call.wait does not read the skipped events again.
+        return {"seq_pos": seq_pos, "event": found}
 
     async def _subscribe(self, params: dict) -> dict:
         events = _EventFilter(params.get("event"))

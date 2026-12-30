@@ -47,8 +47,9 @@ To run a call:
 2. Follow the call through the call.event events of this server, with the
    arguments {"call_id": <call_id>, "event": ["assist.request",
    "call.stopped"]}, to wake only when the agent asks for help or the call
-   ends. get reads the call and its events at any time: pass seq_pos 0 the
-   first time, and the seq_pos of the result every time after.
+   ends. Without MCP events, follow the call with wait, with the same event
+   types: pass seq_pos 0 the first time, and the seq_pos of the result
+   every time after. get reads the call and its events at once.
 3. assist: answer an assist.request (pass its assist_id), or guide the
    agent unprompted (assist_id null). Facts go in brief.may_give_out.
 4. stop: end the call, if the agent has not ended the call already.
@@ -348,6 +349,26 @@ async def get(call_id: str, seq_pos: int = 0,
     if event is not None:
         params["event"] = {kind: {} for kind in event}
     return await _request("call.get", **params)
+
+
+@server.tool()
+async def wait(call_id: str, seq_pos: int, event: list[str] | None = None,
+               timeout_s: float = 60) -> dict:
+    """Wait for logged events of a call after seq_pos, and return the
+    events.
+
+    seq_pos: the seq read up to. Pass 0 the first time, and the seq_pos of
+    the previous result every time after, so that no event is missed or
+    read twice.
+    event: the event types to wait for, such as ["assist.request",
+    "call.stopped"]. Null waits for any event.
+    timeout_s: the longest wait, up to 300 seconds. When the wait passes
+    without a matching event, the result has an empty event list.
+    """
+    params = {"call_id": call_id, "seq_pos": seq_pos, "timeout_s": timeout_s}
+    if event is not None:
+        params["event"] = {kind: {} for kind in event}
+    return await _request("call.wait", **params)
 
 
 # The parameters of a tool are the parameters of the protocol method, so the
