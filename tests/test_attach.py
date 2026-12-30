@@ -95,7 +95,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(screen._levels, {"input": 0.0, "output": 0.0,
                                               "is_speech": False})
             self.assertFalse(screen.check_action("stop", ()))
-            self.assertFalse(screen.check_action("pause", ()))
+            self.assertFalse(screen.check_action("pause", ("none",)))
             self.assertFalse(screen.check_action("audio", ("take_over",)))
             await pilot.press("escape")
             await pilot.pause()
@@ -136,6 +136,17 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {binding for binding in bindings
                      if screen.check_action("audio", binding)}, shown)
+
+    def test_ctrl_p_shows_pause_or_resume_by_the_output_mode(self) -> None:
+        screen = CallScreen("20261229T160000Z")
+        screen._state = "listening"
+        for output_mode, shown in (("agent", "none"), ("none", "agent")):
+            with self.subTest(output_mode=output_mode):
+                screen._audio = {"input_mode": "agent",
+                                 "output_mode": output_mode}
+                self.assertEqual([target for target in ("none", "agent")
+                                  if screen.check_action("pause", (target,))],
+                                 [shown])
 
     def test_the_gain_keys_stay_inside_the_range(self) -> None:
         screen = CallScreen("20261229T160000Z")

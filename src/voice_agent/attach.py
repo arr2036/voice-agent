@@ -21,7 +21,7 @@ Keys on a call:
 - Ctrl-U makes the voice of the other person louder in the headset of the
   user, and Ctrl-D makes the voice of the other person quieter, by
   `GAIN_STEP_DB` for each press.
-- Ctrl-P pauses the agent, and resumes the agent.
+- Ctrl-P pauses the agent, and resumes a paused agent.
 - Ctrl-C stops the call.
 - Ctrl-R plays the recording of every line of the transcript in order, and
   Ctrl-R again stops the replay. A click on a line plays the line.
@@ -530,9 +530,10 @@ class CallScreen(Screen):
                 priority=True),
         Binding("ctrl+u", f"gain({GAIN_STEP_DB})", "Louder", priority=True),
         Binding("ctrl+d", f"gain({-GAIN_STEP_DB})", "Quieter", priority=True),
-        Binding("ctrl+p", "pause", "Pause or resume", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
         # One key, two labels: the screen shows the binding that fits.
+        Binding("ctrl+p", "pause('none')", "Pause", priority=True),
+        Binding("ctrl+p", "pause('agent')", "Resume", priority=True),
         Binding("ctrl+r", "replay", "Replay", priority=True),
         Binding("ctrl+r", "replay_stop", "Stop replay", priority=True),
         Binding("ctrl+e", "retry", "Retry", priority=True),
@@ -707,15 +708,16 @@ class CallScreen(Screen):
         if action in ("stop", "pause", "audio", "gain") \
                 and self._state == "ended":
             return False
-        if action == "gain":
-            return self._gain_is_allowed(parameters[0])
-        if action == "replay":
-            return not self._is_replaying
-        if action == "replay_stop":
-            return self._is_replaying
-        if action == "audio":
-            key, target = parameters
-            return _AUDIO_KEYS[self._audio_mode()][key] == target
+        match action:
+            case "gain":
+                return self._gain_is_allowed(parameters[0])
+            case "replay" | "replay_stop":
+                return self._is_replaying == (action == "replay_stop")
+            case "pause":
+                return self._is_paused == (parameters[0] == "agent")
+            case "audio":
+                key, target = parameters
+                return _AUDIO_KEYS[self._audio_mode()][key] == target
         return True
 
     def _gain_is_allowed(self, step_db: float) -> bool:
@@ -723,6 +725,12 @@ class CallScreen(Screen):
         gain_db = self._audio.get("headset_gain_db")
         return gain_db is not None \
             and HEADSET_GAIN_DB_MIN <= gain_db + step_db <= HEADSET_GAIN_DB_MAX
+
+    @property
+    def _is_paused(self) -> bool:
+        """Whether the agent is paused, with `output_mode` `none`, so that
+        nobody speaks to the other person."""
+        return self._audio["output_mode"] == "none"
 
     def _audio_mode(self) -> str:
         # The user talks only on a call that the user has taken over, and
@@ -739,6 +747,7 @@ class CallScreen(Screen):
         gain = "" if gain_db is None else f", headset {gain_db:+g} dB"
         self.query_one("#header", Static).update(Text.assemble(
             (f"{self.call_id}  ", "bold"), (self._state, "bold yellow"),
+            ("  PAUSED" if self._is_paused else "", "bold red"),
             ("  ON HOLD" if self._is_on_hold else "", "bold magenta"),
             f"  to {self._details.get('to', '?')}  ",
             (f"in {self._audio['input_mode']}, "
@@ -804,10 +813,9 @@ class CallScreen(Screen):
             return
         await self._request("stop", reason="stopped from the terminal")
 
-    async def action_pause(self) -> None:
-        """Pauses the agent, or resumes a paused agent."""
-        output_mode = "agent" if self._audio["output_mode"] == "none" \
-            else "none"
+    async def action_pause(self, output_mode: str) -> None:
+        """Pauses the agent with `output_mode` `none`, or resumes the agent
+        with `output_mode` `agent`."""
         await self._request("assist", audio={"output_mode": output_mode})
 
     def action_back(self) -> None:
