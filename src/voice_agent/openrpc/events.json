@@ -252,6 +252,62 @@
           }
         }
       ]
+    },
+    {
+      "name": "interrupt",
+      "summary": "The other person cut the agent off",
+      "description": "said_seq names the said event of the piece that played when the other person cut in, and played_ms how much of the piece played. The speaker queues the later pieces of a reply, and each queued piece already has a said event; unplayed_said_seq names the said events of the queued pieces that never played, so that a transcript can drop the words that nobody heard.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "said_seq",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "played_ms",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "unplayed_said_seq",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
     }
   ],
   "components": {
