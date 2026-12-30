@@ -42,19 +42,22 @@ SILERO_FILE = "onnx/model.onnx"
 # Silero v5 reads the last 64 samples of the frame before, with each frame.
 SILERO_CONTEXT = 64
 
-# Seconds of speech in each streamed chunk, or None to render each piece of a
-# reply whole. In streaming mode, Chatterbox renders the whole text again for
-# each chunk, and the timing of each render drifts, so sound repeats or goes
-# missing at each join and the speech sounds garbled. Chatterbox renders each
-# piece whole, so the joins fall at the punctuation between pieces. Orpheus
-# renders only 1.6 times faster than real time, too slow to render a piece
-# whole before the piece plays. Orpheus streams with clean joins: 0.3 s chunks
-# stutter once, and 0.6 s chunks delay the first sound to 0.65 s.
-STREAM_INTERVALS_S = {CHATTERBOX: None, ORPHEUS: 0.45}
+# The models that render a piece of a reply in chunks. Each chunk plays
+# while the model renders the next chunk. In streaming mode, Chatterbox
+# renders the whole text again for each chunk, and the timing of each render
+# drifts. Because of the drift, sound repeats or goes missing at each join,
+# and the speech sounds garbled. Because Chatterbox renders each piece whole,
+# the joins fall at the punctuation between pieces. Orpheus renders only
+# about 1.5 times faster than real time. At that speed, Orpheus cannot render
+# a piece whole before the piece plays. Orpheus renders in the chunks that
+# `orpheus.CHUNK_FRAMES` sets, and the chunks join cleanly.
+STREAMED_MODELS = {ORPHEUS}
 
-# The time from the first chunk of a streamed piece to the second, before the
-# engine has measured the time: the time measured with Orpheus on an M2 Max.
-_FIRST_CHUNK_INTERVAL_S = 0.5
+# The starting value of the estimate of the time from the first chunk of a
+# streamed piece to the second chunk. Each streamed piece then moves the
+# estimate toward the measured time. The value is the time measured with
+# Orpheus on an M2 Max.
+_FIRST_CHUNK_INTERVAL_S = 0.33
 # The first chunk of a piece plays this much longer than the time to the
 # second chunk, to cover a slow render, which delivers the second chunk up to
 # about 120 ms later than the engine expects.
@@ -146,7 +149,7 @@ class SpeechEngine:
                              "model:name")
         self._tts_model = VOICES[model_name]
         self._crossfade_samples = CROSSFADE_SAMPLES[model_name]
-        self._stream_interval_s = STREAM_INTERVALS_S[self._tts_model]
+        self._is_streamed = self._tts_model in STREAMED_MODELS
         self._executor = PriorityExecutor("speech")
         self._vad_executor = ThreadPoolExecutor(max_workers=1,
                                                 thread_name_prefix="vad")
@@ -265,20 +268,23 @@ class SpeechEngine:
             providers=["CPUExecutionProvider"])
 
     def _speak_start(self, text: str):
+        """Return an iterator of (audio, is_final) pairs for `text`"""
+        if self._tts_model == ORPHEUS:
+            # pylint: disable-next=import-outside-toplevel
+            from .orpheus import chunks_generate
+            return chunks_generate(self._tts, text, self._voice_name or None)
         options = {"voice": self._voice_name} if self._voice_name else {}
-        if self._stream_interval_s is not None:
-            options |= {"stream": True,
-                        "streaming_interval": self._stream_interval_s}
-        return self._tts.generate(text, **options)
+        return ((result.audio, result.is_final_chunk)
+                for result in self._tts.generate(text, **options))
 
     def _speak_next(self, chunks) -> tuple[np.ndarray, bool] | None:
         # The conversion to numpy reads the MLX array, so the conversion must
         # run on this thread, as the generation does.
-        result = next(chunks, None)
-        if result is None:
+        step = next(chunks, None)
+        if step is None:
             return None
-        audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
-        return audio, bool(result.is_final_chunk)
+        audio, is_final = step
+        return np.asarray(audio, dtype=np.float32).reshape(-1), bool(is_final)
 
     def _transcribe(self, audio: np.ndarray) -> str:
         if self._stt_model == WHISPER:
@@ -324,7 +330,7 @@ class SpeechEngine:
                     + 0.3 * (loop.time() - first_at)
                 first_at = 0.0
             # Without streaming, each result is a whole sentence.
-            is_final = is_final or self._stream_interval_s is None
+            is_final = is_final or not self._is_streamed
             if is_first:
                 chunk = _leading_silence_trim(chunk)
                 is_first = False
