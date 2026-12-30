@@ -48,7 +48,7 @@ PARTIES = ("user", "claude")
 
 EVENT_TYPES = ("call", "state", "said", "keys", "interrupt", "latency",
                "assist_request", "assist", "audio", "stop", "error", "levels",
-               "speech", "debug")
+               "speech", "debug", "hold")
 
 WAIT_TIMEOUT_MAX_S = 300
 

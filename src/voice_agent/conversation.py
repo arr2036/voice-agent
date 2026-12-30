@@ -22,7 +22,7 @@ from .brief import CallBrief
 from .chunker import SpeechChunker, pause_after
 from .events import EventBus
 from .history import History
-from .music import HoldTracker, is_music
+from .music import HoldChange, HoldTracker, is_music
 from .pronunciation import pronunciation_fix
 from .recordings import CallRecordings
 from .settings import CallSettings
@@ -281,8 +281,7 @@ class Reply:
         music, speech = await conversation.speech.music_score(window)
         conversation.debug("music", music=round(music, 2),
                            speech=round(speech, 2))
-        if self._hold.note(music, speech):
-            conversation.notice(HOLD_NOTICE)
+        self._hold.note(music, speech)
         return is_music(music, speech)
 
     async def _turn_check(self) -> bool:
@@ -432,6 +431,7 @@ class Conversation:
         self._pause_detector = PauseDetector(FRAME_MS, SPEECH_THRESHOLD,
                                              PAUSE_FRAMES)
         self._speech_detector = speech.detector_create(SPEECH_THRESHOLD)
+        self._speech_detector.hold.on_change = self._hold_change
         self._frames: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
         self._loud_frames = 0
@@ -781,6 +781,14 @@ class Conversation:
         self.notice(f"{_SUPERVISORS[by].capitalize()} pressed the keys "
                     f"{keys} for you.")
         return self._keys_send(keys, by)
+
+    def _hold_change(self, change: HoldChange) -> None:
+        # Claude receives `HOLD_NOTICE` at the start of a hold. At the end of a
+        # hold, the next turn reaches Claude as an ordinary turn, so the end
+        # of a hold sends no notice.
+        if change is HoldChange.STARTED:
+            self.notice(HOLD_NOTICE)
+        self._events.publish("hold", state=change.value)
 
     def _reply_keys_press(self, reply: Reply) -> None:
         # The result of the press_keys tool call tells the agent that the

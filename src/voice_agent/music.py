@@ -16,6 +16,7 @@ import json
 import math
 import time
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 
 import numpy as np
@@ -125,12 +126,20 @@ def is_music(music: float, speech: float) -> bool:
     return music >= MUSIC_MIN and speech < SPEECH_MAX
 
 
+class HoldChange(Enum):
+    """How a window of audio changes whether the call waits on hold."""
+
+    STARTED = "started"
+    ENDED = "ended"
+
+
 class HoldTracker:
     """The recent audio of the other side of one call, and whether the call
     waits on hold.
 
     `push()` keeps the last `WINDOW_S` of audio for the music model, and
-    `note()` takes the scores of each window.
+    `note()` takes the scores of each window. When `on_change` is set,
+    `note()` calls `on_change` at each start and each end of a hold.
     """
 
     def __init__(self, frame_samples: int,
@@ -139,6 +148,8 @@ class HoldTracker:
         self._frames: collections.deque = collections.deque(
             maxlen=round(WINDOW_S * _RATE / frame_samples))
         self._music_at = -math.inf
+        self._is_held = False
+        self.on_change: Callable[[HoldChange], None] | None = None
 
     def push(self, frame: np.ndarray) -> None:
         """Keep a frame of the other side, at 16 kHz."""
@@ -154,11 +165,19 @@ class HoldTracker:
         """Whether a window of music ended less than `HOLD_S` ago."""
         return self._clock() - self._music_at < HOLD_S
 
-    def note(self, music: float, speech: float) -> bool:
-        """Take the scores of a window, and return whether the window starts
-        a hold."""
-        if not is_music(music, speech):
-            return False
-        is_start = not self.is_on_hold
-        self._music_at = self._clock()
-        return is_start
+    def note(self, music: float, speech: float) -> None:
+        """Take the scores of a window, and pass any start or end of a hold
+        to `on_change`.
+
+        Because the music model scores audio only at a pause, a hold ends at
+        the first window scored after `HOLD_S` without music, not at `HOLD_S`
+        itself.
+        """
+        if is_music(music, speech):
+            self._music_at = self._clock()
+        if self.is_on_hold == self._is_held:
+            return
+        self._is_held = self.is_on_hold
+        if self.on_change is not None:
+            self.on_change(HoldChange.STARTED if self._is_held
+                           else HoldChange.ENDED)

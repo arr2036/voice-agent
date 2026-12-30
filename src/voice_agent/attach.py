@@ -543,6 +543,7 @@ class CallScreen(Screen):
         self.call_id = call_id
 
         self._details: dict = {}
+        self._is_on_hold = False
         self._state = "?"
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
         self._started_at = None
@@ -602,6 +603,8 @@ class CallScreen(Screen):
             case "audio":
                 self._audio = event["audio"]
                 self.refresh_bindings()
+            case "hold":
+                self._is_on_hold = event["state"] == "started"
         self._header_show()
         if self._started_at is None:
             return
@@ -736,6 +739,7 @@ class CallScreen(Screen):
         gain = "" if gain_db is None else f", headset {gain_db:+g} dB"
         self.query_one("#header", Static).update(Text.assemble(
             (f"{self.call_id}  ", "bold"), (self._state, "bold yellow"),
+            ("  ON HOLD" if self._is_on_hold else "", "bold magenta"),
             f"  to {self._details.get('to', '?')}  ",
             (f"in {self._audio['input_mode']}, "
              f"out {self._audio['output_mode']}{gain}", "dim"),

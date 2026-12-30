@@ -729,6 +729,7 @@ The fields of an event nest in the same way as the fields of the command that ca
 | [`keys`](#keys) | A party presses keys on the phone keypad. |
 | [`interrupt`](#interrupt) | The other person cuts the agent off. |
 | [`latency`](#latency) | A reply starts to play. |
+| [`hold`](#hold) | The other side starts or stops playing hold music. |
 | [`assist_request`](#assist_request) | The agent asks for help. |
 | [`assist`](#assist-event) | An `assist` command arrives. |
 | [`audio`](#audio) | The audio modes or the headset gain change. |
@@ -920,6 +921,25 @@ The `latency` event records how long the agent took to reply, step by step. The 
 | `latency_ms.speech` | integer or null | From the first word of the reply to the first audio that the voice renders for the reply. The voice renders a stored opener when the daemon starts, so the step skips any stored opener. |
 
 A step that did not happen is null. For example, a reply made only of stored openers, such as "Sure,", has no `speech` step. Because the agent starts a reply at every pause, and drops the reply if the other person resumes speaking, the steps overlap. Because the steps overlap, the steps do not add up to `first_sound`. The daemon does not publish a `latency` event for a reply that the agent dropped before any sound played.
+
+### hold
+
+The `hold` event records that the other side started or stopped playing hold music. The music model scores 3 seconds of the other side at each pause in the call. A call waits on hold until 60 seconds pass without a window of music, so that the announcements between the music do not end the hold. While the call waits on hold, a turn reaches Claude only when the music model hears speech.
+
+```json
+{
+  "type": "hold",
+  "time": "2026-12-30T15:30:12.441Z",
+  "seq": 52,
+  "state": "started"
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | `started` when the first window of music starts a hold. `ended` at the first window that the music model scores after 60 seconds without music. |
+
+Because nothing scores the audio between the pauses of the call, the `ended` event can arrive some time after the music stopped.
 
 ### assist_request
 

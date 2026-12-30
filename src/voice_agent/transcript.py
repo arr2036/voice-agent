@@ -63,6 +63,10 @@ def event_text(event: dict) -> Text | None:
                         f"transcribe {ms['transcribe']}, "
                         f"Claude {ms['claude']}, speech {ms['speech']}",
                         "dim")
+        case "hold":
+            line = Text("On hold: hold music is playing"
+                        if event["state"] == "started" else "Off hold",
+                        "bold magenta")
         case "assist":
             # An assist without guidance changes settings, so the line names
             # what changed.
