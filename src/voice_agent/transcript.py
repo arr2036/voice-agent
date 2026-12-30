@@ -47,8 +47,12 @@ def event_text(event: dict) -> Text | None:
             label, style = _SPEAKERS[event["by"]]
             line = Text.assemble((label, style), event["text"])
         case "keys":
+            # The keys take the colour of the party that pressed the keys.
+            # Claude presses keys only through `assist`, as guidance does.
+            style = _SPEAKERS[event["by"]][1] if event["by"] in _SPEAKERS \
+                else "bold yellow"
             line = Text(f"Keys pressed by {event['by']}: {event['keys']}",
-                        "bold cyan")
+                        style)
         case "interrupt":
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
         case "latency":

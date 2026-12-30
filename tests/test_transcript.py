@@ -106,3 +106,14 @@ class AssistTextTest(unittest.TestCase):
         self.assertEqual(
             event_text({**base, "audio": {"output_mode": "none"}}).plain,
             "Assist from user: changes audio")
+
+
+class KeysTextTest(unittest.TestCase):
+    """A key press takes the colour of the party that pressed the keys."""
+
+    def test_keys_take_the_colour_of_the_party(self) -> None:
+        for by, style in (("agent", "bold magenta"), ("user", "bold green"),
+                          ("claude", "bold yellow")):
+            with self.subTest(by=by):
+                line = event_text({"type": "keys", "by": by, "keys": "1"})
+                self.assertEqual(str(line.style), style)
