@@ -97,6 +97,42 @@
           }
         }
       ]
+    },
+    {
+      "name": "state",
+      "summary": "The agent started or stopped speaking, the line rang, or the call ended",
+      "description": "ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening: the agent waits for the other person to finish a turn; the first state of a call that does not ring. speaking: the agent plays a reply. ended: the call is over; always the last event, after stop. While the call is paused, or the user has taken over, the agent is listening; the latest audio event shows the modes that keep the agent silent.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "state",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallState"
+          }
+        }
+      ]
     }
   ],
   "components": {
