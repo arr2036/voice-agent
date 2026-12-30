@@ -728,7 +728,7 @@ The fields of an event nest in the same way as the fields of the command that ca
 | [`said`](#said) | A party says something. |
 | [`keys`](#keys) | A party presses keys on the phone keypad. |
 | [`interrupt`](#interrupt) | The other person cuts the agent off. |
-| [`latency`](#latency) | A reply starts to play. |
+| [`latency`](#latency) | A reply starts to play, or a reply that says nothing ends. |
 | [`hold`](#hold) | The other side starts or stops playing hold music. |
 | [`assist_request`](#assist_request) | The agent asks for help. |
 | [`assist`](#assist-event) | An `assist` command arrives. |
@@ -889,7 +889,7 @@ The `interrupt` event records that the other person interrupted the agent.
 
 ### latency
 
-The `latency` event records how long the agent took to reply, step by step. The daemon publishes one `latency` event for each reply to a turn of the other person, as soon as the reply plays and the voice has rendered the first audio of the reply. The voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, such as "Sure,", the daemon publishes the event when the reply ends. A reply that answers no turn, such as the reply to an `assist` answer, has no `latency` event.
+The `latency` event records how long the agent took to reply, step by step. The daemon publishes one `latency` event for each reply to a turn of the other person, as soon as the reply plays and the voice has rendered the first audio of the reply. The voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, such as "Sure,", the daemon publishes the event when the reply ends. A reply that only presses keys, or stays silent, also publishes the event when the reply ends. A reply that answers no turn, such as the reply to an `assist` answer, has no `latency` event.
 
 ```json
 {
@@ -911,16 +911,17 @@ The `latency` event records how long the agent took to reply, step by step. The 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `said_seq` | integer | The `seq` of the first `said` event of the reply. |
+| `said_seq` | integer or null | The `seq` of the first `said` event of the reply. Null for a reply that said nothing. |
 | `turn_probability` | number | How likely the turn model judged the turn to be finished, from 0 to 1. The reply to a turn of 0.5 or more plays after 600 ms of silence, to a turn from 0.1 to 0.5 after 1200 ms, and to a turn below 0.1 after 2000 ms. The reply to a turn whose transcript ends with a question mark plays after 600 ms, whatever the probability. |
 | `latency_ms.first_sound` | integer or null | From the end of the other person's speech to the first sound of the reply. The other person hears the `first_sound` delay. |
 | `latency_ms.turn` | integer or null | The time that the turn model took to decide whether the other person finished the turn. |
 | `latency_ms.transcribe` | integer or null | The time that speech recognition took on the turn of the other person. |
 | `latency_ms.wait` | integer or null | The time that the ready reply waited for the daemon to confirm the end of the turn. |
-| `latency_ms.claude` | integer or null | From the request to Claude to the first word of the reply. |
+| `latency_ms.claude` | integer or null | From the request to Claude to the first word of the reply. For a reply without words, from the request to the end of the reply from Claude. |
 | `latency_ms.speech` | integer or null | From the first word of the reply to the first audio that the voice renders for the reply. The voice renders a stored opener when the daemon starts, so the step skips any stored opener. |
+| `latency_ms.keys` | integer or null | From the end of the other person's speech to the keys that the reply pressed. |
 
-A step that did not happen is null. For example, a reply made only of stored openers, such as "Sure,", has no `speech` step. Because the agent starts a reply at every pause, and drops the reply if the other person resumes speaking, the steps overlap. Because the steps overlap, the steps do not add up to `first_sound`. The daemon does not publish a `latency` event for a reply that the agent dropped before any sound played.
+A step that did not happen is null. For example, a reply made only of stored openers, such as "Sure,", has no `speech` step. Because the agent starts a reply at every pause, and drops the reply if the other person resumes speaking, the steps overlap. Because the steps overlap, the steps do not add up to `first_sound`. The daemon does not publish a `latency` event for a reply that the agent dropped, or for a turn of hold music that never reached Claude.
 
 ### hold
 

@@ -554,6 +554,33 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         feed.end()
         await run
 
+    async def test_a_reply_that_only_presses_keys_has_a_latency(
+            self) -> None:
+        self.conversation.speaker = DrainingSpeaker(
+            self.conversation.on_speaker_drained)
+        self.speech.heard = "For English, press 1."
+        self.client = FakeClient("")
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="press_keys",
+            input={"keys": "1", "reason": "English"})
+        self.conversation.claude_stream = self.client.stream
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1), (True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.wait_for(self.client.asked.wait(), timeout=5)
+        await feed.feed([(False, 30)])
+        await self.conversation.playback_wait()
+        latency = [event for event in self.events.backlog
+                   if event["type"] == "latency"]
+        self.assertEqual(len(latency), 1)
+        self.assertIsNone(latency[0]["said_seq"])
+        self.assertIsNone(latency[0]["latency_ms"]["first_sound"])
+        self.assertIsNotNone(latency[0]["latency_ms"]["keys"])
+        self.assertIsNotNone(latency[0]["latency_ms"]["claude"])
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
     async def test_a_reply_of_an_opener_alone_has_no_speech_step(
             self) -> None:
         feed, run = await self._turn_answer("Okay,")

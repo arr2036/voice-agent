@@ -263,6 +263,7 @@ class Reply:
                     else:
                         await self._speak(piece)
             message = await stream.get_final_message()
+            self._mark("message")
         if not await self._heard_confirm():
             return None
         pieces = held + list(chunker.flush())
@@ -795,6 +796,7 @@ class Conversation:
         # keys went out, as an act of the agent, not as guidance.
         self._keys_send(reply.keys, "agent")
         reply.is_keys_pressed = True
+        reply.times.setdefault("keys", asyncio.get_running_loop().time())
 
     def _keys_send(self, keys: str, by: str) -> int:
         self.speaker.keys_press(keys)
@@ -891,35 +893,44 @@ class Conversation:
         Every step of the latency is known after the reply marks
         `first_audio`. The playback calls `_latency_publish()` with
         `is_final` false for each chunk that plays. The first call after
-        `first_audio` publishes the event. A reply of stored openers alone
-        never marks `first_audio`, and the end of the reply publishes the
-        event with `is_final` true.
+        `first_audio` publishes the event. `_finish()` publishes the event,
+        with `is_final` true, for a reply that never marks `first_audio`:
+        stored openers alone, keys alone, and silence never mark
+        `first_audio`.
         """
         times = reply.times
         # The latency of a reply counts from the end of a turn, and a
-        # prompted reply answers no turn.
-        if "published" in times or reply.said_seq is None \
-                or reply.is_prompted:
+        # prompted reply answers no turn. A reply that never asked Claude,
+        # such as the reply to a turn of hold music, has no `ask` time and no
+        # `latency` event.
+        if "published" in times or "ask" not in times or reply.is_prompted:
             return
         if not is_final and "first_audio" not in times:
             return
         times["published"] = asyncio.get_running_loop().time()
         speech_end = times["pause"] - PAUSE_FRAMES * FRAME_MS / 1000
 
-        def step_ms(start: str, end: str) -> int | None:
-            if start not in times or end not in times:
+        def step_ms(start: str | None, end: str) -> int | None:
+            if end not in times or (start is not None and start not in times):
                 return None
-            return round((times[end] - times[start]) * 1000)
+            began = speech_end if start is None else times[start]
+            return round((times[end] - began) * 1000)
+
+        # Because a reply that only presses keys or stays silent has no first
+        # word, the `claude` step of the reply ends at `message`, the end of
+        # the response from Claude.
+        claude_end = "first_word" if "first_word" in times else "message"
 
         self._events.publish("latency", said_seq=reply.said_seq,
                              turn_probability=round(reply.turn_probability, 2),
                              latency_ms={
-            "first_sound": round((times["played"] - speech_end) * 1000),
+            "first_sound": step_ms(None, "played"),
             "turn": step_ms("pause", "turn"),
             "transcribe": step_ms("turn", "heard"),
             "wait": step_ms("heard", "ask"),
-            "claude": step_ms("ask", "first_word"),
-            "speech": step_ms("first_word", "first_audio")})
+            "claude": step_ms("ask", claude_end),
+            "speech": step_ms("first_word", "first_audio"),
+            "keys": step_ms(None, "keys")})
 
     def _interrupt(self) -> None:
         reply = self._playing

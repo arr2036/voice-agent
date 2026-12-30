@@ -58,10 +58,13 @@ def event_text(event: dict) -> Text | None:
         case "latency":
             ms = {key: "-" if value is None else f"{value} ms"
                   for key, value in event["latency_ms"].items()}
+            # An older daemon logged no `keys` step.
+            keys = f", keys {ms['keys']}" if event["latency_ms"].get("keys") \
+                is not None else ""
             line = Text(f"  first sound {ms['first_sound']}: "
                         f"turn {ms['turn']}, "
                         f"transcribe {ms['transcribe']}, "
-                        f"Claude {ms['claude']}, speech {ms['speech']}",
+                        f"Claude {ms['claude']}, speech {ms['speech']}{keys}",
                         "dim")
         case "hold":
             line = Text("On hold: hold music is playing"
