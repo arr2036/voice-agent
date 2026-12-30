@@ -136,7 +136,7 @@ class NewCallScreen(Screen[str | None]):
     DEFAULT_CSS = """
     NewCallScreen VerticalScroll { padding: 0 1; }
     NewCallScreen Label { margin-top: 1; text-style: bold; }
-    NewCallScreen #goal { height: 5; }
+    NewCallScreen #goal { height: 8; }
     NewCallScreen #facts { height: auto; }
     NewCallScreen FactRow { height: auto; }
     NewCallScreen .fact-key { width: 2fr; }
