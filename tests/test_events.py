@@ -1,7 +1,6 @@
 """Tests for the event bus of one call."""
 
 import asyncio
-import functools
 import json
 import tempfile
 import unittest
@@ -47,21 +46,6 @@ class EventBusTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bus.seq, 0)
         self.assertEqual(self.bus.log_path.read_text(), "")
         self.assertEqual(self.bus.subscribe().qsize(), 0)
-
-    async def test_wait_returns_at_once_when_newer_events_exist(self) -> None:
-        self.bus.publish("heard", text="one")
-        events = await self.bus.wait(after=0)
-        self.assertEqual([event["seq"] for event in events], [1])
-
-    async def test_wait_blocks_until_the_next_publish(self) -> None:
-        self.bus.publish("heard", text="one")
-        waiter = asyncio.create_task(self.bus.wait(after=1))
-        # The loop runs callbacks in the order of scheduling, so the waiter
-        # takes its first step, and blocks, before the publish runs.
-        asyncio.get_running_loop().call_soon(
-            functools.partial(self.bus.publish, "heard", text="two"))
-        events = await asyncio.wait_for(waiter, 5)
-        self.assertEqual([event["text"] for event in events], ["two"])
 
 
 class TimeTest(unittest.TestCase):

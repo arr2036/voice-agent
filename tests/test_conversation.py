@@ -324,12 +324,19 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                          [("agent", "goal_result.completed")])
 
 
-    async def _event_wait(self, event_type: str, by: str) -> None:
-        seq = 0
-        while not any(event["type"] == event_type and event.get("by") == by
-                      for event in self.events.backlog):
-            seq = self.events.seq
-            await self.events.wait(seq)
+    async def _event_wait(self, event_type: str, **fields) -> None:
+        """Return once the call log holds an event of `event_type` with the
+        values of `fields`."""
+        queue = self.events.subscribe()
+        try:
+            while True:
+                event = await queue.get()
+                if event["type"] == event_type and all(
+                        event.get(name) == value
+                        for name, value in fields.items()):
+                    return
+        finally:
+            self.events.unsubscribe(queue)
 
     async def _turn_feed(self, feed: "FrameFeed", run: asyncio.Task,
                          heard: str) -> None:
@@ -446,7 +453,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 1)])
         self.conversation.instruct("Answer them.", "user")
         self.conversation.reply_request()
-        await self._event_wait("line.said", "agent")
+        await self._event_wait("line.said", by="agent")
         # 1. Noise interrupts the reply after the first piece. The noise
         # transcribes to nothing.
         await feed.feed([(True, INTERRUPT_FRAMES), (False, PAUSE_FRAMES)])
@@ -512,9 +519,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
     async def _said_wait(self, text: str) -> None:
         async with asyncio.timeout(5):
-            while not any(event["type"] == "line.said" and event["text"] == text
-                          for event in self.events.backlog):
-                await self.events.wait(self.events.seq)
+            await self._event_wait("line.said", text=text)
 
     async def test_a_piece_after_an_opener_plays_without_the_hold(self) -> None:
         speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
@@ -750,7 +755,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 1)])
         self.conversation.instruct("Choose English.", "user")
         self.conversation.reply_request()
-        await self._event_wait("line.said", "agent")
+        await self._event_wait("line.said", by="agent")
         await asyncio.gather(*[task for task in asyncio.all_tasks()
                                if task.get_coro().__name__ == "_run"])
         await feed.feed([(True, INTERRUPT_FRAMES)])

@@ -35,7 +35,7 @@ from .operator_audio import OperatorAudio, duplex_create
 from .paths import call_log_path
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
-                       audio_settings_update, brief_update)
+                       brief_update)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 
 
@@ -244,8 +244,8 @@ class Call:
             self._assist_id_check(assist_id)
         brief = brief_update(self.start.brief, request["brief"]) \
             if request.get("brief") is not None else None
-        audio = audio_settings_update(self.start.settings.audio,
-                                      request["audio"], is_running=True) \
+        audio = dataclasses.replace(self.start.settings.audio,
+                                    **request["audio"]) \
             if request.get("audio") is not None else None
         debug = request.get("debug")
 

@@ -585,6 +585,20 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         call.end()
         await call.closed.wait()
 
+    async def test_the_local_audio_devices_cannot_change(self) -> None:
+        call = await self._call_run()
+        async with self._client() as client:
+            for name in ("input_device", "output_device", "separate_streams"):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(
+                            ControlError,
+                            f"audio.{name} cannot change during a call"):
+                        await client.request("call.assist",
+                                             call_id=call.call_id,
+                                             audio={name: None})
+        call.end()
+        await call.closed.wait()
+
     async def test_wait_on_an_ended_call_reads_the_log(self) -> None:
         async with self._client() as client:
             reply = await client.request("call.wait", call_id=ENDED_CALL_ID,

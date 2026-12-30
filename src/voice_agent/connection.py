@@ -143,6 +143,23 @@ class _EventFilter:
         return self.types is None or event["type"] in self.types
 
 
+# The settings of `audio` that would reopen the audio of this computer, which
+# cannot change during a call.
+_AUDIO_FIXED = ("input_device", "output_device", "separate_streams")
+
+
+def _audio_fixed_check(params: dict) -> None:
+    """Refuse a `call.assist` that changes a setting of `_AUDIO_FIXED`.
+
+    The schema of `call.assist` does not take the settings at all. This
+    check runs before the schema check, so that the error names the cause.
+    """
+    audio = params.get("audio")
+    for name in _AUDIO_FIXED:
+        if isinstance(audio, dict) and name in audio:
+            raise RequestError(f"audio.{name} cannot change during a call")
+
+
 def _logged_filter(value: dict | None) -> _EventFilter:
     """Return the event filter of `call.get` or `call.wait`, which return
     logged events only."""
@@ -294,6 +311,8 @@ class ClientConnection:
                         f"{method} needs a ping first")
             return
         try:
+            if method == "call.assist":
+                _audio_fixed_check(params)
             params_check("requests.json", method, params)
         except RequestError as error:
             self._error(request_id, error.code, str(error))

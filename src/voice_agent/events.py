@@ -39,7 +39,6 @@ class EventBus:
         self._log_path = log_path
         self._backlog: list[dict] = []
         self._subscribers: set[asyncio.Queue] = set()
-        self._published = asyncio.Event()
         self._log = None
 
     def __enter__(self) -> "EventBus":
@@ -77,9 +76,6 @@ class EventBus:
         self._log.flush()
         for queue in self._subscribers:
             queue.put_nowait(event)
-        # Wakes every `wait()`, then arms a new event for the next publish.
-        self._published.set()
-        self._published = asyncio.Event()
         return event["seq"]
 
     def publish_transient(self, kind: str, **fields) -> None:
@@ -99,13 +95,3 @@ class EventBus:
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         """Stop sending events to a queue."""
         self._subscribers.discard(queue)
-
-    async def wait(self, after: int) -> list[dict]:
-        """Return the events after `seq` `after`, once at least one exists.
-
-        A caller that needs a time limit wraps the call in
-        `asyncio.wait_for`.
-        """
-        while self.seq <= after:
-            await self._published.wait()
-        return self._backlog[after:]

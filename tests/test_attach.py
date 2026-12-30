@@ -15,11 +15,11 @@ from textual.widgets import Checkbox, DataTable, Input, TextArea
 from rich.text import Text
 
 from voice_agent import attach
-from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
+from voice_agent.attach import (GAIN_STEP_DB, HEADSET_GAIN_DB_MAX,
+                                AttachApp, CallScreen,
                                 CallSelectScreen,
                                 TranscriptLine, WaitScreen)
 from voice_agent.protocol import PROTOCOL_VERSION
-from voice_agent.settings import HEADSET_GAIN_DB_MAX
 from voice_agent.newcall import (FactRow, NewCallScreen, redial_request,
                                  start_request,
                                  to_address)

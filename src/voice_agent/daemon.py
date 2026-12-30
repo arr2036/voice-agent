@@ -35,7 +35,7 @@ from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
 from .connection import ClientConnection
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
-                       audio_settings_update, brief_create)
+                       brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
 from .summary import call_summary
 
@@ -96,11 +96,8 @@ class CallRegistry:
         return the call, not yet opened."""
         to = request["to"]
         line_scheme_check(to, self._resources.sip)
-        settings = CallSettings(
-            audio=audio_settings_update(AudioSettings(),
-                                        request.get("audio", {}),
-                                        is_running=False),
-            debug=request.get("debug", False))
+        settings = CallSettings(audio=AudioSettings(**request.get("audio", {})),
+                                debug=request.get("debug", False))
         if to.startswith("local:") and settings.audio.input_mode != "agent":
             raise RequestError("a local: call takes audio.input_mode agent, "
                                "because the user is the other person")

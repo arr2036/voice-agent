@@ -1,15 +1,18 @@
 """The tools of the agent on a call, as the Claude API takes the tools."""
 
 from .keypad import KEYS
+from .validation import document
 
-# The codes with which the agent can end a call, as the `call.stopped` event
-# reports the codes.
-CALL_END_CODES = ("goal_result.completed", "goal_result.not_completed",
-                  "goal_result.voicemail")
+# The codes with which the agent can end a call: the `goal_result` codes of
+# the `call.stopped` event.
+CALL_END_CODES = tuple(
+    code for code in document("events.json")["components"]["schemas"]
+    ["StopCode"]["enum"] if code.startswith("goal_result."))
 
 # The modes in which the agent can ask for help, as `assist.request` events
 # report the modes.
-ASSIST_MODES = ("text", "listen_in", "take_over")
+ASSIST_MODES = tuple(document("requests.json")["components"]["schemas"]
+                     ["AssistMode"]["enum"])
 
 # The agent asks a person for help with this tool, when the brief allows.
 # The tool needs no result: an answer arrives as guidance.

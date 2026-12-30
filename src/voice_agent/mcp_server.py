@@ -289,7 +289,16 @@ server = MCPServer("voice-agent", instructions=_INSTRUCTIONS,
 
 async def _request(method: str, **params) -> dict:
     """Send one request as Claude, and return the result. A refused request
-    raises, so the tool call fails with the daemon's error."""
+    raises, so the tool call fails with the daemon's error.
+
+    A parameter set to None goes out as absent, so that the daemon applies
+    the default of the parameter. `event`, a list of event types, goes out
+    as the event filter of the protocol.
+    """
+    params = {name: value for name, value in params.items()
+              if value is not None}
+    if "event" in params:
+        params["event"] = {kind: {} for kind in params["event"]}
     try:
         async with ControlClient("claude", SOCKET_PATH) as client:
             return await client.request(method, **params)
@@ -319,10 +328,8 @@ async def start(to: str, brief: dict, audio: dict | None = None,
     describes, such as {"save": true}.
     debug: also log the diagnostic events.
     """
-    params = {"to": to, "brief": brief, "debug": debug}
-    if audio is not None:
-        params["audio"] = audio
-    return await _request("call.start", **params)
+    return await _request("call.start", to=to, brief=brief, audio=audio,
+                          debug=debug)
 
 
 @server.tool(name="list")
@@ -345,10 +352,8 @@ async def get(call_id: str, seq_pos: int = 0,
     "call.stopped"]. An empty list returns the summary alone. Null returns
     every type.
     """
-    params = {"call_id": call_id, "seq_pos": seq_pos}
-    if event is not None:
-        params["event"] = {kind: {} for kind in event}
-    return await _request("call.get", **params)
+    return await _request("call.get", call_id=call_id, seq_pos=seq_pos,
+                          event=event)
 
 
 @server.tool()
@@ -365,10 +370,8 @@ async def wait(call_id: str, seq_pos: int, event: list[str] | None = None,
     timeout_s: the longest wait, up to 300 seconds. When the wait passes
     without a matching event, the result has an empty event list.
     """
-    params = {"call_id": call_id, "seq_pos": seq_pos, "timeout_s": timeout_s}
-    if event is not None:
-        params["event"] = {kind: {} for kind in event}
-    return await _request("call.wait", **params)
+    return await _request("call.wait", call_id=call_id, seq_pos=seq_pos,
+                          event=event, timeout_s=timeout_s)
 
 
 # The parameters of a tool are the parameters of the protocol method, so the
@@ -393,12 +396,9 @@ async def assist(call_id: str, assist_id: int | None = None,
     keys: keys to press on the phone keypad for the agent, such as "1" for an
     automated menu: digits, *, #, and A to D.
     """
-    params = {"call_id": call_id, "assist_id": assist_id}
-    for name, value in (("text", text), ("brief", brief), ("audio", audio),
-                        ("debug", debug), ("keys", keys)):
-        if value is not None:
-            params[name] = value
-    return await _request("call.assist", **params)
+    return await _request("call.assist", call_id=call_id,
+                          assist_id=assist_id, text=text, brief=brief,
+                          audio=audio, debug=debug, keys=keys)
 
 
 @server.tool()

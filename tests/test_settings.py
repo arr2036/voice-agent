@@ -1,32 +1,31 @@
-"""Tests for the checks on the settings of a call."""
+"""Tests for the settings of a call: the update of the brief, which the
+schemas cannot describe."""
 
 import unittest
 
-from voice_agent.settings import (HEADSET_GAIN_DB_MAX, AudioSettings,
-                                  RequestError, audio_settings_update)
+from voice_agent.brief import CallBrief
+from voice_agent.settings import brief_create, brief_update
 
 
-class AudioSettingsTest(unittest.TestCase):
-    """The headset gain of `audio`."""
+class BriefUpdateTest(unittest.TestCase):
+    """`may_give_out` merges into the facts of the brief."""
 
-    def test_the_headset_gain_changes_during_a_call(self) -> None:
-        audio = audio_settings_update(AudioSettings(),
-                                      {"headset_gain_db": 9}, is_running=True)
-        self.assertEqual(audio.headset_gain_db, 9)
+    def test_a_fact_is_added_replaced_and_withdrawn(self) -> None:
+        brief = brief_create({"goal": "Book a table.",
+                              "may_give_out": {"party size": "2",
+                                               "time": "7 pm"}})
+        brief = brief_update(brief, {"may_give_out": {
+            "party size": "4", "time": None, "name": "Sam"}})
+        self.assertEqual(brief.may_give_out, {"party size": "4",
+                                              "name": "Sam"})
+        self.assertEqual(brief.goal, "Book a table.")
 
-    def test_a_headset_gain_out_of_range_is_refused(self) -> None:
-        with self.assertRaisesRegex(RequestError, "between"):
-            audio_settings_update(AudioSettings(),
-                                  {"headset_gain_db": HEADSET_GAIN_DB_MAX + 1},
-                                  is_running=True)
-
-    def test_a_headset_gain_must_be_a_number(self) -> None:
-        for value in ("6", True):
-            with self.subTest(value=value), \
-                    self.assertRaisesRegex(RequestError, "wrong type"):
-                audio_settings_update(AudioSettings(),
-                                      {"headset_gain_db": value},
-                                      is_running=True)
+    def test_an_update_without_facts_keeps_the_facts(self) -> None:
+        brief = CallBrief(goal="Book a table.",
+                          may_give_out={"party size": "2"})
+        brief = brief_update(brief, {"goal": "Move the booking."})
+        self.assertEqual((brief.goal, brief.may_give_out),
+                         ("Move the booking.", {"party size": "2"}))
 
 
 if __name__ == "__main__":

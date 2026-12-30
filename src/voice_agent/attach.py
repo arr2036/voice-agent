@@ -66,7 +66,7 @@ from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
 from .newcall import NewCallScreen, redial_request
-from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
+from .validation import document
 from .paths import SOCKET_PATH
 from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
                        DaemonAbsentError)
@@ -91,6 +91,12 @@ _AUDIO_KEYS = {"agent": {"ctrl+l": "listen_in", "ctrl+t": "take_over"},
 # The width at which the goal and the last words of a call wrap in the list
 # of calls.
 _WRAP_WIDTH = 80
+
+# The range of the headset gain, from the schema of `call.assist`.
+_GAIN_SCHEMA = document("requests.json")["components"]["schemas"][
+    "AudioUpdate"]["properties"]["headset_gain_db"]
+HEADSET_GAIN_DB_MIN = _GAIN_SCHEMA["minimum"]
+HEADSET_GAIN_DB_MAX = _GAIN_SCHEMA["maximum"]
 
 # The most calls that one `call.list` returns: the size of a page of the
 # list, and of each request while Ctrl-D counts every ended call.
