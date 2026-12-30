@@ -1015,6 +1015,50 @@
       "x-params-schema": {
         "$ref": "#/components/schemas/DebugDetail"
       }
+    },
+    {
+      "name": "subscription.ended",
+      "summary": "No more events of this call on this connection",
+      "description": "Not logged, so no seq. Sent when a followed call ends, after call.state ended; for each followed call when the client sends call.unsubscribe, before the result; and after the replay of an ended call. On a subscription to every call, sent for each call as the call ends, and the subscription continues for the other calls.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        }
+      ]
+    },
+    {
+      "name": "call.deleted",
+      "summary": "The user deleted a call",
+      "description": "Not logged, so no seq. Sent to every connection that follows every call, when the user deletes a call; a client that shows a list of calls removes the call.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        }
+      ]
     }
   ],
   "components": {

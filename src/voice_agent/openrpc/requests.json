@@ -205,7 +205,7 @@
     {
       "name": "call.subscribe",
       "summary": "Follow the events of one call, or of every call",
-      "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends subscription.end. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. audio.levels events: the daemon sends one when is_speech changes, or from_line or to_line changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When from_line and to_line both fall below -60 dB, the daemon sends one audio.levels event with the low values, then none until the levels change. A client that reads slowly loses audio.levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",
+      "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends subscription.ended. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. audio.levels events: the daemon sends one when is_speech changes, or from_line or to_line changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When from_line and to_line both fall below -60 dB, the daemon sends one audio.levels event with the low values, then none until the levels change. A client that reads slowly loses audio.levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -263,7 +263,7 @@
     {
       "name": "call.unsubscribe",
       "summary": "End the subscription to one call, or to every call",
-      "description": "Needs no ping. With call_id, ends the subscription to that call; without call_id, ends the subscription to every call. The daemon sends subscription.end for each followed call before the result, so no notification of the subscription follows the result. Unsubscribing when no such subscription exists, such as after the call ended, succeeds.",
+      "description": "Needs no ping. With call_id, ends the subscription to that call; without call_id, ends the subscription to every call. The daemon sends subscription.ended for each followed call before the result, so no notification of the subscription follows the result. Unsubscribing when no such subscription exists, such as after the call ended, succeeds.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -447,7 +447,7 @@
     {
       "name": "call.stop",
       "summary": "End a call",
-      "description": "Needs a ping first. The daemon stops the agent at once, cutting off any reply that plays; closes the line (a SIP BYE on a SIP call, or a cancel on a call that still rings); then saves the recordings when audio.save is true, closes the call log, and sends subscription.end to every subscription to the call. The result follows the call.stopped event in the call log; the end notification marks the moment the call has fully closed. The call.stopped event records the code requested and the party of the connection. Stopping a call that has already ended succeeds, and returns the seq of the call.stopped event in the call log.",
+      "description": "Needs a ping first. The daemon stops the agent at once, cutting off any reply that plays; closes the line (a SIP BYE on a SIP call, or a cancel on a call that still rings); then saves the recordings when audio.save is true, closes the call log, and sends subscription.ended to every subscription to the call. The result follows the call.stopped event in the call log; the end notification marks the moment the call has fully closed. The call.stopped event records the code requested and the party of the connection. Stopping a call that has already ended succeeds, and returns the seq of the call.stopped event in the call log.",
       "paramStructure": "by-name",
       "params": [
         {
