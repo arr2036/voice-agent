@@ -15,12 +15,12 @@ from voice_agent.chunker import pause_after
 from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
                                       HANG_UP_PAD_S, HOLD_NOTICE,
                                       INTERRUPT_FRAMES,
-                                      NOTHING_SAID, OPENER_GUARD_MS,
                                       PAUSE_FRAMES,
                                       PREROLL_FRAMES,
                                       UNFINISHED_FALLBACK_MS, CallState,
                                       Conversation)
 from voice_agent.events import EventBus
+from voice_agent.reply import NOTHING_SAID, OPENER_GUARD_MS
 from voice_agent.recordings import CallRecordings
 from voice_agent.settings import CallSettings
 from voice_agent.music import HoldTracker
@@ -283,13 +283,14 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[1]["role"], "system")
         self.assertIn("The table is booked.", messages[1]["content"])
         said = [event for event in self.events.backlog
-                if event["type"] == "said"]
+                if event["type"] == "line.said"]
         self.assertEqual([event["by"] for event in said], ["agent"])
-        self.assertNotIn("latency", self._types())
+        self.assertNotIn("reply.latency", self._types())
         self.assertIs(self.conversation.state, CallState.LISTENING)
         # The instructions reached Claude, so the next turn has none.
-        self.assertEqual(self.conversation.messages_for("Hello", [])[-1],
-                         {"role": "user", "content": "Hello"})
+        self.assertEqual(
+            self.conversation.request_for("Hello", [])["messages"][-1],
+            {"role": "user", "content": "Hello"})
 
     async def test_no_reply_without_instructions(self) -> None:
         self.conversation.reply_request()
@@ -318,7 +319,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pad), int(HANG_UP_PAD_S * SPEAKING_RATE))
         self.assertFalse(pad.any())
         stop = [event for event in self.events.backlog
-                if event["type"] == "stop"]
+                if event["type"] == "call.stopped"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
                          [("agent", "goal_result.completed")])
 
@@ -343,7 +344,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
     def _said(self) -> list[tuple[str, str]]:
         return [(event["by"], event["text"]) for event in self.events.backlog
-                if event["type"] == "said"]
+                if event["type"] == "line.said"]
 
     async def test_hold_music_on_hold_never_reaches_claude(self) -> None:
         feed = FrameFeed()
@@ -358,10 +359,23 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         feed.end()
         await run
 
+    async def test_a_hold_is_a_state_of_listening(self) -> None:
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        self.conversation._speech_detector.hold.note(0.6, 0.02)
+        self.conversation.stop("user", "client.requested")
+        feed.end()
+        await run
+        self.assertEqual([event["state"] for event in self.events.backlog
+                          if event["type"] == "call.state"],
+                         ["listening.speech", "listening.hold", "ended"])
+
     async def test_music_off_hold_drops_the_reply_and_starts_a_hold(
             self) -> None:
         """Off hold, Claude writes the reply while the music model runs, and
         music drops the reply before the reply plays."""
+        self.settings.debug = True
         feed = FrameFeed()
         run = asyncio.create_task(self.conversation.run(feed))
         await feed.feed([(False, 1)])
@@ -379,6 +393,10 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await self.conversation.playback_wait()
         self.assertEqual(len(self.client.requests), 1)
         self.assertEqual(self._said(), [])
+        music, = [event for event in self.events.backlog
+                  if event["type"] == "debug.music"]
+        self.assertEqual((music["is_music"], music["is_music_prob"],
+                          music["is_speech_prob"]), (True, 0.6, 0.02))
         # 2. A person speaks during the hold. The turn reaches Claude with
         # the notice that the call waits on hold.
         self.speech.music = (0.02, 0.8)
@@ -428,7 +446,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 1)])
         self.conversation.instruct("Answer them.", "user")
         self.conversation.reply_request()
-        await self._event_wait("said", "agent")
+        await self._event_wait("line.said", "agent")
         # 1. Noise interrupts the reply after the first piece. The noise
         # transcribes to nothing.
         await feed.feed([(True, INTERRUPT_FRAMES), (False, PAUSE_FRAMES)])
@@ -494,7 +512,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
     async def _said_wait(self, text: str) -> None:
         async with asyncio.timeout(5):
-            while not any(event["type"] == "said" and event["text"] == text
+            while not any(event["type"] == "line.said" and event["text"] == text
                           for event in self.events.backlog):
                 await self.events.wait(self.events.seq)
 
@@ -536,7 +554,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
 
     def _latencies(self) -> list[dict]:
         return [event["latency_ms"] for event in self.events.backlog
-                if event["type"] == "latency"]
+                if event["type"] == "reply.latency"]
 
     async def test_the_latency_times_the_voice_after_an_opener(self) -> None:
         """The latency goes out once the voice plays, while the rest of the
@@ -571,7 +589,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 30)])
         await self.conversation.playback_wait()
         latency = [event for event in self.events.backlog
-                   if event["type"] == "latency"]
+                   if event["type"] == "reply.latency"]
         self.assertEqual(len(latency), 1)
         self.assertIsNone(latency[0]["said_seq"])
         self.assertIsNone(latency[0]["latency_ms"]["first_sound"])
@@ -601,7 +619,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.instruct("Agree.", "user")
         self.conversation.reply_request()
         await self.speech.at_second_chunk.wait()
-        self.assertNotIn("said", self._types())
+        self.assertNotIn("line.said", self._types())
         self.speech.second_chunk_gate.set()
         await self._said_wait("That sounds fine.")
         await self.conversation.playback_wait()
@@ -649,7 +667,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await run
         await recordings.wait()
         said = [event for event in self.events.backlog
-                if event["type"] == "said"]
+                if event["type"] == "line.said"]
         self.assertEqual([event["by"] for event in said],
                          ["other", "agent", "agent"])
         for event in said:
@@ -668,7 +686,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.reply_request()
         await self.conversation.playback_wait()
         said = [event for event in self.events.backlog
-                if event["type"] == "said"]
+                if event["type"] == "line.said"]
         self.assertTrue(said)
         self.assertTrue(all(event["audio_path"] is None for event in said))
 
@@ -686,7 +704,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await self.conversation.playback_wait()
         self.assertEqual(speaker.keys, ["1"])
         keys = [event for event in self.events.backlog
-                if event["type"] == "keys"]
+                if event["type"] == "line.keys"]
         self.assertEqual([(event["by"], event["keys"]) for event in keys],
                          [("agent", "1")])
         # The history holds the key press as a tool call of the agent, and
@@ -696,7 +714,8 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             {"type": "tool_use", "id": "toolu_1", "name": "keys_press",
              "input": {"keys": "1", "reason": "English"}}])
         self.assertEqual(
-            self.conversation.messages_for("For billing, press 2.", [])[-1],
+            self.conversation.request_for("For billing, press 2.",
+                                          [])["messages"][-1],
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "toolu_1",
                  "content": "Pressed the keys 1."},
@@ -731,7 +750,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 1)])
         self.conversation.instruct("Choose English.", "user")
         self.conversation.reply_request()
-        await self._event_wait("said", "agent")
+        await self._event_wait("line.said", "agent")
         await asyncio.gather(*[task for task in asyncio.all_tasks()
                                if task.get_coro().__name__ == "_run"])
         await feed.feed([(True, INTERRUPT_FRAMES)])
@@ -765,7 +784,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.instruct("For anything else, press 4.", "user")
         self.conversation.reply_request()
         await self.conversation.playback_wait()
-        self.assertNotIn("said", self._types())
+        self.assertNotIn("line.said", self._types())
         self.assertEqual(speaker.keys, ["4"])
 
     async def test_in_a_menu_a_reply_of_words_is_spoken(self) -> None:
@@ -777,7 +796,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.reply_request()
         await self.conversation.playback_wait()
         said = [event["text"] for event in self.events.backlog
-                if event["type"] == "said" and event["by"] == "agent"]
+                if event["type"] == "line.said" and event["by"] == "agent"]
         self.assertEqual(" ".join(said), "Hi, I'm calling about an order.")
 
     async def test_a_silent_reply_is_not_a_cut_reply(self) -> None:
@@ -789,7 +808,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.instruct("Hold music plays.", "user")
         self.conversation.reply_request()
         await self.conversation.playback_wait()
-        self.assertNotIn("said", self._types())
+        self.assertNotIn("line.said", self._types())
         # The silence is a tool call, never text that the agent could copy
         # and speak.
         self.assertEqual(self.conversation._history.messages[-1], {

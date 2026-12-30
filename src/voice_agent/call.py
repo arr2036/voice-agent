@@ -115,7 +115,7 @@ class Call:
         try:
             start = self.start
             self.events.publish(
-                "call", by=start.by, to=start.to,
+                "call.started", by=start.by, to=start.to,
                 brief=dataclasses.asdict(start.brief),
                 audio=dataclasses.asdict(start.settings.audio),
                 debug=start.settings.debug)
@@ -158,7 +158,7 @@ class Call:
         `stop` while the line rings cancels the ringing.
         """
         if self.line.rings:
-            self.events.publish("state", state="ringing")
+            self.events.publish("call.state", state="ringing")
             self._answer = asyncio.create_task(self.line.answer_wait())
             try:
                 await self._answer
@@ -223,7 +223,7 @@ class Call:
         # asked for, so the peaks go out unchanged.
         from_line_peak, to_line_peak = self.meter.read()
         self.events.publish_transient(
-            "levels", from_line=round(from_line_peak, 4),
+            "audio.levels", from_line=round(from_line_peak, 4),
             to_line=round(to_line_peak, 4),
             is_speech=self.conversation.is_speech)
 
@@ -248,7 +248,7 @@ class Call:
             raise RequestError(f"keys must be 1 to {KEYS_MAX} of "
                                f"{KEYS}")
         if assist_id is not None and not any(
-                event["type"] == "assist_request"
+                event["type"] == "assist.request"
                 and event["assist_id"] == assist_id
                 for event in self.events.backlog):
             raise RequestError(f'unknown assist "{assist_id}"')
@@ -264,7 +264,7 @@ class Call:
             raise RequestError("debug has the wrong type")
 
         seq = self.events.publish(
-            "assist", by=by, assist_id=assist_id, text=text,
+            "assist.action", by=by, assist_id=assist_id, text=text,
             brief=request.get("brief"), audio=request.get("audio"),
             debug=debug, keys=keys)
         if brief is not None:
@@ -273,7 +273,7 @@ class Call:
         if text:
             self.conversation.instruct(text, by)
         if keys is not None:
-            self.conversation.keys_press(keys, by)
+            self.conversation.keys_press(keys, by, seq)
         # The agent waits for the answer to an assist request, so the answer
         # gets a reply at once, after any change of the audio modes.
         want_reply = bool(text) and assist_id is not None
@@ -282,13 +282,7 @@ class Call:
         elif want_reply:
             self.conversation.reply_request()
         if debug is not None:
-            self.start.settings.debug = debug
-            if debug:
-                # The first speech event after the switch states the
-                # detector's state, so that the event is not read as a change.
-                self.events.publish(
-                    "speech", is_speech=self.conversation.is_speech,
-                    probability=round(self.conversation.speech_probability, 2))
+            self.conversation.debug_set(debug)
         return seq
 
     def _assist_request(self, request: dict) -> None:
@@ -308,9 +302,9 @@ class Call:
                     f"Your request for help in mode {request['mode']} "
                     f"failed: {error}. Ask in mode text instead.")
                 return
-        assist_id = 1 + sum(event["type"] == "assist_request"
+        assist_id = 1 + sum(event["type"] == "assist.request"
                             for event in self.events.backlog)
-        self.events.publish("assist_request", assist_id=assist_id,
+        self.events.publish("assist.request", assist_id=assist_id,
                             **request)
         self.conversation.notice(
             f"You asked for help, as assist request {assist_id}, in mode "
@@ -332,12 +326,14 @@ class Call:
             self._operator.gain_set(audio.headset_gain_db)
         if (audio.input_mode, audio.output_mode) == (before.input_mode,
                                                      before.output_mode):
-            # A change of mode that still waits publishes the `audio` event,
-            # with the gain in force by then.
+            # A change of mode that still waits publishes the `audio.modify`
+            # event, with the settings in force by then.
             is_mode_pending = self._audio_task is not None \
                 and not self._audio_task.done()
-            if is_gain_changed and not is_mode_pending:
-                self.events.publish("audio", by=by, assist_seq=assist_seq,
+            is_changed = _audio_event(audio) != _audio_event(before)
+            if is_changed and not is_mode_pending:
+                self.events.publish("audio.modify", by=by,
+                                    assist_seq=assist_seq,
                                     audio=_audio_event(audio))
             if want_reply:
                 self.conversation.reply_request()
@@ -356,8 +352,9 @@ class Call:
         if not audio.is_agent_speaking:
             await self.conversation.playback_wait()
         await self._operator_update(audio)
-        self.events.publish("audio", by=by, assist_seq=assist_seq,
+        self.events.publish("audio.modify", by=by, assist_seq=assist_seq,
                             audio=_audio_event(self.start.settings.audio))
+        self.conversation.state_refresh()
         message = mode_message(before, audio)
         if message is not None:
             self.conversation.notice(message)
@@ -423,12 +420,12 @@ class Call:
 
 
 def _audio_event(audio: AudioSettings) -> dict:
-    """Return the `audio` field of an `audio` event.
-
-    The field holds the input mode, the output mode, and the headset gain.
-    """
+    """Return the `audio` field of an `audio.modify` event: the settings
+    that can change during a call."""
     return {"input_mode": audio.input_mode, "output_mode": audio.output_mode,
-            "headset_gain_db": audio.headset_gain_db}
+            "headset_gain_db": audio.headset_gain_db,
+            "mute_while_speaking": audio.mute_while_speaking,
+            "save": audio.save}
 
 
 class _CallSpeaker:

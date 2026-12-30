@@ -23,25 +23,28 @@ from voice_agent.protocol import (PROTOCOL_VERSION, ControlClient,
 ENDED_CALL_ID = "20261229T014508Z"
 
 ENDED_CALL = [
-    {"type": "call", "time": "2026-12-29T01:45:08.000Z", "seq": 1,
+    {"type": "call.started", "time": "2026-12-29T01:45:08.000Z", "seq": 1,
      "by": "claude", "to": "simulated:",
      "brief": {"goal": "Ask them to stop texting this number",
                "may_give_out": {}, "principal_name": None,
                "assist_request_allowed": True},
-     "audio": {"input_mode": "agent", "output_mode": "agent"},
+     "audio": {"input_device": None, "output_device": None,
+               "separate_streams": False, "input_mode": "agent",
+               "output_mode": "agent", "headset_gain_db": 0.0,
+               "mute_while_speaking": False, "save": True},
      "debug": False},
-    {"type": "state", "time": "2026-12-29T01:45:08.100Z", "seq": 2,
-     "state": "listening"},
-    {"type": "said", "time": "2026-12-29T01:45:10.000Z", "seq": 3,
+    {"type": "call.state", "time": "2026-12-29T01:45:08.100Z", "seq": 2,
+     "state": "listening.speech"},
+    {"type": "line.said", "time": "2026-12-29T01:45:10.000Z", "seq": 3,
      "by": "other", "text": "Hello?"},
-    {"type": "assist_request", "time": "2026-12-29T01:45:12.000Z", "seq": 4,
+    {"type": "assist.request", "time": "2026-12-29T01:45:12.000Z", "seq": 4,
      "assist_id": 1, "mode": "text", "reason": "Need a number",
      "needed": ["callback number"]},
-    {"type": "said", "time": "2026-12-29T01:45:13.000Z", "seq": 5,
+    {"type": "line.said", "time": "2026-12-29T01:45:13.000Z", "seq": 5,
      "by": "agent", "text": "Goodbye."},
-    {"type": "stop", "time": "2026-12-29T01:45:14.000Z", "seq": 6,
+    {"type": "call.stopped", "time": "2026-12-29T01:45:14.000Z", "seq": 6,
      "by": "agent", "code": "goal_result.completed", "reason": "done"},
-    {"type": "state", "time": "2026-12-29T01:45:14.001Z", "seq": 7,
+    {"type": "call.state", "time": "2026-12-29T01:45:14.001Z", "seq": 7,
      "state": "ended"},
 ]
 
@@ -59,10 +62,9 @@ class FakeCall:
 
     async def __aenter__(self) -> "FakeCall":
         self.events.__enter__()
-        self.events.publish("call", by="claude", to="simulated:",
-                            brief={"goal": "Test"}, audio={
-                                "input_mode": "agent",
-                                "output_mode": "agent"}, debug=False)
+        self.events.publish("call.started", by="claude", to="simulated:",
+                            brief={"goal": "Test"},
+                            audio=ENDED_CALL[0]["audio"], debug=False)
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -76,10 +78,10 @@ class FakeCall:
 
     async def run(self) -> None:
         """Listen until `end`, then end."""
-        self.events.publish("state", state="listening")
-        self.events.publish("said", by="other", text="Hello?")
+        self.events.publish("call.state", state="listening.speech")
+        self.events.publish("line.said", by="other", text="Hello?")
         await self._end.wait()
-        self.events.publish("state", state="ended")
+        self.events.publish("call.state", state="ended")
 
     def end(self) -> None:
         """End the call."""
@@ -88,7 +90,8 @@ class FakeCall:
     def stop(self, by: str, code: str, reason: str = "") -> int:
         """End the call, as a `stop` request does, and return the `seq` of
         the `stop` event."""
-        seq = self.events.publish("stop", by=by, code=code, reason=reason)
+        seq = self.events.publish("call.stopped", by=by, code=code,
+                                  reason=reason)
         self._end.set()
         return seq
 
@@ -174,7 +177,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_subscribe_without_call_id_follows_every_call(self) -> None:
         connection = await self._connect()
-        await connection.send("subscribe", event=["call", "state"])
+        await connection.send("subscribe", event=["call.started", "call.state"])
         self.assertEqual(await connection.read(),
                          {"response_id": 2, "response": "ok"})
         call = FakeCall("20261229T150000Z", Path(self._folder.name))
@@ -183,7 +186,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         # `call` event on, and leaves out `said`.
         types = [(await connection.read())["event"]["type"]
                  for _ in range(2)]
-        self.assertEqual(types, ["call", "state"])
+        self.assertEqual(types, ["call.started", "call.state"])
         # 2. The end of the call ends the stream of the call.
         call.end()
         self.assertEqual((await connection.read())["event"]["state"],
@@ -218,9 +221,9 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 pass
             # The first level goes out at once, and the throttle holds the
             # second for a refresh interval.
-            call.events.publish_transient("levels", from_line=0.5, to_line=0.0,
+            call.events.publish_transient("audio.levels", from_line=0.5, to_line=0.0,
                                           is_speech=False)
-            call.events.publish_transient("levels", from_line=0.05, to_line=0.0,
+            call.events.publish_transient("audio.levels", from_line=0.05, to_line=0.0,
                                           is_speech=False)
             call.end()
             while (await connection.read()).get("event", {}) \
@@ -440,7 +443,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         async with self._client() as client:
             reply = await client.request("wait_for_event",
                                          call_id=ENDED_CALL_ID, seq_pos=0,
-                                         event=["stop"], timeout_s=0)
+                                         event=["call.stopped"], timeout_s=0)
         self.assertEqual([event["code"] for event in reply["event"]],
                          ["goal_result.completed"])
         self.assertEqual(reply["seq_pos"], 7)
@@ -500,7 +503,7 @@ class LevelsTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _block(from_line_peak: float, to_line_peak: float = 0.0) -> dict:
-        return {"type": "levels", "from_line": from_line_peak,
+        return {"type": "audio.levels", "from_line": from_line_peak,
                 "to_line": to_line_peak,
                 "is_speech": False}
 

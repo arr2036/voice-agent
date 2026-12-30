@@ -89,10 +89,11 @@ def _log_summary(log_path: Path) -> list[str]:
     events = [json.loads(line) for line in log_path.read_text().splitlines()]
     # A reply that only pressed keys or stayed silent made no sound.
     replies = [event["latency_ms"]["first_sound"] for event in events
-               if event["type"] == "latency"
+               if event["type"] == "reply.latency"
                and event["latency_ms"]["first_sound"] is not None]
     gaps = [event["detail"]["gap_ms"] for event in events
-            if event["type"] == "debug" and event["code"] == "gap"]
+            if event["type"] == "debug.detail"
+            and event["code"] == "speaker.gap"]
     lines = []
     if replies:
         lines.append(f"Replies: {len(replies)}, first sound median "

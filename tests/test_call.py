@@ -81,7 +81,7 @@ class CallEndTest(unittest.IsolatedAsyncioTestCase):
             # The call ends without waiting for a frame that never comes.
             await asyncio.wait_for(run, 5)
         stop = [event for event in call.events.backlog
-                if event["type"] == "stop"]
+                if event["type"] == "call.stopped"]
         self.assertEqual([(event["by"], event["code"]) for event in stop],
                          [("other", "call.hung_up")])
 
@@ -121,7 +121,7 @@ class HeadsetGainTest(unittest.IsolatedAsyncioTestCase):
 
     def _audio_events(self) -> list[dict]:
         return [event["audio"] for event in self.call.events.backlog
-                if event["type"] == "audio"]
+                if event["type"] == "audio.modify"]
 
     async def test_a_gain_beside_a_change_of_mode_takes_effect(self) -> None:
         self.call.assist("user", {"audio": {"output_mode": "user",
@@ -130,7 +130,8 @@ class HeadsetGainTest(unittest.IsolatedAsyncioTestCase):
         await self.call._audio_task
         self.assertEqual(self._audio_events(), [
             {"input_mode": "agent+user", "output_mode": "user",
-             "headset_gain_db": 9}])
+             "headset_gain_db": 9, "mute_while_speaking": False,
+             "save": False}])
 
     async def test_a_gain_while_a_change_of_mode_waits_is_kept(self) -> None:
         # 1. A take-over waits for the task that applies the take-over.
@@ -143,5 +144,27 @@ class HeadsetGainTest(unittest.IsolatedAsyncioTestCase):
         # One event, with the modes of the take-over and the newer gain.
         self.assertEqual(self._audio_events(), [
             {"input_mode": "agent+user", "output_mode": "user",
-             "headset_gain_db": 6}])
+             "headset_gain_db": 6, "mute_while_speaking": False,
+             "save": False}])
         self.assertEqual(self.operator.gains, [6])
+
+    async def test_a_pause_is_a_state_of_listening(self) -> None:
+        self.call.assist("user", {"audio": {"output_mode": "none"}})
+        await self.call._audio_task
+        self.assertEqual([event["state"] for event in self.call.events.backlog
+                          if event["type"] == "call.state"],
+                         ["listening.paused"])
+
+    async def test_a_change_of_save_alone_publishes_the_settings(self) -> None:
+        self.call.assist("user", {"audio": {"save": True}})
+        self.assertEqual(self._audio_events(), [
+            {"input_mode": "agent+user", "output_mode": "agent",
+             "headset_gain_db": 0.0, "mute_while_speaking": False,
+             "save": True}])
+
+    async def test_keys_from_a_client_name_the_assist_action(self) -> None:
+        seq = self.call.assist("claude", {"keys": "12"})
+        keys, = [event for event in self.call.events.backlog
+                 if event["type"] == "line.keys"]
+        self.assertEqual((keys["by"], keys["assist_seq"], keys["keys"]),
+                         ("claude", seq, "12"))

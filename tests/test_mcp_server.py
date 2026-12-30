@@ -53,13 +53,13 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
             listed = await session.call_tool("list", {})
             waited = await session.call_tool("wait_for_event", {
                 "call_id": ENDED_CALL_ID, "seq_pos": 0, "timeout_s": 0,
-                "event": ["assist_request", "stop"]})
+                "event": ["assist.request", "call.stopped"]})
         # The tools return JSON text, which is what Claude reads.
         calls = json.loads(listed.content[0].text)["call"]
         self.assertEqual([call["call_id"] for call in calls], [ENDED_CALL_ID])
         types = [event["type"]
                  for event in json.loads(waited.content[0].text)["event"]]
-        self.assertEqual(types, ["assist_request", "stop"])
+        self.assertEqual(types, ["assist.request", "call.stopped"])
 
     async def test_a_refused_command_fails_the_tool_call(self) -> None:
         async with create_connected_server_and_client_session(

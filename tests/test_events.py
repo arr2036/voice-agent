@@ -23,7 +23,7 @@ class EventBusTest(unittest.IsolatedAsyncioTestCase):
         self._folder.cleanup()
 
     async def test_events_are_numbered_from_one_and_logged(self) -> None:
-        self.bus.publish("state", state="listening")
+        self.bus.publish("call.state", state="listening.speech")
         self.bus.publish("heard", text="hello")
         self.assertEqual(self.bus.seq, 2)
         lines = self.bus.log_path.read_text().splitlines()
@@ -40,7 +40,7 @@ class EventBusTest(unittest.IsolatedAsyncioTestCase):
     async def test_transient_events_reach_subscribers_but_not_the_log(
             self) -> None:
         queue = self.bus.subscribe()
-        self.bus.publish_transient("levels", from_line=0.5)
+        self.bus.publish_transient("audio.levels", from_line=0.5)
         event = queue.get_nowait()
         self.assertNotIn("seq", event)
         self.assertEqual(self.bus.seq, 0)

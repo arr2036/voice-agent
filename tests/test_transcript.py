@@ -59,20 +59,20 @@ class EventTextTest(unittest.TestCase):
     def test_said_shows_who_spoke(self) -> None:
         for by, label in (("other", "Them:  "), ("agent", "Agent: "),
                           ("user", "You:   ")):
-            line = event_text({"type": "said", "by": by, "text": "hi"})
+            line = event_text({"type": "line.said", "by": by, "text": "hi"})
             self.assertEqual(line.plain, f"{label}hi")
 
     def test_a_missing_latency_step_shows_a_dash(self) -> None:
-        line = event_text({"type": "latency", "said_seq": 5, "latency_ms": {
+        line = event_text({"type": "reply.latency", "said_seq": 5, "latency_ms": {
             "first_sound": 1100, "turn": 30, "transcribe": 80, "wait": 0,
-            "claude": 600, "speech": None}}).plain
+            "claude": 600, "speech": None, "keys": None}}).plain
         self.assertIn("first sound 1100 ms", line)
         self.assertIn("speech -", line)
         self.assertIn("turn 30 ms, transcribe 80 ms, Claude 600 ms", line)
 
     def test_state_and_debug_events_have_no_line(self) -> None:
-        self.assertIsNone(event_text({"type": "state", "state": "speaking"}))
-        self.assertIsNone(event_text({"type": "debug", "code": "gap",
+        self.assertIsNone(event_text({"type": "call.state", "state": "speaking"}))
+        self.assertIsNone(event_text({"type": "debug.detail", "code": "speaker.gap",
                                       "detail": {}}))
 
 
@@ -85,21 +85,21 @@ class ElapsedTextTest(unittest.TestCase):
         self.assertEqual(elapsed_text(59.9996).plain, "01:00.000 ")
 
     def test_only_the_time_is_dim(self) -> None:
-        line = log_text({"type": "said", "by": "other", "text": "hi"}, 1.0)
+        line = log_text({"type": "line.said", "by": "other", "text": "hi"}, 1.0)
         self.assertEqual(line.plain, "00:01.000 Them:  hi")
         self.assertEqual(str(line.style), "")
         self.assertEqual([str(span.style) for span in line.spans],
                          ["dim", "bold cyan"])
 
     def test_an_event_without_a_line_gives_none(self) -> None:
-        self.assertIsNone(log_text({"type": "state", "state": "ended"}, 1.0))
+        self.assertIsNone(log_text({"type": "call.state", "state": "ended"}, 1.0))
 
 
 class AssistTextTest(unittest.TestCase):
     """An assist line shows the guidance, or what the assist changed."""
 
     def test_guidance_or_the_changed_settings(self) -> None:
-        base = {"type": "assist", "by": "user", "assist_id": None,
+        base = {"type": "assist.action", "by": "user", "assist_id": None,
                 "text": None, "brief": None, "audio": None, "debug": None}
         self.assertEqual(event_text({**base, "text": "Be quick."}).plain,
                          "Assist from user: Be quick.")
@@ -115,5 +115,5 @@ class KeysTextTest(unittest.TestCase):
         for by, style in (("agent", "bold magenta"), ("user", "bold green"),
                           ("claude", "bold yellow")):
             with self.subTest(by=by):
-                line = event_text({"type": "keys", "by": by, "keys": "1"})
+                line = event_text({"type": "line.keys", "by": by, "keys": "1"})
                 self.assertEqual(str(line.style), style)

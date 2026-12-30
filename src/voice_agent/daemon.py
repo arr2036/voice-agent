@@ -46,9 +46,10 @@ LOG = logging.getLogger("voice_agent.daemon")
 
 PARTIES = ("user", "claude")
 
-EVENT_TYPES = ("call", "state", "said", "keys", "interrupt", "latency",
-               "assist_request", "assist", "audio", "stop", "error", "levels",
-               "speech", "debug", "hold")
+EVENT_TYPES = ("call.started", "call.state", "line.said", "line.keys",
+               "line.interrupted", "reply.latency", "assist.request",
+               "assist.action", "audio.modify", "call.stopped", "call.error",
+               "audio.levels", "debug.speech", "debug.music", "debug.detail")
 
 WAIT_TIMEOUT_MAX_S = 300
 
@@ -172,9 +173,9 @@ class CallRegistry:
         try:
             while True:
                 event = await queue.get()
-                if event["type"] == "state" and event["state"] == "ended":
+                if event["type"] == "call.state" and event["state"] == "ended":
                     return
-                if event["type"] == "assist_request":
+                if event["type"] == "assist.request":
                     await _notification_post(
                         f"Voice agent: help requested ({event['mode']})",
                         event["reason"] or f"call {call.call_id}")
@@ -454,7 +455,7 @@ class _Levels:
         self._sent = (self._peaks[0], self._peaks[1], self._is_speech)
         self._sent_at = self._loop.time()
         self._window_at = self._sent_at
-        self._send({"type": "levels", "time": time_now(),
+        self._send({"type": "audio.levels", "time": time_now(),
                     "from_line": self._peaks[0], "to_line": self._peaks[1],
                     "is_speech": self._is_speech})
         self._peaks = [0.0, 0.0]
@@ -781,13 +782,14 @@ class ClientConnection:
         try:
             while True:
                 event = await queue.get()
-                if event["type"] == "levels":
+                if event["type"] == "audio.levels":
                     if meter is not None:
                         meter.add(event)
                     continue
                 if types is None or event["type"] in types:
                     self._send({"call_id": call.call_id, "event": event})
-                if event["type"] == "state" and event["state"] == "ended":
+                if event["type"] == "call.state" \
+                        and event["state"] == "ended":
                     break
             # A meter reading that waits for the throttle would follow the
             # `ended` event, and a meter would show the reading after the
@@ -860,7 +862,7 @@ class ClientConnection:
                 break
             seq_pos = events[-1]["seq"]
             found = matches(events)
-            if events[-1]["type"] == "state" \
+            if events[-1]["type"] == "call.state" \
                     and events[-1]["state"] == "ended":
                 break
         # 2. seq_pos is the last event scanned, matched or not, so the next

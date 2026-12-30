@@ -99,7 +99,8 @@ _DELETE_PAGE = 200
 _PAGE_MIN = 10
 
 # The events that change a `list` entry, which the list follows.
-_LIST_EVENTS = ["call", "state", "said", "audio", "assist_request", "assist"]
+_LIST_EVENTS = ["call.started", "call.state", "line.said", "audio.modify",
+                "assist.request", "assist.action"]
 
 
 class CallSelectScreen(Screen):
@@ -188,7 +189,7 @@ class CallSelectScreen(Screen):
                     self._count_show()
                 self._summaries[call_id].apply(message["event"])
                 self._row_show(call_id)
-                if is_new or message["event"]["type"] == "state":
+                if is_new or message["event"]["type"] == "call.state":
                     self._rows_sort()
                     # The keys follow the state of the selected call, such
                     # as Stop call, which goes when the call ends.
@@ -359,7 +360,7 @@ class CallSelectScreen(Screen):
         try:
             reply = await self.app.client.request(
                 "wait_for_event", call_id=self._selected(), seq_pos=0,
-                timeout_s=0, event=["audio"])
+                timeout_s=0, event=["audio.modify"])
         except ControlError as error:
             self.notify(str(error), severity="error")
             return
@@ -374,7 +375,7 @@ class CallSelectScreen(Screen):
         try:
             reply = await self.app.client.request(
                 "wait_for_event", call_id=call_id, seq_pos=0, timeout_s=0,
-                event=["call"])
+                event=["call.started"])
         except ControlError as error:
             self.notify(str(error), severity="error")
             return None
@@ -544,7 +545,6 @@ class CallScreen(Screen):
         self.call_id = call_id
 
         self._details: dict = {}
-        self._is_on_hold = False
         self._state = "?"
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
         self._started_at = None
@@ -581,31 +581,28 @@ class CallScreen(Screen):
 
     def _event_show(self, event: dict) -> None:
         match event["type"]:
-            case "levels":
+            case "audio.levels":
                 self._levels = event
                 self._meters_show()
                 return
-            case "call":
+            case "call.started":
                 self._details = event
-                # A call that an older daemon logged has no headset gain.
-                self._audio = {name: event["audio"].get(name)
+                self._audio = {name: event["audio"][name]
                                for name in ("input_mode", "output_mode",
                                             "headset_gain_db")}
                 self._started_at = time_parse(event["time"])
-            case "state":
+            case "call.state":
                 self._state = event["state"]
                 if self._state == "ended":
                     self._controls_hide()
-                    # No `levels` event follows the end of a call, so the
+                    # No `audio.levels` event follows the end of a call, so the
                     # meters would hold the last reading.
                     self._levels = {"from_line": 0.0, "to_line": 0.0,
                                     "is_speech": False}
                     self._meters_show()
-            case "audio":
+            case "audio.modify":
                 self._audio = event["audio"]
                 self.refresh_bindings()
-            case "hold":
-                self._is_on_hold = event["state"] == "started"
         self._header_show()
         if self._started_at is None:
             return
@@ -747,8 +744,10 @@ class CallScreen(Screen):
         gain = "" if gain_db is None else f", headset {gain_db:+g} dB"
         self.query_one("#header", Static).update(Text.assemble(
             (f"{self.call_id}  ", "bold"), (self._state, "bold yellow"),
-            ("  PAUSED" if self._is_paused else "", "bold red"),
-            ("  ON HOLD" if self._is_on_hold else "", "bold magenta"),
+            ("  PAUSED" if self._state == "listening.paused" else "",
+             "bold red"),
+            ("  ON HOLD" if self._state == "listening.hold" else "",
+             "bold magenta"),
             f"  to {self._details.get('to', '?')}  ",
             (f"in {self._audio['input_mode']}, "
              f"out {self._audio['output_mode']}{gain}", "dim"),

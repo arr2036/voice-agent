@@ -1,0 +1,319 @@
+"""A reply of the agent: from the pause that starts the reply, through
+Claude and the voice, to the chunks of speech that the playback plays.
+
+`Conversation` starts a `Reply` at each pause, and plays the reply only once
+the turn really ends.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import numpy as np
+
+from .chunker import SpeechChunker, pause_after
+from .music import HoldTracker, is_music
+from .pronunciation import pronunciation_fix
+from .speech import HEARING_RATE, SPEAKING_RATE
+from .tools import ASSIST_MODES, CALL_END_CODES, MENU_TOOLS, keys_check
+
+# The user message of a prompted reply, which answers no turn of the other
+# person.
+NOTHING_SAID = "(The other person has said nothing since your last reply.)"
+
+# Orpheus delivers the second chunk of a piece up to about 100 ms after the
+# first chunk would finish playing. After an opener, this much extra silence
+# before the first chunk covers that lateness, with a margin for a busy GPU.
+OPENER_GUARD_MS = 150
+
+async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
+    yield chunk
+
+
+class Reply:
+    """A reply that starts at a pause, and plays only once the turn ends.
+
+    The reply puts `(piece, chunk)` pairs on `chunks` as the speech model
+    renders each chunk, then `None` when the reply ends or fails.
+
+    A prompted reply answers no turn of the other person. The reply gets no
+    audio, and `heard` holds `NOTHING_SAID`, the user message that the API
+    needs before the instructions.
+    """
+
+    def __init__(self, conversation: "Conversation",
+                 audio: np.ndarray | None, instructions: list[str],
+                 hold: HoldTracker | None = None,
+                 is_menu: bool = False) -> None:
+        self._conversation = conversation
+        self._hold = hold
+        self._loop = asyncio.get_running_loop()
+        self.instructions = instructions
+        # The turn of the other person, for the recording of the turn.
+        self.audio = audio
+        self.is_prompted = audio is None
+        self.times = {"pause": self._loop.time()}
+        self.turn_probability: float | None = None
+        self.heard: str | None = NOTHING_SAID if self.is_prompted else None
+        self.text = ""
+        self.call_end: tuple[str, str] | None = None
+        # The tool calls of the reply, as `tool_use` blocks for the history.
+        self.tool_uses: list[dict] = []
+        self.assist_requests: list[dict] = []
+        # The keys that the agent presses after the words of the reply, and
+        # whether the keys went out.
+        self.keys: str | None = None
+        self.is_keys_pressed = False
+        self.said_seq: int | None = None
+        self.piece_seq: int | None = None
+        self._previous_piece: str | None = None
+        self.chunks: asyncio.Queue = asyncio.Queue()
+        # Whether the last seconds before the pause were music, and not a
+        # turn. A prompted reply has no turn to check.
+        self.music: asyncio.Task | None = None if hold is None \
+            else asyncio.create_task(self._music_check(hold.window()))
+        self.turn_known = asyncio.Event()
+        self.heard_known = asyncio.Event()
+        self.task = asyncio.create_task(self._run(audio, is_menu))
+
+    @property
+    def is_question(self) -> bool:
+        """A question needs an answer, so a question ends the turn."""
+        return self.heard is not None and self.heard.rstrip().endswith("?")
+
+    def _mark(self, name: str) -> None:
+        self.times.setdefault(name, self._loop.time())
+
+    async def _run(self, audio: np.ndarray, is_menu: bool) -> None:
+        conversation = self._conversation
+        try:
+            # 1. Ask the turn model whether the speaker sounds finished. A
+            # prompted reply has no turn, and skips steps 1 and 2.
+            if not self.is_prompted:
+                self.turn_probability = \
+                    await conversation.speech.turn_probability(audio)
+            self._mark("turn")
+            self.turn_known.set()
+
+            # 2. Transcribe. Noise transcribes to nothing, and needs no reply.
+            if not self.is_prompted:
+                self.heard = await conversation.speech.transcribe(audio)
+            self._mark("heard")
+            if not self.heard:
+                conversation.debug("recognition.heard_nothing", audio_ms=round(
+                    len(audio) * 1000 / HEARING_RATE))
+                return
+
+            # 3. A muted agent follows the call without replying, so the
+            # turn ends with the words. Hold music is not a turn. On hold,
+            # the reply waits for the music model before asking Claude, so
+            # that music costs no request. Off hold, music is rare, and the
+            # music model runs while Claude writes the reply.
+            if not await self._turn_check():
+                return
+
+            # 4. Ask Claude at once, whether or not the speaker sounds
+            # finished, so that Claude thinks while the agent waits for the
+            # end of the turn. Only the playback waits for the end of the
+            # turn, and a speaker who carries on drops the reply.
+            self._mark("ask")
+
+            # 5. Stream the reply, and render each piece as the piece arrives.
+            message = await self._stream(is_menu)
+            if message is None:
+                return
+            match message.stop_reason:
+                case "tool_use":
+                    self._tools_find(message)
+                case "refusal":
+                    conversation.error(
+                        "claude.refusal",
+                        "Dropping the reply, Claude declined to reply, "
+                        f"{message.stop_details}")
+        finally:
+            # A failed transcription leaves nothing to publish, and the
+            # playback stops waiting for the words.
+            self.heard_known.set()
+            conversation.speech.turn_end(self)
+            self.chunks.put_nowait(None)
+
+    async def _stream(self, is_menu: bool):
+        """Stream the reply from Claude, render the speech, and return the
+        final message, or None for a turn that was music.
+
+        A menu hears any words as an answer, and Claude can write a note to
+        itself before a tool call, such as "None of the options match, so".
+        In a menu, the pieces wait for the whole reply, and a reply that
+        calls a tool of `MENU_TOOLS` says nothing.
+        """
+        conversation = self._conversation
+        chunker = SpeechChunker(openers=conversation.speech.opener_words)
+        held: list[str] = []
+        async with conversation.claude_stream(
+                max_tokens=1024,
+                **conversation.request_for(self.heard,
+                                           self.instructions)) as stream:
+            async for text in stream.text_stream:
+                self._mark("first_word")
+                if not await self._heard_confirm():
+                    return None
+                conversation.debug("claude.text", text=text,
+                                   at_ms=self._elapsed())
+                self.text += text
+                for piece in chunker.push(text):
+                    if is_menu:
+                        held.append(piece)
+                    else:
+                        await self._speak(piece)
+            message = await stream.get_final_message()
+            self._mark("message")
+        if not await self._heard_confirm():
+            return None
+        pieces = held + list(chunker.flush())
+        if is_menu and any(block.type == "tool_use"
+                           and block.name in MENU_TOOLS
+                           for block in message.content):
+            if self.text:
+                conversation.debug("menu.text_dropped", text=self.text)
+            pieces = []
+        for piece in pieces:
+            await self._speak(piece)
+        return message
+
+    async def _music_check(self, window: np.ndarray) -> bool:
+        conversation = self._conversation
+        music, speech = await conversation.speech.music_score(window)
+        conversation.debug_publish("debug.music",
+                                   is_music=is_music(music, speech),
+                                   is_music_prob=round(music, 2),
+                                   is_speech_prob=round(speech, 2))
+        self._hold.note(music, speech)
+        return is_music(music, speech)
+
+    async def _turn_check(self) -> bool:
+        """Return whether the reply goes on to ask Claude."""
+        if not self._conversation.is_agent_speaking:
+            await self._heard_confirm()
+            return False
+        if self._hold is not None and self._hold.is_on_hold:
+            return await self._heard_confirm()
+        return True
+
+    async def _heard_confirm(self) -> bool:
+        """Wait for the music model, and return whether the turn is a turn.
+
+        Music empties `heard`, so the conversation treats the music as noise,
+        and the playback publishes nothing. `heard_known` waits for this
+        check, so that the transcript never shows music as words.
+        """
+        if self.music is not None and await self.music:
+            if self.heard:
+                self._conversation.debug("music.dropped", heard=self.heard)
+            self.heard = ""
+            return False
+        self.heard_known.set()
+        return True
+
+    def _tools_find(self, message) -> None:
+        # With eager input streaming the API does not validate the input, so
+        # the fields are checked here. An call_end code outside the enum
+        # cannot claim success, and an assist request with a bad mode asks
+        # in text.
+        for block in message.content:
+            if block.type != "tool_use":
+                continue
+            fields = block.input if isinstance(block.input, dict) else {}
+            self.tool_uses.append({"type": "tool_use", "id": block.id,
+                                   "name": block.name, "input": fields})
+            reason = fields.get("reason")
+            reason = reason if isinstance(reason, str) else ""
+            match block.name:
+                case "call_end":
+                    code = fields.get("code")
+                    self.call_end = (
+                        code if code in CALL_END_CODES
+                        else "goal_result.not_completed",
+                        reason)
+                case "keys_press":
+                    keys = fields.get("keys")
+                    if keys_check(keys):
+                        self.keys = keys
+                case "assist_request":
+                    mode = fields.get("mode")
+                    needed = fields.get("needed")
+                    self.assist_requests.append({
+                        "mode": mode if mode in ASSIST_MODES else "text",
+                        "reason": reason,
+                        "needed": [item for item in needed
+                                   if isinstance(item, str)]
+                        if isinstance(needed, list) else []})
+
+    def _elapsed(self) -> int:
+        return round((self._loop.time() - self.times["pause"]) * 1000)
+
+    async def _speak(self, piece: str) -> None:
+        speech = self._conversation.speech
+        self._conversation.debug("voice.piece_start", text=piece,
+                                 at_ms=self._elapsed())
+        # The pause goes before a piece, not after the piece, so that the last
+        # piece of a reply ends without a silence that delays listening.
+        opener = speech.opener_audio(piece)
+        chunks = (_single(opener) if opener is not None
+                  else speech.speak_stream(pronunciation_fix(piece), self))
+        # The second chunk of a streamed piece can arrive after the first has
+        # played, and the gap, even 20 ms, sounds like a piece of a word went
+        # missing. So the first chunk of a piece waits until the first chunk
+        # outlasts the time to the second chunk, or until the second chunk
+        # arrives. After an opener, the wait would lengthen the silence that
+        # follows the opener, so the first chunk plays at once, behind a
+        # longer pause that covers the late arrival of the second chunk.
+        is_after_opener = self._previous_piece is not None \
+            and speech.opener_audio(self._previous_piece) is not None
+        stream = aiter(chunks)
+        chunk = await anext(stream, None)
+        # The voice model renders a stored opener when the daemon starts.
+        # Only a chunk that the voice model renders for the reply marks
+        # `first_audio` for the `speech` step.
+        if chunk is not None and opener is None:
+            self._mark("first_audio")
+        if chunk is not None:
+            if self._previous_piece is not None:
+                pause_ms = pause_after(self._previous_piece) \
+                    + (OPENER_GUARD_MS if is_after_opener else 0)
+                chunk = np.concatenate([
+                    np.zeros(pause_ms * SPEAKING_RATE // 1000, np.float32),
+                    chunk])
+            second = None if is_after_opener \
+                else await self._second_chunk_wait(stream, chunk)
+            if second is not None:
+                try:
+                    await self._chunk_put(piece, chunk)
+                    chunk = await second
+                finally:
+                    # A reply cancelled during the wait renders no more.
+                    second.cancel()
+                if chunk is not None:
+                    await self._chunk_put(piece, chunk)
+            else:
+                await self._chunk_put(piece, chunk)
+        async for chunk in stream:
+            await self._chunk_put(piece, chunk)
+        self._previous_piece = piece
+
+    async def _second_chunk_wait(self, stream,
+                                 first: np.ndarray) -> asyncio.Future:
+        """Start to fetch the second chunk of `stream`, and return once the
+        first chunk can play: when `first` outlasts the time to the second
+        chunk, or when the second chunk arrives. Return the fetch, whose
+        result is the second chunk, or None at the end of the stream."""
+        # The fetch runs on a task of its own, because a timeout that
+        # cancelled the fetch would close the stream.
+        hold_s = self._conversation.speech.first_chunk_hold_s(
+            len(first) / SPEAKING_RATE)
+        second = asyncio.ensure_future(anext(stream, None))
+        await asyncio.wait({second}, timeout=hold_s)
+        return second
+
+    async def _chunk_put(self, piece: str, chunk: np.ndarray) -> None:
+        # The said event of the piece does not exist until the piece plays,
+        # so the arrival time travels with the chunk.
+        await self.chunks.put((piece, chunk, self._elapsed()))

@@ -12,7 +12,7 @@ class CallSummary:
     """The `list` entry of one call, updated one event at a time."""
 
     def __init__(self, call_id: str) -> None:
-        self._entry = {"call_id": call_id, "to": None, "state": "listening",
+        self._entry = {"call_id": call_id, "to": None, "state": "listening.speech",
                        "start_time": None, "end_time": None, "goal": None,
                        "audio": {"input_mode": "agent",
                                  "output_mode": "agent"},
@@ -36,24 +36,25 @@ class CallSummary:
         if entry["start_time"] is None:
             entry["start_time"] = event["time"]
         match event["type"]:
-            case "call":
+            case "call.started":
                 entry["to"] = event["to"]
                 entry["goal"] = event["brief"]["goal"]
                 entry["audio"] = {name: event["audio"][name]
                                   for name in ("input_mode", "output_mode")}
-            case "state":
+            case "call.state":
                 entry["state"] = event["state"]
                 if event["state"] == "ended":
                     entry["end_time"] = event["time"]
-            case "audio":
-                entry["audio"] = dict(event["audio"])
-            case "assist_request" if event["mode"] == "text":
+            case "audio.modify":
+                entry["audio"] = {name: event["audio"][name]
+                                  for name in ("input_mode", "output_mode")}
+            case "assist.request" if event["mode"] == "text":
                 self._assist_open[event["assist_id"]] = {
                     name: event[name]
                     for name in ("assist_id", "mode", "reason", "needed")}
-            case "assist" if event["assist_id"] is not None:
+            case "assist.action" if event["assist_id"] is not None:
                 self._assist_open.pop(event["assist_id"], None)
-            case "said":
+            case "line.said":
                 entry["last_said"] = {"by": event["by"],
                                       "text": event["text"]}
 
@@ -68,7 +69,7 @@ class CallSummary:
 def call_summary(call_id: str, events: list[dict]) -> dict:
     """Return the `list` entry of a call, from the events of the call.
 
-    A log from before the `call` event existed gives null for `to` and
+    A log from before the `call.started` event existed gives null for `to` and
     `goal`.
     """
     summary = CallSummary(call_id)

@@ -112,7 +112,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._rows_wait(pilot, table, 2)
             # The running call comes first.
             self.assertEqual(table.get_row_at(0)[:2],
-                             [call.call_id, "listening"])
+                             [call.call_id, "listening.speech"])
             call.end()
             await call.closed.wait()
             while table.get_row_at(0)[1] != "ended":
@@ -120,7 +120,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
 
     def test_the_audio_keys_switch_by_the_audio_mode(self) -> None:
         screen = CallScreen("20261229T160000Z")
-        screen._state = "listening"
+        screen._state = "listening.speech"
         cases = [
             ({"input_mode": "agent", "output_mode": "agent"},
              {("ctrl+l", "listen_in"), ("ctrl+t", "take_over")}),
@@ -139,7 +139,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
 
     def test_ctrl_p_shows_pause_or_resume_by_the_output_mode(self) -> None:
         screen = CallScreen("20261229T160000Z")
-        screen._state = "listening"
+        screen._state = "listening.speech"
         for output_mode, shown in (("agent", "none"), ("none", "agent")):
             with self.subTest(output_mode=output_mode):
                 screen._audio = {"input_mode": "agent",
@@ -150,7 +150,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
 
     def test_the_gain_keys_stay_inside_the_range(self) -> None:
         screen = CallScreen("20261229T160000Z")
-        screen._state = "listening"
+        screen._state = "listening.speech"
         screen._audio = {"input_mode": "agent+user", "output_mode": "agent",
                          "headset_gain_db": 0.0}
         self.assertTrue(screen.check_action("gain", (GAIN_STEP_DB,)))

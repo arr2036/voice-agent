@@ -153,11 +153,14 @@ class CallerLine:
         await self._audio_done.wait()
 
     async def _state_wait(self, events: asyncio.Queue, state: str) -> bool:
-        """Wait for a state. Return false if the call ends first."""
-        while (event := await events.get())["type"] != "state" \
-                or event["state"] not in (state, "ended"):
+        """Wait for a state, or for any state that starts with `state`, such
+        as `listening.speech` for `listening`. Return false if the call ends
+        first."""
+        while (event := await events.get())["type"] != "call.state" \
+                or not (event["state"].startswith(state)
+                        or event["state"] == "ended"):
             pass
-        return event["state"] == state
+        return event["state"].startswith(state)
 
     async def play(self, script: tuple[CallerTurn, ...] = SCRIPT) -> None:
         """Play every turn of the script, then return."""
@@ -177,8 +180,8 @@ class CallerLine:
                     break
             except TimeoutError:
                 self._events.publish(
-                    "error", code="simulated_no_reply",
-                    text=f"Moving to the next turn, the agent did not reply "
+                    "call.error", code="simulated.no_reply",
+                    reason=f"Moving to the next turn, the agent did not reply "
                          f"within {REPLY_TIMEOUT_S} s")
             await _delay(TURN_GAP_S)
         self._events.unsubscribe(events)

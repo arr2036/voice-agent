@@ -26,7 +26,7 @@ commands, so a call keeps running between tool calls.
 To run a call:
 1. start: give the destination URI and the brief. Keep the reply's call_id.
 2. wait_for_event: pass seq_pos 0 the first time, and the reply's seq_pos
-   every time after, with event ["assist_request", "stop"] to wake only when
+   every time after, with event ["assist.request", "call.stopped"] to wake only when
    the agent asks for help or the call ends.
 3. assist: answer an assist_request (pass its assist_id), or guide the agent
    unprompted (assist_id null). Facts go in brief.may_give_out.
@@ -95,7 +95,7 @@ async def wait_for_event(call_id: str, seq_pos: int, timeout_s: float = 60,
     that no event is missed or read twice.
     timeout_s: the longest wait, up to 300 seconds. When the wait passes
     without a matching event, the reply has an empty event list.
-    event: the event types to wait for, such as ["assist_request", "stop"].
+    event: the event types to wait for, such as ["assist.request", "call.stopped"].
     Null waits for any event.
     """
     fields = {"call_id": call_id, "seq_pos": seq_pos, "timeout_s": timeout_s}

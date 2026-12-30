@@ -44,34 +44,32 @@ def event_text(event: dict) -> Text | None:
     """Return the log line for an event, or None for an event not shown."""
     line = None
     match event["type"]:
-        case "said":
+        case "line.said":
             label, style = _SPEAKERS[event["by"]]
             line = Text.assemble((label, style), event["text"])
-        case "keys":
+        case "line.keys":
             # The keys take the colour of the party that pressed the keys.
-            # Claude presses keys only through `assist`, as guidance does.
+            # Claude presses keys only through `call.assist`, as guidance
+            # does.
             style = _SPEAKERS[event["by"]][1] if event["by"] in _SPEAKERS \
                 else "bold yellow"
             line = Text(f"Keys pressed by {event['by']}: {event['keys']}",
                         style)
-        case "interrupt":
+        case "line.interrupted":
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
-        case "latency":
+        case "reply.latency":
             ms = {key: "-" if value is None else f"{value} ms"
                   for key, value in event["latency_ms"].items()}
-            # An older daemon logged no `keys` step.
-            keys = f", keys {ms['keys']}" if event["latency_ms"].get("keys") \
-                is not None else ""
+            keys = f", keys {ms['keys']}" \
+                if event["latency_ms"]["keys"] is not None else ""
             line = Text(f"  first sound {ms['first_sound']}: "
                         f"turn {ms['turn']}, "
                         f"transcribe {ms['transcribe']}, "
                         f"Claude {ms['claude']}, speech {ms['speech']}{keys}",
                         "dim")
-        case "hold":
-            line = Text("On hold: hold music is playing"
-                        if event["state"] == "started" else "Off hold",
-                        "bold magenta")
-        case "assist":
+        case "call.state" if event["state"] == "listening.hold":
+            line = Text("On hold: hold music is playing", "bold magenta")
+        case "assist.action":
             # An assist without guidance changes settings, so the line names
             # what changed.
             changed = ", ".join(name for name in ("brief", "audio", "debug",
@@ -80,15 +78,15 @@ def event_text(event: dict) -> Text | None:
             line = Text(f"Assist from {event['by']}: "
                         f"{event['text'] or f'changes {changed}'}",
                         "bold yellow")
-        case "audio":
+        case "audio.modify":
             modes = event["audio"]
             line = Text(f"Audio: in {modes['input_mode']}, "
                         f"out {modes['output_mode']}", "bold yellow")
-        case "stop":
+        case "call.stopped":
             line = Text(f"Stopped by {event['by']} ({event['code']}): "
                         f"{event['reason']}", "bold")
-        case "error":
-            line = Text(f"Error ({event['code']}): {event['text']}",
+        case "call.error":
+            line = Text(f"Error ({event['code']}): {event['reason']}",
                         "bold red")
     return line
 
