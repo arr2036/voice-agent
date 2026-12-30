@@ -6,15 +6,15 @@ from voice_agent.pronunciation import pronunciation_fix
 
 
 class NameTest(unittest.TestCase):
-    """How the speech model receives Sam's name."""
+    """How the speech model receives the name of the principal."""
 
-    def test_rewrites_on_behalf_of(self) -> None:
-        self.assertEqual(pronunciation_fix("I'm calling on behalf of Sam."),
-                         "I'm calling for Sam.")
+    def test_rewrites_on_behalf_of_before_a_name(self) -> None:
+        self.assertEqual(pronunciation_fix("I'm calling on behalf of Ann."),
+                         "I'm calling for Ann.")
 
     def test_leaves_other_text_alone(self) -> None:
-        for text in ("Sam asked me to call.", "I'm calling for Sam.",
-                     "a friend of Sam's", "the Isle of Samdale"):
+        for text in ("Ann asked me to call.", "I'm calling for Ann.",
+                     "a friend of Ann's", "on behalf of the owner"):
             with self.subTest(text=text):
                 self.assertEqual(pronunciation_fix(text), text)
 

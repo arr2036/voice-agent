@@ -7,12 +7,13 @@ import re
 
 from num2words import num2words
 
-# Chatterbox puts an "h" sound between "of" and "Sam", so that the name
-# sounds like "A-hran". After "for", or at the start of a sentence, Chatterbox
-# says the name correctly. Only "on behalf of" has a replacement with the same
-# meaning. The brief keeps the agent away from "of Sam" in other phrases.
+# Chatterbox can put an "h" sound between "of" and a name that starts with a
+# vowel, so that "of Ann" sounds like "of Hann". After "for", or at the start
+# of a sentence, Chatterbox says the name correctly. Only "on behalf of" has a
+# replacement with the same meaning, so "on behalf of" before a name, a word
+# with a capital letter, becomes "for".
 _REWRITES = (
-    (re.compile(r"\bon behalf of\s+Sam\b"), "for Sam"),
+    (re.compile(r"\bon behalf of\s+(?=[A-Z])"), "for "),
 )
 
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
