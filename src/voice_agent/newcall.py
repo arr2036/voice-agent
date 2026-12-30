@@ -1,7 +1,7 @@
 """The form for a new call in the terminal interface.
 
-The fields of the form follow the `start` request of docs/protocol.md. The
-form can start empty, or filled from the `call` event of an earlier call,
+The fields of the form follow the `call.start` request of docs/protocol.md. The
+form can start empty, or filled from the `call.started` event of an earlier call,
 to start the call again.
 """
 
@@ -24,7 +24,7 @@ def device_names(kind: str) -> list[str]:
 
 
 def to_address(text: str) -> str:
-    """Return the `to` of a `start` request for the text of the To box.
+    """Return the `to` of a `call.start` request for the text of the To box.
 
     Worked example: "+1 (613) 555-0142" -> "tel:+16135550142". An address
     with a scheme, such as "sip:alice@example.com", stays as it is.
@@ -97,7 +97,7 @@ class FactRow(Horizontal):
                 self.query_one(".fact-value", Input).value.strip())
 
 
-# The fields of a `call` event that a new call starts from: the fields that
+# The fields of a `call.started` event that a new call starts from: the fields that
 # the form for a new call shows.
 _BRIEF_FIELDS = ("goal", "may_give_out", "principal_name",
                  "assist_request_allowed")
@@ -106,8 +106,8 @@ _AUDIO_FIELDS = ("input_device", "output_device", "mute_while_speaking",
 
 
 def start_request(call: dict) -> dict:
-    """Return the fields of a `start` request that starts the call of the
-    `call` event again, with the fields that the form for a new call shows.
+    """Return the fields of a `call.start` request that starts the call of the
+    `call.started` event again, with the fields that the form for a new call shows.
 
     A field that the event does not hold, as in the log of an older daemon,
     takes the default of the daemon.
@@ -121,11 +121,11 @@ def start_request(call: dict) -> dict:
 
 
 def redial_request(call: dict, audio: dict) -> dict:
-    """Return the fields of a `start` request that starts the call of the
-    `call` event again, as `start_request()` does, in the modes of `audio`.
+    """Return the fields of a `call.start` request that starts the call of the
+    `call.started` event again, as `start_request()` does, in the modes of `audio`.
 
-    `audio` is the `audio` field of the last `audio` event of the call, or
-    the modes of the `call` event. A user who listened in, or who took the
+    `audio` is the `audio` field of the last `audio.modify` event of the call, or
+    the modes of the `call.started` event. A user who listened in, or who took the
     call over, listens in to the new call. A call starts with the agent
     hearing and speaking, so the agent takes part in both modes.
     """
@@ -140,9 +140,9 @@ def redial_request(call: dict, audio: dict) -> dict:
 
 
 class NewCallScreen(Screen[str | None]):
-    """The form for a new call. The fields follow the `start` request.
+    """The form for a new call. The fields follow the `call.start` request.
 
-    `start` is the `call` event of an earlier call, which fills the form, so
+    `start` is the `call.started` event of an earlier call, which fills the form, so
     that the call can start again with a change or two. The form closes with
     the ID of the call that the form started, or None, and the screen that
     opened the form opens the call.
@@ -168,7 +168,7 @@ class NewCallScreen(Screen[str | None]):
         Binding("escape", "cancel", "Cancel")]
 
     def compose(self) -> ComposeResult:
-        """Lays out the fields of the `start` request, filled from the call
+        """Lays out the fields of the `call.start` request, filled from the call
         that starts again, if any."""
         brief = self._start.get("brief", {})
         audio = self._start.get("audio", {})
@@ -237,7 +237,7 @@ class NewCallScreen(Screen[str | None]):
         self.call_after_refresh(row.scroll_visible)
 
     def request(self) -> dict:
-        """Return the fields of the `start` request that the form holds."""
+        """Return the fields of the `call.start` request that the form holds."""
         facts = dict(row.fact for row in self.query(FactRow)
                      if row.fact[0])
         principal = self.query_one("#principal", Input).value.strip()

@@ -915,7 +915,7 @@ class AttachApp(App):
                 await watch.changed()
 
     async def call_redial(self, call: dict, audio: dict) -> None:
-        """Starts the call of the `call` event again, in the modes of
+        """Starts the call of the `call.started` event again, in the modes of
         `audio`, and opens the new call."""
         try:
             reply = await self.client.request("call.start",

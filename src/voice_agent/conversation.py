@@ -648,7 +648,7 @@ class Conversation:
                 return "Your supervisors have the request."
 
     def _latency_publish(self, reply: Reply, is_final: bool) -> None:
-        """Publish the `latency` event of the reply at most once
+        """Publish the `reply.latency` event of the reply at most once
 
         Every step of the latency is known after the reply marks
         `first_audio`. The playback calls `_latency_publish()` with
@@ -662,7 +662,7 @@ class Conversation:
         # The latency of a reply counts from the end of a turn, and a
         # prompted reply answers no turn. A reply that never asked Claude,
         # such as the reply to a turn of hold music, has no `ask` time and no
-        # `latency` event.
+        # `reply.latency` event.
         if "published" in times or "ask" not in times or reply.is_prompted:
             return
         if not is_final and "first_audio" not in times:

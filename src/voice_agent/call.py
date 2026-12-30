@@ -4,7 +4,7 @@ A `Call` owns everything that belongs to one call and nothing that calls
 share. `CallResources` holds what calls share, and the owner of the calls
 makes one `CallResources` for every call. A call runs in three steps:
 
-1. `async with call:` opens the log, publishes the `call` event, makes the
+1. `async with call:` opens the log, publishes the `call.started` event, makes the
    conversation, and opens the line. A line that cannot open raises before
    the call starts.
 2. `await call.run()` runs the call until the agent or the other person
@@ -62,7 +62,7 @@ class CallResources:
 
 @dataclass
 class CallStart:
-    """What a `start` command asked for.
+    """What a `call.start` request asked for.
 
     `to` is the URI of the other person, whose scheme picks the line. `by` is
     the party that started the call. `assist` can change `brief` and
@@ -80,7 +80,7 @@ class Call:
 
     `call_id` names the folder of the call, which holds the log and the
     recordings, as `paths.py` lays out. With `audio.save` in the settings,
-    the call records each `said` event, and saves both sides of the whole
+    the call records each `line.said` event, and saves both sides of the whole
     call when the call ends.
     """
 
@@ -384,7 +384,7 @@ class Call:
             or "user" in audio.input_mode or "user" in audio.output_mode
 
     def stop(self, by: str, code: str, reason: str = "") -> int | None:
-        """End the call, and return the `seq` of the `stop` event, or None
+        """End the call, and return the `seq` of the `call.stopped` event, or None
         if the call had already ended."""
         seq = self.conversation.stop(by, code, reason)
         if self._answer is not None and not self._answer.done():

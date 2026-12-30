@@ -7,7 +7,7 @@ from .keypad import KEYS
 CALL_END_CODES = ("goal_result.completed", "goal_result.not_completed",
                   "goal_result.voicemail")
 
-# The modes in which the agent can ask for help, as `assist_request` events
+# The modes in which the agent can ask for help, as `assist.request` events
 # report the modes.
 ASSIST_MODES = ("text", "listen_in", "take_over")
 
@@ -113,7 +113,7 @@ SILENCE_TOOL = {
 # while the call is on hold (see `Conversation._is_menu`).
 MENU_TOOLS = ("keys_press", "silence")
 
-# The most keys that one `keys_press` call or one `assist` request presses.
+# The most keys that one `keys_press` call or one `call.assist` request presses.
 KEYS_MAX = 32
 
 

@@ -23,7 +23,7 @@ from .validation import params_check, result_check
 
 LOG = logging.getLogger("voice_agent.protocol")
 
-# A stream message line can hold a whole `call` event, which stays well
+# A notification can hold a whole `call.started` event, which stays well
 # below this limit.
 _LINE_LIMIT_BYTES = 4 * 1024 * 1024
 

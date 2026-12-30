@@ -135,11 +135,11 @@ The daemon writes the following files to `~/Library/Application Support/voice-ag
 - `calls/<call_id>/` is the call folder, the folder that holds every file of one call. `<call_id>` is the start time of the call in Coordinated Universal Time (UTC), for example `20261229T014508Z`.
 - `calls/<call_id>/events.jsonl` is the call log, with one event per line.
 - `calls/<call_id>/agent.flac` and `calls/<call_id>/them.flac` are the recordings of the whole call, one file for the agent and one file for the other person. For a call through the SIP trunk, the daemon also writes `calls/<call_id>/line.flac`, the audio exactly as the telephone line sent the audio.
-- `calls/<call_id>/<seq>.flac` is the recording of one thing that a party said, named after the `seq` of the `said` event: the `said` event with `seq` 16 writes `calls/<call_id>/16.flac`. To play the recording of one line, click the line in the transcript of `voice-agent attach`.
+- `calls/<call_id>/<seq>.flac` is the recording of one thing that a party said, named after the `seq` of the `line.said` event: the `line.said` event with `seq` 16 writes `calls/<call_id>/16.flac`. To play the recording of one line, click the line in the transcript of `voice-agent attach`.
 - `daemon.log` is the daemon log, when `voice-agent setup` runs the daemon.
 - `daemon.sock` is the control socket, the file through which a program sends commands to the daemon. Only your user account can open the control socket.
 
-The daemon records a call while `audio.save` is true, and records a practice call from `voice-agent mictest --audio-save`. An `assist` command can set `audio.save` during the call.
+The daemon records a call while `audio.save` is true, and records a practice call from `voice-agent mictest --audio-save`. An `call.assist` request can set `audio.save` during the call.
 
 [docs/protocol.md](docs/protocol.md) describes the commands of the control socket. Read the protocol description before you write a program that starts or steers calls.
 

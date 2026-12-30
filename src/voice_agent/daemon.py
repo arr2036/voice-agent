@@ -77,7 +77,7 @@ class CallRegistry:
     """Every call of the daemon: the running calls, and the logs of ended
     calls.
 
-    The registry checks a `start` request, runs each call as a task, and
+    The registry checks a `call.start` request, runs each call as a task, and
     lets only one call at a time use the audio of this computer.
     """
 

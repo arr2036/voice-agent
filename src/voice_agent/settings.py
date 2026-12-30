@@ -140,7 +140,7 @@ def audio_settings_update(audio: AudioSettings, fields: dict,
 
 
 def brief_create(fields: dict) -> CallBrief:
-    """Return the brief that `brief` in a `start` request describes."""
+    """Return the brief that `brief` in a `call.start` request describes."""
     names = tuple(item.name for item in dataclasses.fields(CallBrief))
     fields_check(fields, names, "brief.")
     if not fields.get("goal"):
@@ -149,7 +149,7 @@ def brief_create(fields: dict) -> CallBrief:
 
 
 def brief_update(brief: CallBrief, fields: dict) -> CallBrief:
-    """Return `brief` with the partial update of an `assist` request.
+    """Return `brief` with the partial update of an `call.assist` request.
 
     `may_give_out` merges into the facts of the brief: a new key adds a fact,
     an existing key replaces the fact, and a key set to null withdraws the

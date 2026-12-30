@@ -3,7 +3,7 @@
 Protocol 2 moves the daemon protocol to JSON-RPC 2.0, described by two OpenRPC documents:
 
 - `src/voice_agent/openrpc/requests.json`: the methods that the daemon serves. Reviewed and complete.
-- `src/voice_agent/openrpc/events.json`: the notifications that the daemon sends, one method for each event type. Not written yet.
+- `src/voice_agent/openrpc/events.json`: the notifications that the daemon sends, one method for each event type.
 
 The daemon ships both documents in the package, and returns them from `rpc.discover` and `events.discover`.
 
@@ -12,6 +12,7 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 1. Methods: done. `rpc.discover`, `events.discover`, `ping`, `call.start`, `call.list`, `call.get`, `call.subscribe`, `call.unsubscribe`, `call.assist`, `call.stop`, `call.delete`.
 2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`, `state` (one field with substates of listening; the `hold` event goes), `said` (unchanged: absolute `audio_path`, no recorded event, one event per piece), `keys` (adds `assist_seq`, null for the agent), `interrupt` (adds `unplayed_said_seq`: AgentRecording.interrupt() returns the queued pieces it marks never played; attach and the history drop them), `latency` (the documentation review's wording), `assist.request`, `assist.action` (the request as sent; covers answers, guidance, pauses, and keys). `audio.modify` (carries all five live audio settings: the modes, the headset gain, `mute_while_speaking`, and `save`; published for a change to any of them), `call.stopped` (dotted codes, `daemon.error`), `call.error` (dotted codes, `reason`), `audio.levels` (`from_line` and `to_line`), `debug.speech` (`is_speech_prob`), `debug.music` (new), `debug.detail` (dotted codes, per-code schemas, `at_ms`), `subscription.ended`, `call.deleted`. All events done.
 3. The tools of the agent: done.
+4. Code: done for decisions 1 to 16 and 18 to 29. Decision 17, the MCP server on the events extension, is next. `docs/protocol-reference.md` is generated from the documents by `python -m voice_agent.protocol_reference`, and a test keeps the file up to date.
 
 ## Decisions
 
@@ -32,7 +33,7 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 15. `call.stop`: stopping an ended call succeeds and returns the `seq` of the `stop` event in the call log. A stop while a SIP call rings cancels the call.
 16. `call.delete`: deleting a call that does not exist succeeds, and returns the path that the call folder would have.
 17. The MCP server drops the `wait_for_event` tool and implements the MCP events extension (`io.modelcontextprotocol/events`) on the `mcp` SDK 2.x, holding a daemon `call.subscribe` for each call that Claude watches. No fallback: the README and the server instructions tell users to set `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` (Claude Code 2.1.345 or later). Claude Code stops after 20 responses without a user message, so a watch subscribes to few event types, or batches the transcript.
-18. The daemon validates `params` against the schemas in `requests.json`, and a test checks every example in `docs/protocol.md` against the schemas. `docs/protocol.md` keeps the narrative (terms, connection, parties, flows), and links to the OpenRPC documents for each message.
+18. The daemon validates `params` against the schemas in `requests.json`, the client validates every result and notification, and a test checks every example in `docs/protocol.md` against the schemas. `docs/protocol.md` keeps the narrative (terms, connection, parties, flows), and links to the OpenRPC documents for each message.
 19. `PROTOCOL_VERSION` becomes 2.
 20. Examples, tests, and fixtures never hold real people, numbers, addresses, accounts, or companies.
 21. Events: `by` names who did something on the call, from one set of actors (`agent`, `user`, `claude`, `other`, `daemon`), and each event narrows the set: `call` and `assist` take `user` or `claude`, `said` takes `agent`, `user`, or `other`, `keys` takes `agent`, `user`, or `claude`. `ping` keeps `client`, because `ping` names the connection. Every notification carries `call_id` and `time`, and `seq` when logged. The `call` event fills in every default of `brief` and `audio`.
