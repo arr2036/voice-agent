@@ -364,6 +364,11 @@ class Reply:
             and speech.opener_audio(self._previous_piece) is not None
         stream = aiter(chunks)
         chunk = await anext(stream, None)
+        # The voice model renders a stored opener when the daemon starts.
+        # Only a chunk that the voice model renders for the reply marks
+        # `first_audio` for the `speech` step.
+        if chunk is not None and opener is None:
+            self._mark("first_audio")
         if chunk is not None:
             if self._previous_piece is not None:
                 pause_ms = pause_after(self._previous_piece) \
@@ -405,7 +410,6 @@ class Reply:
     async def _chunk_put(self, piece: str, chunk: np.ndarray) -> None:
         # The said event of the piece does not exist until the piece plays,
         # so the arrival time travels with the chunk.
-        self._mark("first_audio")
         await self.chunks.put((piece, chunk, self._elapsed()))
 
 
@@ -713,6 +717,7 @@ class Conversation:
             self.debug("audio_chunk", said_seq=reply.piece_seq,
                        elapsed_ms=arrived_ms)
             reply.times.setdefault("played", loop.time())
+            self._latency_publish(reply, is_final=False)
             self._drained.clear()
             self.recordings.agent.add(chunk, loop.time(), piece,
                                       reply.piece_seq)
@@ -853,10 +858,7 @@ class Conversation:
         # only listened to the turn.
         for text in () if is_unanswered else reply.instructions:
             self._instructions.remove(text)
-        # The latency of a reply counts from the end of a turn, and a
-        # prompted reply answers no turn.
-        if reply.said_seq is not None and not reply.is_prompted:
-            self._latency_publish(reply)
+        self._latency_publish(reply, is_final=True)
         self._playing = None
         self._playback = None
         if self._state is CallState.SPEAKING:
@@ -875,8 +877,25 @@ class Conversation:
             case _:
                 return "Your supervisors have the request."
 
-    def _latency_publish(self, reply: Reply) -> None:
+    def _latency_publish(self, reply: Reply, is_final: bool) -> None:
+        """Publish the `latency` event of the reply at most once
+
+        Every step of the latency is known after the reply marks
+        `first_audio`. The playback calls `_latency_publish()` with
+        `is_final` false for each chunk that plays. The first call after
+        `first_audio` publishes the event. A reply of stored openers alone
+        never marks `first_audio`, and the end of the reply publishes the
+        event with `is_final` true.
+        """
         times = reply.times
+        # The latency of a reply counts from the end of a turn, and a
+        # prompted reply answers no turn.
+        if "published" in times or reply.said_seq is None \
+                or reply.is_prompted:
+            return
+        if not is_final and "first_audio" not in times:
+            return
+        times["published"] = asyncio.get_running_loop().time()
         speech_end = times["pause"] - PAUSE_FRAMES * FRAME_MS / 1000
 
         def step_ms(start: str, end: str) -> int | None:

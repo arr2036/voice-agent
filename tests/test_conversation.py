@@ -517,6 +517,55 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.speech.second_chunk_gate.set()
         await self.conversation.playback_wait()
 
+    async def _turn_answer(self, text: str) -> tuple[FrameFeed, asyncio.Task]:
+        """Start a call whose other person asks a question and goes quiet
+        long enough to end the turn, and whose reply is `text`."""
+        self.conversation.speaker = DrainingSpeaker(
+            self.conversation.on_speaker_drained)
+        self.speech.openers = {"okay,": np.ones(240, dtype=np.float32)}
+        self.speech.heard = "Is eight o'clock all right?"
+        self.client = FakeClient(text)
+        self.conversation.claude_stream = self.client.stream
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1), (True, 10), (False, PAUSE_FRAMES)])
+        await asyncio.wait_for(self.client.asked.wait(), timeout=5)
+        # The line keeps delivering silence, and the silence ends the turn.
+        await feed.feed([(False, 30)])
+        return feed, run
+
+    def _latencies(self) -> list[dict]:
+        return [event["latency_ms"] for event in self.events.backlog
+                if event["type"] == "latency"]
+
+    async def test_the_latency_times_the_voice_after_an_opener(self) -> None:
+        """The latency goes out once the voice plays, while the rest of the
+        reply still renders, and times the voice, not the stored opener."""
+        self.speech.second_chunk_gate = asyncio.Event()
+        feed, run = await self._turn_answer("Okay, that sounds fine.")
+        await self._said_wait("that sounds fine.")
+        latencies = self._latencies()
+        self.assertEqual(len(latencies), 1)
+        self.assertIsNotNone(latencies[0]["speech"])
+        self.speech.second_chunk_gate.set()
+        await self.conversation.playback_wait()
+        self.assertEqual(len(self._latencies()), 1)
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
+    async def test_a_reply_of_an_opener_alone_has_no_speech_step(
+            self) -> None:
+        feed, run = await self._turn_answer("Okay,")
+        await self._said_wait("Okay,")
+        await self.conversation.playback_wait()
+        latencies = self._latencies()
+        self.assertEqual(len(latencies), 1)
+        self.assertIsNone(latencies[0]["speech"])
+        self.conversation.stop("user", "completed")
+        feed.end()
+        await run
+
     async def test_a_piece_without_an_opener_waits_for_the_second_chunk(
             self) -> None:
         self.speech.second_chunk_gate = asyncio.Event()

@@ -875,7 +875,7 @@ The `interrupt` event records that the other person interrupted the agent.
 
 ### latency
 
-The `latency` event records how long the agent took to reply, step by step. The daemon publishes one `latency` event for each reply to a turn of the other person, when the reply ends. A reply that answers no turn, such as the reply to an `assist` answer, has no `latency` event.
+The `latency` event records how long the agent took to reply, step by step. The daemon publishes one `latency` event for each reply to a turn of the other person, as soon as the reply plays and the voice has rendered the first audio of the reply. The voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, such as "Sure,", the daemon publishes the event when the reply ends. A reply that answers no turn, such as the reply to an `assist` answer, has no `latency` event.
 
 ```json
 {
@@ -904,9 +904,9 @@ The `latency` event records how long the agent took to reply, step by step. The 
 | `latency_ms.transcribe` | integer or null | The time that speech recognition took on the turn of the other person. |
 | `latency_ms.wait` | integer or null | The time that the ready reply waited for the daemon to confirm the end of the turn. |
 | `latency_ms.claude` | integer or null | From the request to Claude to the first word of the reply. |
-| `latency_ms.speech` | integer or null | From the first word of the reply to the first audio from the voice. |
+| `latency_ms.speech` | integer or null | From the first word of the reply to the first audio that the voice renders for the reply. The voice renders a stored opener when the daemon starts, so the step skips any stored opener. |
 
-A step that did not happen is null. For example, a stored opener such as "Sure," needs no `speech` step. Because the agent starts a reply at every pause, and drops the reply if the other person resumes speaking, the steps overlap. Because the steps overlap, the steps do not add up to `first_sound`. The daemon does not publish a `latency` event for a reply that the agent dropped before any sound played.
+A step that did not happen is null. For example, a reply made only of stored openers, such as "Sure,", has no `speech` step. Because the agent starts a reply at every pause, and drops the reply if the other person resumes speaking, the steps overlap. Because the steps overlap, the steps do not add up to `first_sound`. The daemon does not publish a `latency` event for a reply that the agent dropped before any sound played.
 
 ### assist_request
 
