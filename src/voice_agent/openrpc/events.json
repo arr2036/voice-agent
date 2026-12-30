@@ -308,6 +308,132 @@
           }
         }
       ]
+    },
+    {
+      "name": "latency",
+      "summary": "How long the agent took to reply, step by step",
+      "description": "One latency event for each reply that asked Claude for an answer to a turn. The daemon publishes the event as soon as the reply plays and the voice has rendered the first audio of the reply; the voice renders each stored opener when the daemon starts, not during the reply. For a reply made only of stored openers, a reply that only presses keys, and a reply that stays silent, the daemon publishes the event when the reply ends. The daemon publishes no latency event for a reply that the agent dropped, or for a turn that never reached Claude, such as a turn of hold music. A step that did not happen is null. Because the agent starts a reply at every pause, the steps overlap, and do not add up to first_sound.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "said_seq",
+          "required": true,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "The first said event of the reply, or null for a reply that said nothing."
+          }
+        },
+        {
+          "name": "turn_probability",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "How likely the turn model judged the turn to be finished. The reply to a turn of 0.5 or more plays after 600 ms of silence, from 0.1 to 0.5 after 1200 ms, below 0.1 after 2000 ms, and to a transcript that ends with a question mark after 600 ms."
+          }
+        },
+        {
+          "name": "latency_ms",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "first_sound",
+              "turn",
+              "transcribe",
+              "wait",
+              "claude",
+              "speech",
+              "keys"
+            ],
+            "properties": {
+              "first_sound": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "From the end of the other person's speech to the first sound of the reply."
+              },
+              "turn": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "The time that the turn model took."
+              },
+              "transcribe": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "The time that speech recognition took."
+              },
+              "wait": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "The time that the ready reply waited for the daemon to confirm the end of the turn."
+              },
+              "claude": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "From the request to Claude to the first word of the reply; for a reply without words, to the end of the response from Claude."
+              },
+              "speech": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "From the first word of the reply to the first audio that the voice renders for the reply; skips any stored opener."
+              },
+              "keys": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "From the end of the other person's speech to the time that the daemon sends the keys of the reply, after the words of the reply have played. Null for a reply that presses no keys."
+              }
+            }
+          }
+        }
+      ]
     }
   ],
   "components": {

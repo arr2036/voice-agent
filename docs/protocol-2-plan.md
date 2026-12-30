@@ -10,7 +10,7 @@ The daemon ships both documents in the package, and returns them from `rpc.disco
 ## Review status
 
 1. Methods: done. `rpc.discover`, `events.discover`, `ping`, `call.start`, `call.list`, `call.get`, `call.subscribe`, `call.unsubscribe`, `call.assist`, `call.stop`, `call.delete`.
-2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`, `state` (one field with substates of listening; the `hold` event goes), `said` (unchanged: absolute `audio_path`, no recorded event, one event per piece), `keys` (adds `assist_seq`, null for the agent), `interrupt` (adds `unplayed_said_seq`: AgentRecording.interrupt() returns the queued pieces it marks never played; attach and the history drop them). To do: `latency`, `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
+2. Events: one at a time, in the order of `docs/protocol.md`. Done: `call`, `state` (one field with substates of listening; the `hold` event goes), `said` (unchanged: absolute `audio_path`, no recorded event, one event per piece), `keys` (adds `assist_seq`, null for the agent), `interrupt` (adds `unplayed_said_seq`: AgentRecording.interrupt() returns the queued pieces it marks never played; attach and the history drop them), `latency` (the documentation review's wording). To do: `assist_request`, `assist`, `audio`, `stop`, `error`, `levels`, `speech`, `debug`, then the notifications `end` and `deleted`.
 3. The tools of the agent: to do.
 
 ## Decisions
