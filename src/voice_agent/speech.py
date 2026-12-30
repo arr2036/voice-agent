@@ -52,6 +52,14 @@ SILERO_CONTEXT = 64
 # stutter once, and 0.6 s chunks delay the first sound to 0.65 s.
 STREAM_INTERVALS_S = {CHATTERBOX: None, ORPHEUS: 0.45}
 
+# The time from the first chunk of a streamed piece to the second, before the
+# engine has measured the time: the time measured with Orpheus on an M2 Max.
+_FIRST_CHUNK_INTERVAL_S = 0.5
+# The first chunk of a piece plays this much longer than the time to the
+# second chunk, to cover a slow render, which delivers the second chunk up to
+# about 120 ms later than the engine expects.
+_CHUNK_MARGIN_S = 0.13
+
 # Each join between streamed chunks overlaps by this much. The joiner holds
 # this much audio back, so the crossfade adds the same delay. A crossfade
 # hides a jump where two renders meet, as in Chatterbox streaming. Orpheus
@@ -145,6 +153,7 @@ class SpeechEngine:
         self._music_executor = ThreadPoolExecutor(max_workers=1,
                                                   thread_name_prefix="music")
         self._music: MusicDetector = None
+        self._chunk_interval_s = _FIRST_CHUNK_INTERVAL_S
         self._stt = None
         self._tts = None
         self._turn = None
@@ -300,10 +309,20 @@ class SpeechEngine:
                                 priority=self._speech_priority(turn))
         joiner = ChunkJoiner(self._crossfade_samples)
         is_first = True
+        loop = asyncio.get_running_loop()
+        first_at: float | None = None
         while (step := await self.run(
                 self._speak_next, chunks,
                 priority=self._speech_priority(turn))) is not None:
             chunk, is_final = step
+            # The time from the first chunk to the second tells the reply how
+            # long a first chunk waits.
+            if first_at is None:
+                first_at = loop.time()
+            elif first_at > 0:
+                self._chunk_interval_s = 0.7 * self._chunk_interval_s \
+                    + 0.3 * (loop.time() - first_at)
+                first_at = 0.0
             # Without streaming, each result is a whole sentence.
             is_final = is_final or self._stream_interval_s is None
             if is_first:
@@ -317,6 +336,18 @@ class SpeechEngine:
                 yield ready
         if (rest := joiner.flush()).size:
             yield rest
+
+    def first_chunk_hold_s(self, chunk_s: float) -> float:
+        """Return how long the first chunk of a streamed piece, `chunk_s`
+        seconds long, waits for the second chunk.
+
+        A first chunk that plays at once runs out before the second chunk
+        arrives, and the gap sounds like a lost piece of a word. A first
+        chunk that waits only until the chunk outlasts the time to the
+        second chunk starts sooner than a first chunk that waits for the
+        second chunk itself.
+        """
+        return max(0.0, self._chunk_interval_s - chunk_s) + _CHUNK_MARGIN_S
 
     @property
     def opener_words(self) -> frozenset[str]:

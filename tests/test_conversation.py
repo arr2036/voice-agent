@@ -56,6 +56,9 @@ class FakeSpeech:
         # The fake sets `at_second_chunk` when a piece reaches the hold.
         self.second_chunk_gate: asyncio.Event | None = None
         self.at_second_chunk = asyncio.Event()
+        # How long a first chunk waits for the second. The default is longer
+        # than any test, so the first chunk waits for the second chunk.
+        self.hold_s = 60.0
         self.heard = heard
         self.turn_audio: list[np.ndarray] = []
         self.probability = 1.0
@@ -92,6 +95,10 @@ class FakeSpeech:
     def opener_words(self) -> frozenset[str]:
         """The openers, without punctuation, as the chunker matches them."""
         return frozenset(key.rstrip(",") for key in self.openers)
+
+    def first_chunk_hold_s(self, _chunk_s: float) -> float:
+        """Return the wait that the test set."""
+        return self.hold_s
 
     def opener_audio(self, piece: str) -> np.ndarray | None:
         """Return the stored audio of an opener, or None."""
@@ -523,6 +530,26 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await self._said_wait("That sounds fine.")
         await self.conversation.playback_wait()
 
+
+    async def test_a_first_chunk_long_enough_plays_before_the_second(
+            self) -> None:
+        """A first chunk that outlasts the time to the second chunk plays
+        without the second chunk."""
+        speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
+        self.conversation.speaker = speaker
+        self.speech.second_chunk_gate = asyncio.Event()
+        self.speech.hold_s = 0.0
+        self.client = FakeClient("That sounds fine.")
+        self.conversation.claude_stream = self.client.stream
+        self.conversation.instruct("Agree.", "user")
+        self.conversation.reply_request()
+        await self._said_wait("That sounds fine.")
+        self.assertFalse(self.speech.second_chunk_gate.is_set())
+        self.assertEqual(len(speaker.chunks), 1)
+        # The second chunk, fetched while the first waited, still plays.
+        self.speech.second_chunk_gate.set()
+        await self.conversation.playback_wait()
+        self.assertEqual(len(speaker.chunks), 2)
 
     async def test_each_said_event_names_a_recording_of_the_event(
             self) -> None:

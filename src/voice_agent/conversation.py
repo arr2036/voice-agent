@@ -350,38 +350,57 @@ class Reply:
         self._conversation.debug("piece_start", text=piece, at=self._elapsed())
         # The pause goes before a piece, not after the piece, so that the last
         # piece of a reply ends without a silence that delays listening.
-        is_first_chunk = True
         opener = speech.opener_audio(piece)
         chunks = (_single(opener) if opener is not None
                   else speech.speak_stream(pronunciation_fix(piece), self))
         # The second chunk of a streamed piece can arrive after the first has
         # played, and the gap, even 20 ms, sounds like a piece of a word went
-        # missing. So the first chunk of a piece waits until the second
-        # exists. After an opener, the wait would lengthen the silence that
+        # missing. So the first chunk of a piece waits until the first chunk
+        # outlasts the time to the second chunk, or until the second chunk
+        # arrives. After an opener, the wait would lengthen the silence that
         # follows the opener, so the first chunk plays at once, behind a
         # longer pause that covers the late arrival of the second chunk.
         is_after_opener = self._previous_piece is not None \
             and speech.opener_audio(self._previous_piece) is not None
-        held: np.ndarray | None = None
-        async for chunk in chunks:
-            if is_first_chunk and self._previous_piece is not None:
+        stream = aiter(chunks)
+        chunk = await anext(stream, None)
+        if chunk is not None:
+            if self._previous_piece is not None:
                 pause_ms = pause_after(self._previous_piece) \
                     + (OPENER_GUARD_MS if is_after_opener else 0)
                 chunk = np.concatenate([
                     np.zeros(pause_ms * SPEAKING_RATE // 1000, np.float32),
                     chunk])
-            if is_first_chunk and not is_after_opener:
-                held = chunk
-                is_first_chunk = False
-                continue
-            is_first_chunk = False
-            if held is not None:
-                await self._chunk_put(piece, held)
-                held = None
+            second = None if is_after_opener \
+                else await self._second_chunk_wait(stream, chunk)
+            if second is not None:
+                try:
+                    await self._chunk_put(piece, chunk)
+                    chunk = await second
+                finally:
+                    # A reply cancelled during the wait renders no more.
+                    second.cancel()
+                if chunk is not None:
+                    await self._chunk_put(piece, chunk)
+            else:
+                await self._chunk_put(piece, chunk)
+        async for chunk in stream:
             await self._chunk_put(piece, chunk)
-        if held is not None:
-            await self._chunk_put(piece, held)
         self._previous_piece = piece
+
+    async def _second_chunk_wait(self, stream,
+                                 first: np.ndarray) -> asyncio.Future:
+        """Start to fetch the second chunk of `stream`, and return once the
+        first chunk can play: when `first` outlasts the time to the second
+        chunk, or when the second chunk arrives. Return the fetch, whose
+        result is the second chunk, or None at the end of the stream."""
+        # The fetch runs on a task of its own, because a timeout that
+        # cancelled the fetch would close the stream.
+        hold_s = self._conversation.speech.first_chunk_hold_s(
+            len(first) / SPEAKING_RATE)
+        second = asyncio.ensure_future(anext(stream, None))
+        await asyncio.wait({second}, timeout=hold_s)
+        return second
 
     async def _chunk_put(self, piece: str, chunk: np.ndarray) -> None:
         # The said event of the piece does not exist until the piece plays,
