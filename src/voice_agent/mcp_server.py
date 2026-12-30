@@ -25,15 +25,14 @@ commands, so a call keeps running between tool calls.
 
 To run a call:
 1. start: give the destination URI and the brief. Keep the reply's call_id.
-2. wait_for_event: pass seq_pos 0 the first time, and the reply's seq_pos
-   every time after, with event ["assist.request", "call.stopped"] to wake only when
-   the agent asks for help or the call ends.
-3. assist: answer an assist_request (pass its assist_id), or guide the agent
-   unprompted (assist_id null). Facts go in brief.may_give_out.
+2. get: read the call and its events. Pass seq_pos 0 the first time, and
+   the reply's seq_pos every time after, so that no event is read twice.
+3. assist: answer an assist.request (pass its assist_id), or guide the
+   agent unprompted (assist_id null). Facts go in brief.may_give_out.
 4. stop: end the call, if the agent has not ended the call already.
 
-Every event, and the logs of ended calls, stay available to list and
-wait_for_event after the call ends.
+Every event, and the logs of ended calls, stay available to list and get
+after the call ends.
 """
 
 # The SDK logs every tool call at INFO, which only clutters the MCP log of
@@ -42,14 +41,11 @@ server = FastMCP("voice-agent", instructions=_INSTRUCTIONS,
                  log_level="WARNING")
 
 
-async def _request(command: str, **fields) -> dict:
-    """Send one command as Claude, and return the reply without the
-    protocol fields. A refused command raises, so the tool call fails with
-    the daemon's error."""
+async def _request(method: str, **params) -> dict:
+    """Send one request as Claude, and return the result. A refused request
+    raises, so the tool call fails with the daemon's error."""
     async with ControlClient("claude", SOCKET_PATH) as client:
-        reply = await client.request(command, **fields)
-    return {name: value for name, value in reply.items()
-            if name not in ("response_id", "response")}
+        return await client.request(method, **params)
 
 
 @server.tool()
@@ -76,32 +72,33 @@ async def start(to: str, brief: dict, audio: dict | None = None,
     fields = {"to": to, "brief": brief, "debug": debug}
     if audio is not None:
         fields["audio"] = audio
-    return await _request("start", **fields)
+    return await _request("call.start", **fields)
 
 
 @server.tool(name="list")
 async def list_calls(include_ended: bool = True, limit: int = 20) -> dict:
     """List the calls, running calls first, each with its state, goal, open
     assist requests, and the last thing said."""
-    return await _request("list", include_ended=include_ended, limit=limit)
+    return await _request("call.list", include_ended=include_ended,
+                          limit=limit)
 
 
 @server.tool()
-async def wait_for_event(call_id: str, seq_pos: int, timeout_s: float = 60,
-                         event: list[str] | None = None) -> dict:
-    """Wait for events of a call after seq_pos, and return the events.
+async def get(call_id: str, seq_pos: int = 0,
+              event: list[str] | None = None) -> dict:
+    """Return the summary of a call, and the logged events of the call after
+    seq_pos, at once.
 
     seq_pos: the seq read up to. Pass the seq_pos of the previous reply, so
-    that no event is missed or read twice.
-    timeout_s: the longest wait, up to 300 seconds. When the wait passes
-    without a matching event, the reply has an empty event list.
-    event: the event types to wait for, such as ["assist.request", "call.stopped"].
-    Null waits for any event.
+    that no event is read twice.
+    event: the event types to return, such as ["assist.request",
+    "call.stopped"]. An empty list returns the summary alone. Null returns
+    every type.
     """
-    fields = {"call_id": call_id, "seq_pos": seq_pos, "timeout_s": timeout_s}
+    params = {"call_id": call_id, "seq_pos": seq_pos}
     if event is not None:
-        fields["event"] = event
-    return await _request("wait_for_event", **fields)
+        params["event"] = {kind: {} for kind in event}
+    return await _request("call.get", **params)
 
 
 # The parameters of a tool are the fields of the protocol command, so the
@@ -115,7 +112,7 @@ async def assist(call_id: str, assist_id: int | None = None,
     """Guide the agent, give the agent facts, change the audio modes, or
     press keys on the phone keypad.
 
-    assist_id: the assist_request this answers, or null for unprompted
+    assist_id: the assist.request this answers, or null for unprompted
     guidance.
     text: guidance for the agent, which the other person never hears.
     brief: a partial brief update, such as
@@ -131,13 +128,13 @@ async def assist(call_id: str, assist_id: int | None = None,
                         ("debug", debug), ("keys", keys)):
         if value is not None:
             fields[name] = value
-    return await _request("assist", **fields)
+    return await _request("call.assist", **fields)
 
 
 @server.tool()
 async def stop(call_id: str, reason: str = "") -> dict:
     """End a call. The reason goes into the log of the call."""
-    return await _request("stop", call_id=call_id, reason=reason)
+    return await _request("call.stop", call_id=call_id, reason=reason)
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> None:

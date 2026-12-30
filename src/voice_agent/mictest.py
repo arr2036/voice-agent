@@ -29,7 +29,7 @@ from .scenarios import WRONG_NUMBER
 
 async def _start(request: dict) -> str:
     async with ControlClient("user") as client:
-        return (await client.request("start", **request))["call_id"]
+        return (await client.request("call.start", **request))["call_id"]
 
 
 async def _stop(call_id: str) -> None:
@@ -37,7 +37,7 @@ async def _stop(call_id: str) -> None:
     recordings saved."""
     async with ControlClient("user") as client:
         try:
-            await client.request("stop", call_id=call_id,
+            await client.request("call.stop", call_id=call_id,
                                  reason="the practice call ended")
         except ControlError:
             # The call ended before the interface closed.

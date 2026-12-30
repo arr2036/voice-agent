@@ -2,8 +2,8 @@
 
 The tests run a real Unix socket server with a registry that has no speech
 models, so the tests cover every command that works from call logs alone:
-the protocol rules, `list`, the replay of ended calls, `wait_for_event`, and
-the errors of every command.
+the JSON-RPC envelope, `call.list`, the replay of ended calls, `call.get`,
+and the errors of every method.
 """
 
 import asyncio
@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 
 from voice_agent.call import CallResources
-from voice_agent.daemon import CallRegistry, ClientConnection, _Levels
+from voice_agent.connection import ClientConnection, _Levels
+from voice_agent.daemon import CallRegistry
 from voice_agent.events import EventBus
 from voice_agent.protocol import (PROTOCOL_VERSION, ControlClient,
                                  ControlError)
@@ -119,13 +120,15 @@ class RawConnection:
         self._writer = writer
         self._request_ids = 0
 
-    async def send(self, command: str, **fields) -> None:
-        """Send one request."""
+    async def send(self, method: str, **params) -> int:
+        """Send one request, and return the id of the request."""
         self._request_ids += 1
-        self._writer.write(json.dumps({"request_id": self._request_ids,
-                                       "command": command, **fields})
+        self._writer.write(json.dumps({"jsonrpc": "2.0",
+                                       "id": self._request_ids,
+                                       "method": method, "params": params})
                            .encode() + b"\n")
         await self._writer.drain()
+        return self._request_ids
 
     async def read(self) -> dict:
         """Read the next message."""
@@ -139,6 +142,20 @@ class RawConnection:
 async def _serve(registry: CallRegistry, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter) -> None:
     await ClientConnection(registry, reader, writer).run()
+
+
+def _ended(call_id: str) -> dict:
+    """Return the `subscription.ended` notification of a call, without the
+    time."""
+    return {"jsonrpc": "2.0", "method": "subscription.ended",
+            "params": {"call_id": call_id}}
+
+
+def _timeless(message: dict) -> dict:
+    """Return a notification without the time of the notification."""
+    params = {name: value for name, value in message["params"].items()
+              if name != "time"}
+    return {**message, "params": params}
 
 
 class DaemonTest(unittest.IsolatedAsyncioTestCase):
@@ -168,8 +185,14 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         connection = RawConnection(
             *await asyncio.open_unix_connection(self.socket_path))
         await connection.send("ping", client="user")
-        self.assertEqual((await connection.read())["response"], "ok")
+        self.assertIn("result", await connection.read())
         return connection
+
+    async def _call_run(self, call_class=None) -> "FakeCall":
+        call = (call_class or FakeCall)("20261229T150000Z",
+                                        Path(self._folder.name))
+        await self.registry.run(call)
+        return call
 
     async def test_ping_names_the_protocol(self) -> None:
         async with self._client() as client:
@@ -177,57 +200,77 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_subscribe_without_call_id_follows_every_call(self) -> None:
         connection = await self._connect()
-        await connection.send("subscribe", event=["call.started", "call.state"])
+        await connection.send("call.subscribe", event={"call.started": {},
+                                                       "call.state": {}})
         self.assertEqual(await connection.read(),
-                         {"response_id": 2, "response": "ok"})
-        call = FakeCall("20261229T150000Z", Path(self._folder.name))
-        await self.registry.run(call)
-        # 1. A new call sends every event of the kinds asked for, from the
-        # `call` event on, and leaves out `said`.
-        types = [(await connection.read())["event"]["type"]
-                 for _ in range(2)]
-        self.assertEqual(types, ["call.started", "call.state"])
-        # 2. The end of the call ends the stream of the call.
+                         {"jsonrpc": "2.0", "id": 2,
+                          "result": {"seq_pos": None}})
+        call = await self._call_run()
+        # 1. A new call sends every event of the types asked for, from
+        # `call.started` on, as notifications that carry the call ID, and
+        # leaves out `line.said`.
+        started = await connection.read()
+        self.assertEqual(started["method"], "call.started")
+        self.assertEqual((started["params"]["call_id"],
+                          started["params"]["seq"]), (call.call_id, 1))
+        self.assertNotIn("type", started["params"])
+        self.assertEqual((await connection.read())["method"], "call.state")
+        # 2. The end of the call ends the subscription to the call.
         call.end()
-        self.assertEqual((await connection.read())["event"]["state"],
+        self.assertEqual((await connection.read())["params"]["state"],
                          "ended")
-        self.assertEqual(await connection.read(),
-                         {"call_id": call.call_id, "end": True})
+        self.assertEqual(_timeless(await connection.read()),
+                         _ended(call.call_id))
         connection.close()
 
     async def test_a_running_call_sends_events_from_now_on(self) -> None:
-        call = FakeCall("20261229T150000Z", Path(self._folder.name))
-        await self.registry.run(call)
+        call = await self._call_run()
         connection = await self._connect()
-        await connection.send("subscribe")
+        await connection.send("call.subscribe")
         await connection.read()
-        await connection.send("unsubscribe")
-        # The stream of the running call ends before the reply, with none
-        # of the events from before the subscription.
+        await connection.send("call.unsubscribe")
+        # The subscription to the running call ends before the reply, with
+        # none of the events from before the subscription.
+        self.assertEqual(_timeless(await connection.read()),
+                         _ended(call.call_id))
         self.assertEqual(await connection.read(),
-                         {"call_id": call.call_id, "end": True})
-        self.assertEqual((await connection.read())["response"], "ok")
+                         {"jsonrpc": "2.0", "id": 3, "result": {}})
         call.end()
         connection.close()
 
+    async def test_subscribe_with_seq_pos_replays_a_running_call(
+            self) -> None:
+        call = await self._call_run()
+        async with self._client() as client:
+            # Without seq_pos, only new events arrive.
+            reply = await client.request("call.subscribe",
+                                         call_id=call.call_id)
+            self.assertEqual(reply, {"seq_pos": None})
+            await client.request("call.unsubscribe", call_id=call.call_id)
+            reply = await client.request("call.subscribe",
+                                         call_id=call.call_id, seq_pos=1)
+            self.assertEqual(reply, {"seq_pos": call.events.seq})
+        call.end()
+        await call.closed.wait()
+
     async def test_no_levels_event_follows_the_end_of_a_call(self) -> None:
-        call = SlowCloseCall("20261229T150000Z", Path(self._folder.name))
-        await self.registry.run(call)
+        call = await self._call_run(SlowCloseCall)
         connection = await self._connect()
         try:
-            await connection.send("subscribe", call_id=call.call_id,
-                                  levels={})
-            while "response" not in await connection.read():
+            await connection.send("call.subscribe", call_id=call.call_id,
+                                  event={"call.state": {},
+                                         "audio.levels": {}})
+            while "result" not in await connection.read():
                 pass
             # The first level goes out at once, and the throttle holds the
             # second for a refresh interval.
-            call.events.publish_transient("audio.levels", from_line=0.5, to_line=0.0,
-                                          is_speech=False)
-            call.events.publish_transient("audio.levels", from_line=0.05, to_line=0.0,
-                                          is_speech=False)
+            call.events.publish_transient("audio.levels", from_line=0.5,
+                                          to_line=0.0, is_speech=False)
+            call.events.publish_transient("audio.levels", from_line=0.05,
+                                          to_line=0.0, is_speech=False)
             call.end()
-            while (await connection.read()).get("event", {}) \
-                    .get("state") != "ended":
+            while (await connection.read())["params"].get("state") \
+                    != "ended":
                 pass
             # The held level would go out while the call saves the
             # recordings.
@@ -236,8 +279,8 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 self.fail(f"a message followed the end of the call: "
                           f"{message}")
             call.release.set()
-            self.assertEqual(await connection.read(),
-                             {"call_id": call.call_id, "end": True})
+            self.assertEqual(_timeless(await connection.read()),
+                             _ended(call.call_id))
         finally:
             # A failed check must still let the call close, or the server
             # waits for the call.
@@ -245,55 +288,74 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
             connection.close()
 
     async def test_every_call_and_one_call_need_two_connections(self) -> None:
-        call = FakeCall("20261229T150000Z", Path(self._folder.name))
-        await self.registry.run(call)
+        call = await self._call_run()
         async with self._client() as client:
-            await client.request("subscribe")
+            await client.request("call.subscribe")
             with self.assertRaisesRegex(ControlError, "another connection"):
-                await client.request("subscribe", call_id=call.call_id)
-            with self.assertRaisesRegex(ControlError, "already subscribed"):
-                await client.request("subscribe")
+                await client.request("call.subscribe", call_id=call.call_id)
+            with self.assertRaises(ControlError) as raised:
+                await client.request("call.subscribe")
+            self.assertEqual(raised.exception.code, -32009)
         async with self._client() as client:
-            await client.request("subscribe", call_id=call.call_id)
+            await client.request("call.subscribe", call_id=call.call_id)
             with self.assertRaisesRegex(ControlError, "another connection"):
-                await client.request("subscribe")
+                await client.request("call.subscribe")
         async with self._client() as client:
-            with self.assertRaisesRegex(ControlError, "need a call_id"):
-                await client.request("subscribe", seq_pos=1)
-            with self.assertRaisesRegex(ControlError, "not subscribed"):
-                await client.request("unsubscribe")
+            with self.assertRaisesRegex(ControlError,
+                                        "seq_pos needs a call_id"):
+                await client.request("call.subscribe", seq_pos=1)
+            # Unsubscribing without a subscription succeeds.
+            self.assertEqual(await client.request("call.unsubscribe"), {})
+            self.assertEqual(await client.request("call.unsubscribe",
+                                                  call_id=call.call_id), {})
         call.end()
         await call.closed.wait()
+
+    async def test_the_event_filter_is_checked(self) -> None:
+        async with self._client() as client:
+            for event, error in (
+                    ({"ringing": {}}, 'unknown event type "ringing"'),
+                    (["call.state"], "event has the wrong type"),
+                    ({"call.state": {"x": 1}}, 'unknown field'),
+                    ({"audio.levels": {"resolution_db": 0}},
+                     "resolution_db must be between")):
+                with self.subTest(event=event):
+                    with self.assertRaisesRegex(ControlError, error):
+                        await client.request("call.subscribe",
+                                             call_id=ENDED_CALL_ID,
+                                             event=event)
 
     async def test_the_user_deletes_an_ended_call(self) -> None:
         folder = Path(self._folder.name) / ENDED_CALL_ID
         (folder / "16.flac").write_bytes(b"")
         async with self._client("user") as client:
-            reply = await client.request("delete", call_id=ENDED_CALL_ID)
+            reply = await client.request("call.delete", call_id=ENDED_CALL_ID)
             self.assertEqual(reply["path"], str(folder))
             self.assertFalse(folder.exists())
             # Nothing of the call is left, not even the folder that the
             # erase works in.
             self.assertEqual(list(Path(self._folder.name).glob("*")),
                              [self.socket_path])
-            self.assertEqual((await client.request("list"))["call"], [])
-            with self.assertRaisesRegex(ControlError, "unknown call"):
-                await client.request("delete", call_id=ENDED_CALL_ID)
+            self.assertEqual((await client.request("call.list"))["call"], [])
+            # Deleting the call again succeeds, with the same path.
+            reply = await client.request("call.delete", call_id=ENDED_CALL_ID)
+            self.assertEqual(reply["path"], str(folder))
 
     async def test_only_the_user_deletes_and_only_an_ended_call(self) -> None:
         async with self._client("claude") as client:
-            with self.assertRaisesRegex(ControlError, "only the user"):
-                await client.request("delete", call_id=ENDED_CALL_ID)
-        call = FakeCall("20261229T150000Z", Path(self._folder.name))
-        await self.registry.run(call)
+            with self.assertRaises(ControlError) as raised:
+                await client.request("call.delete", call_id=ENDED_CALL_ID)
+            self.assertEqual(raised.exception.code, -32007)
+        call = await self._call_run()
         async with self._client("user") as client:
             with self.assertRaisesRegex(ControlError, "is running"):
-                await client.request("delete", call_id=call.call_id)
+                await client.request("call.delete", call_id=call.call_id)
             # A call ID that is not of the form that the daemon creates
             # names no folder, whatever the ID holds.
             for call_id in ("../calls", ENDED_CALL_ID + "/../x", ".", ""):
-                with self.assertRaises(ControlError):
-                    await client.request("delete", call_id=call_id)
+                with self.assertRaisesRegex(ControlError,
+                                            "call_id must be a call ID"):
+                    await client.request("call.delete", call_id=call_id)
         self.assertTrue((Path(self._folder.name) / ENDED_CALL_ID).exists())
         call.end()
         await call.closed.wait()
@@ -306,18 +368,19 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         call_id = "20261229T170000Z"
         (folder / call_id).symlink_to(outside, target_is_directory=True)
         async with self._client("user") as client:
-            await client.request("delete", call_id=call_id)
+            await client.request("call.delete", call_id=call_id)
         self.assertFalse((folder / call_id).is_symlink())
         self.assertEqual((outside / "keep.txt").read_text(), "keep")
 
     async def test_a_follower_hears_of_a_deletion(self) -> None:
         connection = await self._connect()
-        await connection.send("subscribe")
+        await connection.send("call.subscribe")
         await connection.read()
         async with self._client("user") as client:
-            await client.request("delete", call_id=ENDED_CALL_ID)
-        self.assertEqual(await connection.read(),
-                         {"call_id": ENDED_CALL_ID, "deleted": True})
+            await client.request("call.delete", call_id=ENDED_CALL_ID)
+        self.assertEqual(_timeless(await connection.read()),
+                         {"jsonrpc": "2.0", "method": "call.deleted",
+                          "params": {"call_id": ENDED_CALL_ID}})
         connection.close()
 
     def _ended_calls_add(self, count: int) -> list[str]:
@@ -336,14 +399,19 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         call_ids = [ENDED_CALL_ID] + self._ended_calls_add(5)
         seen: list[str] = []
         async with self._client() as client:
-            reply = await client.request("list", limit=4)
+            reply = await client.request("call.list", limit=4)
             self.assertEqual((reply["more"], reply["total"]), (True, 6))
             seen += [entry["call_id"] for entry in reply["call"]]
-            reply = await client.request("list", limit=4, before=seen[-1])
+            reply = await client.request("call.list", limit=4,
+                                         before=seen[-1])
             self.assertEqual((reply["more"], reply["total"]), (False, 6))
             seen += [entry["call_id"] for entry in reply["call"]]
             with self.assertRaisesRegex(ControlError, "before must be"):
-                await client.request("list", before="../x")
+                await client.request("call.list", before="../x")
+            for limit in (0, 101):
+                with self.assertRaisesRegex(ControlError,
+                                            "limit must be from 1 to 100"):
+                    await client.request("call.list", limit=limit)
         # Every call shows once, newest first.
         self.assertEqual(seen, call_ids)
 
@@ -357,72 +425,105 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL[:4]))
         async with self._client() as client:
             entry = next(entry for entry in
-                         (await client.request("list"))["call"]
+                         (await client.request("call.list"))["call"]
                          if entry["call_id"] == call_id)
+            got = await client.request("call.get", call_id=call_id,
+                                       event={})
         self.assertEqual(entry["state"], "ended")
         self.assertEqual(entry["end_time"], ENDED_CALL[3]["time"])
         self.assertEqual(entry["assist_open"], [])
+        self.assertEqual(got["call"], entry)
 
-    async def _raw(self, *requests: dict) -> list[dict]:
-        """Send requests without the client's ping, and return the replies."""
+    async def _raw(self, *requests, count: int | None = None) -> list[dict]:
+        """Send requests without the client's ping, and return `count`
+        replies, one for each request by default."""
         reader, writer = await asyncio.open_unix_connection(self.socket_path)
-        for request in requests:
-            writer.write(json.dumps(request).encode() + b"\n")
-        await writer.drain()
-        replies = [json.loads(await asyncio.wait_for(reader.readline(), 5))
-                   for _ in requests]
-        writer.close()
-        return replies
+        # A reply that never comes must still close the connection, or the
+        # server waits for the connection when the test tears down.
+        try:
+            for request in requests:
+                writer.write((request if isinstance(request, bytes)
+                              else json.dumps(request).encode()) + b"\n")
+            await writer.drain()
+            return [json.loads(await asyncio.wait_for(reader.readline(), 5))
+                    for _ in range(len(requests) if count is None
+                                   else count)]
+        finally:
+            writer.close()
 
-    async def test_ping_must_come_first(self) -> None:
-        reply, = await self._raw({"request_id": 1, "command": "list"})
-        self.assertEqual(reply, {"response_id": 1, "response": "error",
-                                 "error": "ping must be the first command"})
+    @staticmethod
+    def _request(request_id, method: str, **params) -> dict:
+        return {"jsonrpc": "2.0", "id": request_id, "method": method,
+                "params": params}
+
+    async def test_the_methods_that_need_the_party_need_a_ping(self) -> None:
+        replies = await self._raw(
+            self._request(1, "call.stop", call_id=ENDED_CALL_ID),
+            self._request(2, "call.list"))
+        self.assertEqual(replies[0], {"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32001, "message": "call.stop needs a ping first"}})
+        self.assertIn("result", replies[1])
 
     async def test_ping_fixes_the_party_of_the_connection(self) -> None:
-        first, second = await self._raw(
-            {"request_id": 1, "command": "ping", "client": "user"},
-            {"request_id": 2, "command": "ping", "client": "claude"})
-        self.assertEqual(first["response"], "ok")
-        self.assertIn("version", first)
-        self.assertEqual(second["error"], 'client is already "user"')
+        first, again, second = await self._raw(
+            self._request(1, "ping", client="user"),
+            self._request(2, "ping", client="user"),
+            self._request(3, "ping", client="claude"))
+        self.assertEqual(first["result"]["protocol"], PROTOCOL_VERSION)
+        self.assertIn("version", first["result"])
+        self.assertIn("result", again)
+        self.assertEqual(second["error"], {"code": -32002, "message":
+                                           'client is already "user"'})
 
-    async def test_a_request_without_request_id_is_refused(self) -> None:
-        reply, = await self._raw({"command": "ping", "client": "user"})
-        self.assertEqual(reply, {"response_id": None, "response": "error",
-                                 "error": "request_id is required"})
+    async def test_the_envelope_is_checked(self) -> None:
+        for request, error in (
+                (b"{", (None, -32700, "the request is not JSON")),
+                ([self._request(1, "ping", client="user")],
+                 (None, -32600, "the daemon does not serve batches")),
+                ({"id": 1, "method": "ping"},
+                 (None, -32600, "the request is not a JSON-RPC 2.0 request")),
+                (self._request("1", "ping", client="user"),
+                 (None, -32600, "id must be an integer")),
+                (self._request(True, "ping", client="user"),
+                 (None, -32600, "id must be an integer")),
+                ({"jsonrpc": "2.0", "id": 1, "method": "ping",
+                  "params": ["user"]},
+                 (1, -32602, "params must be an object")),
+                (self._request(1, "dial"),
+                 (1, -32601, 'unknown method "dial"')),
+                (self._request(1, "ping"),
+                 (1, -32602, "client is required")),
+                (self._request(1, "ping", client="robot"),
+                 (1, -32602, 'unknown client "robot"')),
+                (self._request(1, "call.list", colour="blue"),
+                 (1, -32602, 'unknown field "colour"'))):
+            with self.subTest(request=request):
+                reply, = await self._raw(request)
+                request_id, code, message = error
+                self.assertEqual(reply, {"jsonrpc": "2.0", "id": request_id,
+                                         "error": {"code": code,
+                                                   "message": message}})
 
-    async def test_a_request_id_that_is_not_an_integer_is_refused(
-            self) -> None:
-        for request_id in ("1", 1.5, True):
-            with self.subTest(request_id=request_id):
-                reply, = await self._raw({"request_id": request_id,
-                                          "command": "ping",
-                                          "client": "user"})
-                self.assertEqual(reply["response_id"], None)
-                self.assertEqual(reply["error"],
-                                 "request_id must be an integer")
-
-    async def test_a_ping_without_client_is_refused(self) -> None:
-        reply, = await self._raw({"request_id": 1, "command": "ping"})
-        self.assertEqual(reply["error"], "client is required")
-
-    async def test_an_unknown_client_is_refused(self) -> None:
+    async def test_a_request_without_id_gets_no_reply(self) -> None:
+        # The reply to the ping is the first message, so the notification
+        # before the ping got none.
         reply, = await self._raw(
-            {"request_id": 1, "command": "ping", "client": "robot"})
-        self.assertEqual(reply["error"], 'unknown client "robot"')
+            {"jsonrpc": "2.0", "method": "call.list", "params": {}},
+            self._request(1, "ping", client="user"), count=1)
+        self.assertEqual(reply["id"], 1)
 
-    async def test_unknown_commands_and_fields_are_refused(self) -> None:
-        async with self._client() as client:
-            with self.assertRaisesRegex(ControlError, 'unknown command "dial"'):
-                await client.request("dial")
-            with self.assertRaisesRegex(ControlError,
-                                        'unknown field "colour"'):
-                await client.request("list", colour="blue")
+    async def test_the_discover_methods_return_the_documents(self) -> None:
+        requests, events = await self._raw(
+            self._request(1, "rpc.discover"),
+            self._request(2, "events.discover"))
+        self.assertEqual(requests["result"]["info"]["title"],
+                         "voice-agent daemon: requests")
+        self.assertIn("call.started", [method["name"] for method
+                                       in events["result"]["methods"]])
 
     async def test_list_summarises_an_ended_call_from_the_log(self) -> None:
         async with self._client() as client:
-            reply = await client.request("list")
+            reply = await client.request("call.list")
         entry, = reply["call"]
         self.assertEqual(entry["call_id"], ENDED_CALL_ID)
         self.assertEqual(entry["to"], "simulated:")
@@ -439,38 +540,57 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                       client.subscribe(ENDED_CALL_ID, seq_pos=4)]
         self.assertEqual([event["seq"] for event in events], [5, 6, 7])
 
-    async def test_wait_for_event_filters_and_reports_the_scan(self) -> None:
+    async def test_get_filters_the_logged_events(self) -> None:
         async with self._client() as client:
-            reply = await client.request("wait_for_event",
-                                         call_id=ENDED_CALL_ID, seq_pos=0,
-                                         event=["call.stopped"], timeout_s=0)
+            reply = await client.request("call.get", call_id=ENDED_CALL_ID,
+                                         event={"call.stopped": {}})
+            summary = await client.request("call.get", call_id=ENDED_CALL_ID,
+                                           seq_pos=5, event={})
+            after = await client.request("call.get", call_id=ENDED_CALL_ID,
+                                         seq_pos=5)
         self.assertEqual([event["code"] for event in reply["event"]],
                          ["goal_result.completed"])
         self.assertEqual(reply["seq_pos"], 7)
+        self.assertEqual(reply["call"]["call_id"], ENDED_CALL_ID)
+        self.assertEqual(summary["event"], [])
+        self.assertEqual([event["seq"] for event in after["event"]], [6, 7])
 
-    async def test_wait_for_event_checks_its_fields(self) -> None:
+    async def test_get_refuses_the_events_that_are_not_logged(self) -> None:
         async with self._client() as client:
             with self.assertRaisesRegex(ControlError,
-                                        'unknown event type "ringing"'):
-                await client.request("wait_for_event", call_id=ENDED_CALL_ID,
-                                     seq_pos=0, event=["ringing"])
-            with self.assertRaisesRegex(ControlError,
-                                        "seq_pos is required"):
-                await client.request("wait_for_event", call_id=ENDED_CALL_ID)
+                                        "audio.levels events are not logged"):
+                await client.request("call.get", call_id=ENDED_CALL_ID,
+                                     event={"audio.levels": {}})
 
     async def test_an_ended_call_cannot_be_steered(self) -> None:
         async with self._client() as client:
-            for command, fields in (("stop", {}), ("assist", {"text": "hi"})):
-                with self.assertRaisesRegex(
-                        ControlError, f'call "{ENDED_CALL_ID}" has ended'):
-                    await client.request(command, call_id=ENDED_CALL_ID,
-                                         **fields)
+            with self.assertRaises(ControlError) as raised:
+                await client.request("call.assist", call_id=ENDED_CALL_ID,
+                                     text="hi")
+            self.assertEqual(raised.exception.code, -32005)
+            # Stopping an ended call succeeds, with the seq of the
+            # call.stopped event.
+            reply = await client.request("call.stop", call_id=ENDED_CALL_ID)
+        self.assertEqual(reply, {"seq": 6})
 
     async def test_an_unknown_call_is_refused(self) -> None:
         async with self._client() as client:
-            with self.assertRaisesRegex(ControlError,
-                                        'unknown call "20990101T000000Z"'):
-                await client.request("stop", call_id="20990101T000000Z")
+            for method in ("call.stop", "call.get", "call.subscribe"):
+                with self.subTest(method=method):
+                    with self.assertRaises(ControlError) as raised:
+                        await client.request(method,
+                                             call_id="20990101T000000Z")
+                    self.assertEqual(raised.exception.code, -32003)
+
+    async def test_stop_ends_a_running_call_by_the_client(self) -> None:
+        call = await self._call_run()
+        async with self._client("user") as client:
+            reply = await client.request("call.stop", call_id=call.call_id,
+                                         reason="done")
+            stopped = call.events.backlog[reply["seq"] - 1]
+        self.assertEqual((stopped["by"], stopped["code"]),
+                         ("user", "client.requested"))
+        await call.closed.wait()
 
     async def test_start_refuses_a_bad_request_before_any_call(self) -> None:
         async with self._client() as client:
@@ -479,17 +599,22 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                      'unknown scheme "fax"'),
                     ({"to": "tel:+18005550100", "brief": {"goal": "x"}},
                      "SIP is not configured"),
+                    ({"to": "simulated:"}, "brief is required"),
                     ({"to": "simulated:", "brief": {}},
                      "brief.goal is required"),
                     ({"to": "simulated:", "brief": {"goal": "x"},
                       "audio": {"output_mode": "none"}},
-                     "audio.output_mode must include the agent"),
+                     "audio.output_mode must be agent"),
+                    ({"to": "simulated:", "brief": {"goal": "x"},
+                      "audio": {"output_mode": "agent+user"}},
+                     "audio.output_mode must be one of"),
                     ({"to": "local:", "brief": {"goal": "x"},
                       "audio": {"input_mode": "agent+user"}},
                      "a local: call takes audio.input_mode agent")):
-                with self.assertRaisesRegex(ControlError, error):
-                    await client.request("start", **fields)
-            calls = (await client.request("list"))["call"]
+                with self.subTest(error=error):
+                    with self.assertRaisesRegex(ControlError, error):
+                        await client.request("call.start", **fields)
+            calls = (await client.request("call.list"))["call"]
         self.assertEqual([entry["call_id"] for entry in calls],
                          [ENDED_CALL_ID])
 

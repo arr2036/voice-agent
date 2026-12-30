@@ -35,7 +35,7 @@ from .line import AbstractLine, LineContext, LineFailure, line_create
 from .operator_audio import OperatorAudio, duplex_create
 from .paths import call_log_path
 from .recordings import CallRecordings
-from .settings import (AudioSettings, CallSettings, RequestError,
+from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        audio_settings_update, brief_update, fields_check)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
 from .tools import KEYS_MAX, keys_check
@@ -247,13 +247,12 @@ class Call:
         if keys is not None and not keys_check(keys):
             raise RequestError(f"keys must be 1 to {KEYS_MAX} of "
                                f"{KEYS}")
-        if assist_id is not None and not any(
-                event["type"] == "assist.request"
-                and event["assist_id"] == assist_id
-                for event in self.events.backlog):
-            raise RequestError(f'unknown assist "{assist_id}"')
+        if assist_id is not None:
+            self._assist_id_check(assist_id)
         if text is not None and not isinstance(text, str):
             raise RequestError("text has the wrong type")
+        if text == "":
+            raise RequestError("text must not be empty")
         brief = brief_update(self.start.brief, request["brief"]) \
             if request.get("brief") is not None else None
         audio = audio_settings_update(self.start.settings.audio,
@@ -284,6 +283,20 @@ class Call:
         if debug is not None:
             self.conversation.debug_set(debug)
         return seq
+
+    def _assist_id_check(self, assist_id) -> None:
+        """Refuse an answer to an assist request that does not exist, or that
+        has an answer already."""
+        if not any(event["type"] == "assist.request"
+                   and event["assist_id"] == assist_id
+                   for event in self.events.backlog):
+            raise RequestError(f'unknown assist "{assist_id}"',
+                               ErrorCode.UNKNOWN_ASSIST)
+        if any(event["type"] == "assist.action"
+               and event["assist_id"] == assist_id
+               for event in self.events.backlog):
+            raise RequestError(f'assist "{assist_id}" is already answered',
+                               ErrorCode.UNKNOWN_ASSIST)
 
     def _assist_request(self, request: dict) -> None:
         """Number and publish an assist request of the agent, and bring the

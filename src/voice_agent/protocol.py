@@ -24,24 +24,41 @@ _LINE_LIMIT_BYTES = 4 * 1024 * 1024
 # The version of the messages that the daemon and its clients exchange.
 # Raise the version when a message changes so that a peer that is one
 # version behind would misread the message, such as a field that a client
-# needs and an older daemon leaves out. A daemon before the version sends
-# no `protocol` in the reply to `ping`, which a client reads as 0.
-PROTOCOL_VERSION = 1
+# needs and an older daemon leaves out. Protocol 2 is JSON-RPC 2.0. A daemon
+# of protocol 1 answers with `response_id` in place of `id`.
+PROTOCOL_VERSION = 2
 
 
 class ControlError(Exception):
-    """The daemon refused a request. The message is the daemon's error."""
+    """The daemon refused a request. The message is the daemon's error, and
+    `code` the JSON-RPC error code."""
+
+    def __init__(self, message: str, code: int | None = None) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 class DaemonAbsentError(ControlError):
     """No daemon listens on the control socket."""
 
 
+class _ProtocolOneError(ControlError):
+    """The daemon speaks protocol 1, which has no JSON-RPC."""
+
+
+def _event_from(method: str, params: dict) -> dict:
+    """Return the event of a notification in the form of the call log: the
+    method as `type`, without `call_id`."""
+    return {"type": method, **{name: value for name, value in params.items()
+                               if name != "call_id"}}
+
+
 class ControlClient:
     """One connection to the daemon, as one party: "user" or "claude".
 
-    `async with ControlClient("user") as client:` connects, and sends the
-    `ping` that the protocol requires first.
+    `async with ControlClient("user") as client:` connects, and sends a
+    `ping`. A daemon of an older protocol leaves `protocol` below
+    `PROTOCOL_VERSION`, and answers no request.
     """
 
     def __init__(self, party: str, socket_path: Path = SOCKET_PATH) -> None:
@@ -70,9 +87,13 @@ class ControlClient:
                 f"no daemon answers on {self._socket_path}, start the "
                 "daemon with voice-agent daemon") from error
         self._reader_task = asyncio.create_task(self._read_run())
-        reply = await self.request("ping", client=self._party)
+        try:
+            reply = await self.request("ping", client=self._party)
+        except _ProtocolOneError:
+            self.protocol = 1
+            return self
         self.version = reply["version"]
-        self.protocol = reply.get("protocol", 0)
+        self.protocol = reply["protocol"]
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -84,15 +105,7 @@ class ControlClient:
     async def _read_run(self) -> None:
         try:
             async for line in self._reader:
-                message = json.loads(line)
-                if "response_id" in message:
-                    future = self._replies.pop(message["response_id"], None)
-                    if future is not None and not future.done():
-                        future.set_result(message)
-                elif message.get("call_id") in self._streams:
-                    self._streams[message["call_id"]].put_nowait(message)
-                elif "call_id" in message and self._all_calls is not None:
-                    self._all_calls.put_nowait(message)
+                self._message_take(json.loads(line))
         finally:
             self.closed.set()
             # The daemon went away: every waiting request fails, and every
@@ -102,26 +115,59 @@ class ControlClient:
                     future.set_exception(ControlError(
                         "the daemon closed the connection"))
             for queue in self._streams.values():
-                queue.put_nowait({"end": True})
+                queue.put_nowait(None)
             if self._all_calls is not None:
-                self._all_calls.put_nowait({"closed": True})
+                self._all_calls.put_nowait(None)
 
-    async def request(self, command: str, **fields) -> dict:
-        """Send one request, and return the reply.
+    def _message_take(self, message: dict) -> None:
+        """Pass a reply to the request that waits for the reply, and a
+        notification to the stream of the call."""
+        if "response_id" in message:
+            for future in self._replies.values():
+                if not future.done():
+                    future.set_exception(_ProtocolOneError(
+                        "the daemon speaks protocol 1"))
+            return
+        if "id" in message:
+            future = self._replies.pop(message["id"], None)
+            if future is not None and not future.done():
+                future.set_result(message)
+            return
+        method, params = message["method"], message["params"]
+        call_id = params["call_id"]
+        if call_id in self._streams:
+            self._streams[call_id].put_nowait(
+                None if method == "subscription.ended"
+                else _event_from(method, params))
+        elif self._all_calls is not None:
+            match method:
+                case "call.deleted":
+                    self._all_calls.put_nowait({"call_id": call_id,
+                                                "deleted": True})
+                case "subscription.ended":
+                    pass
+                case _:
+                    self._all_calls.put_nowait(
+                        {"call_id": call_id,
+                         "event": _event_from(method, params)})
 
-        A reply with `response` "error" raises `ControlError`.
+    async def request(self, method: str, **params) -> dict:
+        """Send one request, and return the `result` of the reply.
+
+        An `error` reply raises `ControlError`.
         """
         request_id = next(self._request_ids)
         future = asyncio.get_running_loop().create_future()
         self._replies[request_id] = future
-        self._writer.write(json.dumps({"request_id": request_id,
-                                       "command": command, **fields}).encode()
-                           + b"\n")
+        self._writer.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                       "method": method, "params": params})
+                           .encode() + b"\n")
         await self._writer.drain()
         reply = await future
-        if reply["response"] == "error":
-            raise ControlError(reply["error"])
-        return reply
+        if "error" in reply:
+            raise ControlError(reply["error"]["message"],
+                               reply["error"]["code"])
+        return reply["result"]
 
     @contextlib.asynccontextmanager
     async def calls_follow(self, types: list[str] | None = None) \
@@ -129,57 +175,54 @@ class ControlClient:
         """Follow every call, from now on, while the context lasts.
 
         `async with client.calls_follow(types) as messages:` subscribes
-        before the body runs, so a `list` request in the body misses no
-        call. `messages` yields each stream message, which holds `call_id`,
-        and `event` or `end`, until the daemon closes the connection.
-        `types` keeps only the events of those types. A connection that
-        follows every call cannot also follow one call.
+        before the body runs, so a `call.list` request in the body misses no
+        call. `messages` yields `{"call_id", "event"}` for each event, in the
+        form of the call log, and `{"call_id", "deleted": True}` for each
+        deleted call, until the daemon closes the connection. `types` keeps
+        only the events of those types. A connection that follows every
+        call cannot also follow one call.
         """
         self._all_calls = asyncio.Queue()
         try:
-            await self.request("subscribe",
-                               **({} if types is None else {"event": types}))
+            await self.request("call.subscribe", **(
+                {} if types is None
+                else {"event": {kind: {} for kind in types}}))
             yield self._all_calls_read()
             if not self._writer.is_closing():
                 with contextlib.suppress(ControlError, ConnectionError):
-                    await self.request("unsubscribe")
+                    await self.request("call.unsubscribe")
         finally:
             self._all_calls = None
 
     async def _all_calls_read(self) -> AsyncIterator[dict]:
-        while True:
-            message = await self._all_calls.get()
-            if message.get("closed"):
-                return
+        while (message := await self._all_calls.get()) is not None:
             yield message
 
     async def subscribe(self, call_id: str, seq_pos: int = 0,
-                        levels: dict | None = None) -> AsyncIterator[dict]:
-        """Yield the events of a call, from the event after `seq_pos`, until
-        the daemon ends the stream.
+                        event: dict | None = None) -> AsyncIterator[dict]:
+        """Yield the events of a call, in the form of the call log, from the
+        event after `seq_pos`, until the daemon ends the subscription.
 
-        `levels`, such as `{}` for the defaults, asks for `levels` events.
-        Leaving the loop early sends `unsubscribe`.
+        `event` is the filter of `call.subscribe`. Without `event`, every
+        type arrives, `audio.levels` included. Leaving the loop early sends
+        `call.unsubscribe`.
         """
         queue: asyncio.Queue = asyncio.Queue()
         # The queue exists before the request goes out, so no event that
         # follows the reply can arrive before the queue.
         self._streams[call_id] = queue
-        fields = {"call_id": call_id, "seq_pos": seq_pos}
-        if levels is not None:
-            fields["levels"] = levels
+        params = {"call_id": call_id, "seq_pos": seq_pos}
+        if event is not None:
+            params["event"] = event
         is_subscribed = False
         try:
-            await self.request("subscribe", **fields)
+            await self.request("call.subscribe", **params)
             is_subscribed = True
-            while True:
-                message = await queue.get()
-                if message.get("end"):
-                    is_subscribed = False
-                    return
-                yield message["event"]
+            while (message := await queue.get()) is not None:
+                yield message
+            is_subscribed = False
         finally:
             if is_subscribed and not self._writer.is_closing():
                 with contextlib.suppress(ControlError, ConnectionError):
-                    await self.request("unsubscribe", call_id=call_id)
+                    await self.request("call.unsubscribe", call_id=call_id)
             self._streams.pop(call_id, None)

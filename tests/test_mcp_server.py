@@ -44,15 +44,14 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         async with create_connected_server_and_client_session(
                 mcp_server.server) as session:
             tools = {tool.name for tool in (await session.list_tools()).tools}
-        self.assertEqual(tools, {"start", "list", "wait_for_event", "assist",
-                                 "stop"})
+        self.assertEqual(tools, {"start", "list", "get", "assist", "stop"})
 
-    async def test_list_and_wait_for_event_read_an_ended_call(self) -> None:
+    async def test_list_and_get_read_an_ended_call(self) -> None:
         async with create_connected_server_and_client_session(
                 mcp_server.server) as session:
             listed = await session.call_tool("list", {})
-            waited = await session.call_tool("wait_for_event", {
-                "call_id": ENDED_CALL_ID, "seq_pos": 0, "timeout_s": 0,
+            waited = await session.call_tool("get", {
+                "call_id": ENDED_CALL_ID,
                 "event": ["assist.request", "call.stopped"]})
         # The tools return JSON text, which is what Claude reads.
         calls = json.loads(listed.content[0].text)["call"]
@@ -64,8 +63,9 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_refused_command_fails_the_tool_call(self) -> None:
         async with create_connected_server_and_client_session(
                 mcp_server.server) as session:
-            result = await session.call_tool("stop",
-                                             {"call_id": ENDED_CALL_ID})
+            result = await session.call_tool("assist",
+                                             {"call_id": ENDED_CALL_ID,
+                                              "text": "Hello"})
         self.assertTrue(result.isError)
         self.assertIn("has ended", result.content[0].text)
 

@@ -16,7 +16,7 @@ from rich.text import Text
 
 from voice_agent import attach
 from voice_agent.attach import (GAIN_STEP_DB, AttachApp, CallScreen,
-                                CallSelectScreen, DeleteScreen,
+                                CallSelectScreen,
                                 TranscriptLine, WaitScreen)
 from voice_agent.protocol import PROTOCOL_VERSION
 from voice_agent.settings import HEADSET_GAIN_DB_MAX
@@ -25,6 +25,7 @@ from voice_agent.newcall import (FactRow, NewCallScreen, redial_request,
                                  to_address)
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
+from voice_agent.deletescreen import DeleteScreen
 
 from test_daemon import ENDED_CALL, ENDED_CALL_ID, FakeCall, _serve
 

@@ -263,7 +263,8 @@ class NewCallScreen(Screen[str | None]):
     async def action_start(self) -> None:
         """Starts the call, and closes the form with the ID of the call."""
         try:
-            reply = await self.app.client.request("start", **self.request())
+            reply = await self.app.client.request("call.start",
+                                                  **self.request())
         except ControlError as error:
             self.notify(str(error), severity="error")
             return

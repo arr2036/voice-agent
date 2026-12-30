@@ -32,7 +32,7 @@ from .events import EventBus
 from .keypad import keys_audio, keys_tail
 from .rtp import (LINE_RATE, MediaAddress, RtpSession, sdp_answer_parse,
                   sdp_offer)
-from .settings import AudioSettings, RequestError
+from .settings import AudioSettings, ErrorCode, RequestError
 from .simulate import CallerLine, SimulatedSpeaker
 from .sip import SipAccount, SipCall, SipConnection, SipError
 from .speech import SPEAKING_RATE, SpeechEngine
@@ -284,7 +284,8 @@ class SipLine(AbstractLine):
             await self._stack.enter_async_context(self._connection)
         except OSError as error:
             raise RequestError(f"the SIP proxy {self._settings.proxy} is "
-                               f"unreachable: {error}") from error
+                               f"unreachable: {error}",
+                               ErrorCode.LINE_UNAVAILABLE) from error
         _, local_port = await self._rtp.open()
         self._stack.callback(self._rtp.close)
         public = await self._rtp.public_address_find(
@@ -439,7 +440,8 @@ def line_scheme_check(to: str, sip: SipSettings | None) -> str:
                            f"{', '.join(_LINE_CREATE)}")
     if _LINE_CREATE[scheme] is _sip_create and sip is None:
         raise RequestError("SIP is not configured, add a [sip] section to "
-                           "~/.config/voice-agent/config.ini")
+                           "~/.config/voice-agent/config.ini",
+                           ErrorCode.LINE_UNAVAILABLE)
     return scheme
 
 

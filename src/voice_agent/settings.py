@@ -8,11 +8,12 @@ message is the error that the client receives.
 
 import dataclasses
 from dataclasses import dataclass, field
+from enum import IntEnum
 
 from .brief import CallBrief
 
 INPUT_MODES = ("agent", "user", "agent+user")
-OUTPUT_MODES = ("agent", "user", "agent+user", "none")
+OUTPUT_MODES = ("agent", "user", "none")
 
 # Fields that would reopen the audio of this computer during a call.
 _AUDIO_FIXED = ("input_device", "output_device", "separate_streams")
@@ -22,8 +23,35 @@ HEADSET_GAIN_DB_MIN = -20.0
 HEADSET_GAIN_DB_MAX = 30.0
 
 
+class ErrorCode(IntEnum):
+    """The `code` of a JSON-RPC error, as `openrpc/requests.json` lists the
+    codes."""
+
+    PARSE_ERROR = -32700
+    INVALID_REQUEST = -32600
+    METHOD_NOT_FOUND = -32601
+    INVALID_PARAMS = -32602
+    INTERNAL_ERROR = -32603
+    PING_REQUIRED = -32001
+    CLIENT_ALREADY_SET = -32002
+    UNKNOWN_CALL = -32003
+    CALL_RUNNING = -32004
+    CALL_ENDED = -32005
+    AUDIO_BUSY = -32006
+    NOT_PERMITTED = -32007
+    LINE_UNAVAILABLE = -32008
+    ALREADY_SUBSCRIBED = -32009
+    UNKNOWN_ASSIST = -32011
+
+
 class RequestError(Exception):
-    """A request that the daemon refuses. The message is the error text."""
+    """A request that the daemon refuses. The message is the error text, and
+    `code` the JSON-RPC error code."""
+
+    def __init__(self, message: str,
+                 code: ErrorCode = ErrorCode.INVALID_PARAMS) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 @dataclass
@@ -49,7 +77,7 @@ class AudioSettings:
     @property
     def is_agent_speaking(self) -> bool:
         """Whether the other person may hear the agent."""
-        return "agent" in self.output_mode.split("+")
+        return self.output_mode == "agent"
 
 
 @dataclass
@@ -108,11 +136,6 @@ def audio_settings_update(audio: AudioSettings, fields: dict,
         raise RequestError(f"audio.headset_gain_db must be between "
                            f"{HEADSET_GAIN_DB_MIN:g} and "
                            f"{HEADSET_GAIN_DB_MAX:g}")
-    if fields.get("output_mode") == "agent+user":
-        # The line queues one voice, so two voices at once would need a
-        # mixer, which the daemon does not have yet.
-        raise RequestError("audio.output_mode agent+user is not supported "
-                           "yet")
     return dataclasses.replace(audio, **fields)
 
 

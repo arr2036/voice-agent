@@ -56,14 +56,15 @@ from pathlib import Path
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Footer, Input, Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.screen import Screen
+from textual.widgets import DataTable, Footer, Input, Static
 
 from .summary import CallSummary
 from .transcript import log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
+from .deletescreen import DeleteScreen
 from .newcall import NewCallScreen, redial_request
 from .settings import HEADSET_GAIN_DB_MAX, HEADSET_GAIN_DB_MIN
 from .paths import SOCKET_PATH
@@ -91,8 +92,9 @@ _AUDIO_KEYS = {"agent": {"ctrl+l": "listen_in", "ctrl+t": "take_over"},
 # of calls.
 _WRAP_WIDTH = 80
 
-# The calls that one request reads while Ctrl-D counts every ended call.
-_DELETE_PAGE = 200
+# The most calls that one `call.list` returns: the size of a page of the
+# list, and of each request while Ctrl-D counts every ended call.
+_PAGE_MAX = 100
 
 # The fewest calls that one page of the list loads, for a window that has
 # not been measured yet.
@@ -200,12 +202,13 @@ class CallSelectScreen(Screen):
         shows at once."""
         async with self._paging:
             table = self.query_one(DataTable)
-            fields = {"limit": max(table.size.height, _PAGE_MIN)}
+            fields = {"limit": min(max(table.size.height, _PAGE_MIN),
+                                   _PAGE_MAX)}
             if self._summaries:
                 # Running calls come on the first page, so the oldest row
                 # is the cursor for the ended calls older than every row.
                 fields["before"] = min(self._summaries)
-            reply = await self._client.request("list", **fields)
+            reply = await self._client.request("call.list", **fields)
             for entry in reply["call"]:
                 self._summaries[entry["call_id"]] = \
                     CallSummary.from_entry(entry)
@@ -341,49 +344,44 @@ class CallSelectScreen(Screen):
         if self.app.interrupt_press():
             return
         try:
-            await self.app.client.request("stop", call_id=self._selected(),
+            await self.app.client.request("call.stop",
+                                          call_id=self._selected(),
                                           reason="stopped from the terminal")
         except ControlError as error:
             self.notify(str(error), severity="error")
 
     async def action_call_retry(self) -> None:
         """Opens the form for a new call, filled from the selected call."""
-        call = await self._call_event()
+        call, _ = await self._call_events()
         if call is not None:
             self.app.push_screen(NewCallScreen(call), self.app.call_open)
 
     async def action_call_redial(self) -> None:
-        """Starts the selected call again, with the same details."""
-        call = await self._call_event()
-        if call is None:
-            return
-        try:
-            reply = await self.app.client.request(
-                "wait_for_event", call_id=self._selected(), seq_pos=0,
-                timeout_s=0, event=["audio.modify"])
-        except ControlError as error:
-            self.notify(str(error), severity="error")
-            return
-        audio = reply["event"][-1]["audio"] if reply["event"] \
-            else call["audio"]
-        await self.app.call_redial(call, audio)
+        """Starts the selected call again, with the same details, in the
+        audio modes that the call had last."""
+        call, audio = await self._call_events()
+        if call is not None:
+            await self.app.call_redial(call, audio)
 
-    async def _call_event(self) -> dict | None:
+    async def _call_events(self) -> tuple[dict | None, dict | None]:
+        """Return the `call.started` event of the selected call, and the
+        audio settings of the call at the end, or None for each."""
         call_id = self._selected()
         if call_id is None:
-            return None
+            return None, None
         try:
             reply = await self.app.client.request(
-                "wait_for_event", call_id=call_id, seq_pos=0, timeout_s=0,
-                event=["call.started"])
+                "call.get", call_id=call_id,
+                event={"call.started": {}, "audio.modify": {}})
         except ControlError as error:
             self.notify(str(error), severity="error")
-            return None
-        if not reply["event"]:
+            return None, None
+        events = reply["event"]
+        if not events or events[0]["type"] != "call.started":
             self.notify("The call has no details to start again from",
                         severity="warning")
-            return None
-        return reply["event"][0]
+            return None, None
+        return events[0], events[-1]["audio"]
 
     def action_calls_delete(self) -> None:
         """Asks before every ended call is deleted."""
@@ -394,9 +392,9 @@ class CallSelectScreen(Screen):
         # The list holds only the calls that fit the window, so the IDs of
         # every ended call come from the daemon, page by page.
         call_ids: list[str] = []
-        fields = {"limit": _DELETE_PAGE}
+        fields = {"limit": _PAGE_MAX}
         while True:
-            reply = await self._client.request("list", **fields)
+            reply = await self._client.request("call.list", **fields)
             call_ids += [entry["call_id"] for entry in reply["call"]
                          if entry["state"] == "ended"]
             if not reply["more"]:
@@ -418,53 +416,9 @@ class CallSelectScreen(Screen):
         # Each row goes when the daemon reports the deletion to every list.
         for call_id in call_ids:
             try:
-                await self.app.client.request("delete", call_id=call_id)
+                await self.app.client.request("call.delete", call_id=call_id)
             except ControlError as error:
                 self.notify(str(error), severity="error")
-
-
-class DeleteScreen(ModalScreen[bool]):
-    """Asks whether to delete calls. Delete has the focus, so that Delete
-    and then Enter deletes the calls, and Escape cancels."""
-
-    DEFAULT_CSS = """
-    DeleteScreen { align: center middle; }
-    DeleteScreen > Vertical { width: 64; height: auto; padding: 1 2;
-                              border: thick $error; background: $surface; }
-    DeleteScreen Horizontal { height: auto; margin-top: 1;
-                              align: right middle; }
-    DeleteScreen #question { width: 100%; }
-    DeleteScreen Button { margin-left: 2; }
-    """
-
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
-
-    def __init__(self, question: str) -> None:
-        self._question = question
-        super().__init__()
-
-    def compose(self) -> ComposeResult:
-        """Lays out the question, and the two buttons."""
-        with Vertical():
-            # A Label takes the width of the text and crops a long
-            # question, and a Static takes the width of the dialog and
-            # wraps the question.
-            yield Static(self._question, id="question")
-            with Horizontal():
-                yield Button("Cancel", id="cancel")
-                yield Button("Delete", id="delete", variant="error")
-
-    def on_mount(self) -> None:
-        """Puts the focus on Delete."""
-        self.query_one("#delete", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Answers with the button."""
-        self.dismiss(event.button.id == "delete")
-
-    def action_cancel(self) -> None:
-        """Answers no."""
-        self.dismiss(False)
 
 
 # A line of the guidance box that starts with this presses keys on the phone
@@ -577,8 +531,7 @@ class CallScreen(Screen):
         self.run_worker(self._follow(), exclusive=True)
 
     async def _follow(self) -> None:
-        async for event in self.app.client.subscribe(self.call_id,
-                                                     levels={}):
+        async for event in self.app.client.subscribe(self.call_id):
             self._event_show(event)
         self._line_add(TranscriptLine(Text("The stream ended.", "dim")))
 
@@ -783,10 +736,10 @@ class CallScreen(Screen):
         with `#keys`, such as `#keys 1`, presses keys on the phone keypad."""
         text = event.value.strip()
         if text.startswith(_KEYS_PREFIX):
-            await self._request("assist",
+            await self._request("call.assist",
                                 keys=text[len(_KEYS_PREFIX):].strip())
         elif text:
-            await self._request("assist", text=text)
+            await self._request("call.assist", text=text)
         event.input.clear()
 
     async def action_audio(self, _key: str, target: str) -> None:
@@ -795,13 +748,13 @@ class CallScreen(Screen):
         `_key` names the key of the binding, for `check_action`.
         """
         input_mode, output_mode = _AUDIO_MODES[target]
-        await self._request("assist", audio={"input_mode": input_mode,
+        await self._request("call.assist", audio={"input_mode": input_mode,
                                              "output_mode": output_mode})
 
     async def action_gain(self, step_db: float) -> None:
         """Raises or lowers the headset gain on the voice of the other person
         by `step_db`."""
-        await self._request("assist", audio={
+        await self._request("call.assist", audio={
             "headset_gain_db": self._audio["headset_gain_db"] + step_db})
 
     async def action_redial(self) -> None:
@@ -819,12 +772,12 @@ class CallScreen(Screen):
         """Stops the call, or quits on a second Ctrl-C."""
         if self.app.interrupt_press():
             return
-        await self._request("stop", reason="stopped from the terminal")
+        await self._request("call.stop", reason="stopped from the terminal")
 
     async def action_pause(self, output_mode: str) -> None:
         """Pauses the agent with `output_mode` `none`, or resumes the agent
         with `output_mode` `agent`."""
-        await self._request("assist", audio={"output_mode": output_mode})
+        await self._request("call.assist", audio={"output_mode": output_mode})
 
     def action_back(self) -> None:
         """Goes back to the list of calls. The call carries on."""
@@ -965,7 +918,7 @@ class AttachApp(App):
         """Starts the call of the `call` event again, in the modes of
         `audio`, and opens the new call."""
         try:
-            reply = await self.client.request("start",
+            reply = await self.client.request("call.start",
                                               **redial_request(call, audio))
         except ControlError as error:
             self.notify(str(error), severity="error")
