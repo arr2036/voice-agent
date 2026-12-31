@@ -65,6 +65,7 @@ from .transcript import audio_text, log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
+from .keypadwidget import Keypad
 from .newcall import NewCallScreen, redial_request
 from .validation import document
 from .paths import SOCKET_PATH
@@ -478,7 +479,13 @@ class TranscriptLine(Horizontal):
 
 
 class CallScreen(Screen):
-    """One call: the transcript, the meters, and the guidance box."""
+    """One call: the transcript, the meters, the keypad, and the guidance
+    box."""
+
+    DEFAULT_CSS = """
+    CallScreen #bottom { height: auto; }
+    CallScreen #meters { width: 1fr; }
+    """
 
     # The keys have priority over the guidance box, which takes the focus.
     BINDINGS = [
@@ -522,7 +529,10 @@ class CallScreen(Screen):
         guidance box."""
         yield Static(id="header")
         yield VerticalScroll(id="transcript")
-        yield Static(id="meters")
+        # The keypad sits in the bottom right, beside the meters.
+        with Horizontal(id="bottom"):
+            yield Static(id="meters")
+            yield Keypad()
         yield Input(placeholder="Guidance for the agent, or #keys 1 to press "
                                 "keys. Enter sends.")
         yield Footer()
@@ -667,8 +677,9 @@ class CallScreen(Screen):
         self.playback_stop()
 
     def _controls_hide(self) -> None:
-        # An ended call takes no guidance, and cannot stop or pause.
+        # An ended call takes no guidance or keys, and cannot stop or pause.
         self.query_one(Input).display = False
+        self.query_one(Keypad).display = False
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -736,6 +747,10 @@ class CallScreen(Screen):
                                           **fields)
         except ControlError as error:
             self.notify(str(error), severity="error")
+
+    async def on_keypad_pressed(self, message: Keypad.Pressed) -> None:
+        """Presses the clicked key on the call."""
+        await self._request("call.assist", keys=message.key)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         """Sends the guidance in the box to the agent. A line that starts

@@ -26,6 +26,7 @@ from voice_agent.newcall import (FactRow, NewCallScreen, redial_request,
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 from voice_agent.deletescreen import DeleteScreen
+from voice_agent.keypadwidget import Keypad
 
 from test_daemon import ENDED_CALL, ENDED_CALL_ID, FakeCall, _serve
 
@@ -119,6 +120,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._screen_workers_wait(screen)
             await pilot.pause()
             self.assertFalse(screen.query_one(Input).display)
+            self.assertFalse(screen.query_one(Keypad).display)
             self.assertEqual(screen._levels, {"from_line": 0.0, "to_line": 0.0,
                                               "is_speech": False})
             self.assertFalse(screen.check_action("stop", ()))
@@ -127,6 +129,25 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, CallScreen)
+
+    async def test_a_click_on_the_keypad_presses_the_key(self) -> None:
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallScreen)
+            screen = app.screen
+            self.assertTrue(screen.query_one(Keypad).display)
+            key = next(key for key in screen.query(".key")
+                       if key.key == "5")
+            with unittest.mock.patch.object(
+                    screen, "_request",
+                    unittest.mock.AsyncMock()) as request:
+                await pilot.click(key)
+                await pilot.pause()
+            request.assert_awaited_once_with("call.assist", keys="5")
+        call.end()
+        await call.closed.wait()
 
     async def test_a_new_call_joins_the_list_by_itself(self) -> None:
         app = AttachApp(socket_path=self.socket_path)
