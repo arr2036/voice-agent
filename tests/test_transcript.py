@@ -167,8 +167,8 @@ class AudioChangeTextTest(unittest.TestCase):
                 (taken, listening,
                  "User handed the call back and kept listening"),
                 (taken, agent, "User handed the call back"),
-                (agent, paused, "Paused the call"),
-                (paused, agent, "Resumed the call"),
+                (agent, paused, "Call paused"),
+                (paused, agent, "Call resumed"),
                 (None, listening, "User began listening")):
             with self.subTest(text=text):
                 self.assertEqual(audio_change_text(before, after), text)

@@ -117,12 +117,12 @@ def audio_change_text(before: dict | None, after: dict) -> str:
     if new == old:
         return _audio_setting_text(before, after)
     if new == "paused":
-        return "Paused the call"
+        return "Call paused"
     if new == "take_over":
         return "User took over"
     if old == "paused":
-        return "Resumed the call" + (", and the user kept listening"
-                                     if new == "listen_in" else "")
+        return "Call resumed" + (", user listening" if new == "listen_in"
+                                 else "")
     return _AUDIO_CHANGES[(old, new)]
 
 
