@@ -1,9 +1,9 @@
 """A phone keypad for the call screen of the terminal interface.
 
-Each key is one line of text, so that the keypad takes four lines beside
-the level meters, where buttons with borders would take twelve. A click on
-a key posts `Keypad.Pressed`, and the call screen presses the key on the
-call.
+Each key is one line of text, so that the keypad takes nine lines beside
+the level meters, where buttons with borders of their own would take
+fifteen. A click on a key posts `Keypad.Pressed`, and the call screen
+presses the key on the call.
 """
 
 from textual.app import ComposeResult
@@ -30,10 +30,13 @@ class _Key(Static):
 class Keypad(Grid):
     """Twelve keys in four rows. A click on a key posts `Keypad.Pressed`."""
 
+    # Four rows of keys, a line between the rows, and a border: nine lines
+    # in all.
     DEFAULT_CSS = """
-    Keypad { grid-size: 3 4; grid-gutter: 0 1; width: 11; height: 4; }
-    Keypad .key { width: 3; height: 1; content-align: center middle;
-                  background: $boost; }
+    Keypad { grid-size: 3 4; grid-gutter: 1 1; width: 21; height: 9;
+             border: round $border; padding: 0 1; }
+    Keypad .key { width: 5; height: 1; content-align: center middle;
+                  background: $boost; text-style: bold; }
     Keypad .key:hover { background: $accent; }
     """
 
