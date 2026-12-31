@@ -67,12 +67,13 @@ def audio_text(audio: dict) -> str:
     is_user_hearing = "user" in audio["input_mode"]
     match audio["output_mode"]:
         case "none":
-            text = "paused" + (", you listen in" if is_user_hearing else "")
+            text = "the call is paused" + (", you are listening in"
+                                           if is_user_hearing else "")
         case "user":
-            text = "you took over"
+            text = "you have taken over"
         case _:
-            text = "you listen in" if is_user_hearing \
-                else "the agent runs the call"
+            text = "you are listening in" if is_user_hearing \
+                else "the agent is running the call"
     gain_db = audio.get("headset_gain_db")
     if is_user_hearing and gain_db is not None:
         text += f", level {gain_db:+g} dB"

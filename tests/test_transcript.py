@@ -133,12 +133,13 @@ class AudioTextTest(unittest.TestCase):
 
     def test_each_mode_names_who_has_the_call(self) -> None:
         for (input_mode, output_mode), text in (
-                (("agent", "agent"), "the agent runs the call"),
-                (("agent+user", "agent"), "you listen in, level +6 dB"),
-                (("agent+user", "user"), "you took over, level +6 dB"),
-                (("agent", "none"), "paused"),
+                (("agent", "agent"), "the agent is running the call"),
+                (("agent+user", "agent"),
+                 "you are listening in, level +6 dB"),
+                (("agent+user", "user"), "you have taken over, level +6 dB"),
+                (("agent", "none"), "the call is paused"),
                 (("agent+user", "none"),
-                 "paused, you listen in, level +6 dB")):
+                 "the call is paused, you are listening in, level +6 dB")):
             with self.subTest(modes=(input_mode, output_mode)):
                 self.assertEqual(audio_text({
                     "input_mode": input_mode, "output_mode": output_mode,
