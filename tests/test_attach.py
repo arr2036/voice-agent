@@ -186,12 +186,31 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(5):
                 while screen.query_one(Keypad).is_collecting:
                     await pilot.pause()
+            # The light of a key lasts until the test ends, so that the
+            # check of the light does not race the light.
             with unittest.mock.patch.object(
                     screen, "_request",
-                    unittest.mock.AsyncMock()) as request:
+                    unittest.mock.AsyncMock()) as request, \
+                    unittest.mock.patch("voice_agent.keypadwidget._FLASH_S",
+                                        60):
                 await self._keys_click(pilot, screen, "5")
                 await pilot.pause()
-            request.assert_awaited_once_with("call.assist", keys="5")
+                # A key lights up as the key is pressed.
+                five = next(key for key in screen.query(".key")
+                            if key.key == "5")
+                self.assertTrue(five.has_class("-pressed"))
+                # Away from the guidance box, a typed key goes to the
+                # keypad. In the guidance box, a typed key is text.
+                screen.set_focus(None)
+                await pilot.press("7")
+                await pilot.pause()
+                screen.query_one(Input).focus()
+                await pilot.press("8")
+                await pilot.pause()
+            self.assertEqual(request.await_args_list, [
+                unittest.mock.call("call.assist", keys="5"),
+                unittest.mock.call("call.assist", keys="7")])
+            self.assertEqual(screen.query_one(Input).value, "8")
         call.end()
         await call.closed.wait()
 

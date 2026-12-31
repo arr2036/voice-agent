@@ -12,6 +12,8 @@ posts `Keypad.Entered` with every key once no key follows for
 presses the keys when the call asks for them.
 """
 
+import functools
+
 from textual.app import ComposeResult
 from textual.containers import Grid
 from textual.message import Message
@@ -20,6 +22,9 @@ from textual.widgets import Static
 
 # The pause after the last key that ends the keys for the agent.
 KEYS_PAUSE_S = 2.0
+
+# How long a key stays lit after a press.
+_FLASH_S = 0.15
 
 # The keys of a phone keypad, row by row.
 _ROWS = ("123", "456", "789", "*0#")
@@ -36,6 +41,12 @@ class _Key(Static):
         """Presses the key."""
         self.parent.press(self.key)
 
+    def flash(self) -> None:
+        """Lights the key for a moment, to show the press."""
+        self.add_class("-pressed")
+        self.set_timer(_FLASH_S, functools.partial(self.remove_class,
+                                                   "-pressed"))
+
 
 class Keypad(Grid):
     """Twelve keys in four rows.
@@ -49,10 +60,11 @@ class Keypad(Grid):
     # in all.
     DEFAULT_CSS = """
     Keypad { grid-size: 3 4; grid-gutter: 1 1; width: 21; height: 9;
-             border: round $border; padding: 0 1; }
+             border: solid $border-blurred; padding: 0 1; }
     Keypad .key { width: 5; height: 1; content-align: center middle;
                   background: $boost; text-style: bold; }
-    Keypad .key:hover { background: $accent; }
+    Keypad .key:hover { background: $accent 50%; }
+    Keypad .key.-pressed { background: $accent; }
     """
 
     class Pressed(Message):
@@ -76,17 +88,23 @@ class Keypad(Grid):
         self._timer: Timer | None = None
         super().__init__()
 
-    def press(self, key: str) -> None:
+    def press(self, key: str) -> bool:
         """Press `key` at once, or collect `key` while the agent has the
-        call."""
+        call. Return whether the keypad took `key`: a hidden keypad, after
+        the call ends, takes no key."""
+        found = [child for child in self.query(_Key) if child.key == key]
+        if not found or not self.display:
+            return False
+        found[0].flash()
         if not self.is_collecting:
             self.post_message(Keypad.Pressed(key))
-            return
+            return True
         self._keys += key
         self.border_title = self._keys
         if self._timer is not None:
             self._timer.stop()
         self._timer = self.set_timer(KEYS_PAUSE_S, self._keys_end)
+        return True
 
     def _keys_end(self) -> None:
         keys, self._keys = self._keys, ""

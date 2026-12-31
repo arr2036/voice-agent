@@ -752,6 +752,13 @@ class CallScreen(Screen):
         except ControlError as error:
             self.notify(str(error), severity="error")
 
+    def on_key(self, event) -> None:
+        """Presses a key of the keypad typed while the guidance box does not
+        have the focus."""
+        if not isinstance(self.focused, Input) and event.character \
+                and self.query_one(Keypad).press(event.character):
+            event.stop()
+
     async def on_keypad_pressed(self, message: Keypad.Pressed) -> None:
         """Presses the clicked key on the call."""
         await self._request("call.assist", keys=message.key)
