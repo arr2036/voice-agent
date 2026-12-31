@@ -2,13 +2,17 @@
 
 `log_text()` turns an event into one line of the transcript, after the time
 since the call started, and returns None for an event that a person does not
-follow the call by. `meter_text()` draws one level meter. The JSON log of
-the call keeps every event, the debug events included.
+follow the call by. `TranscriptLine` shows one such line on the call screen,
+and plays the recording of the line. `meter_text()` draws one level meter.
+The JSON log of the call keeps every event, the debug events included.
 """
 
 import math
 
 from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Horizontal
+from textual.widgets import Static
 
 # The meters span FLOOR_DB to 0 dB full scale. Speech close to a microphone
 # peaks around -20 dB to -6 dB.
@@ -174,3 +178,45 @@ def log_text(event: dict, seconds: float,
     """
     line = event_text(event, audio_before)
     return Text.assemble(elapsed_text(seconds), line) if line else None
+
+
+class TranscriptLine(Horizontal):
+    """One line of the transcript. A line of something said plays the
+    recording of the line when clicked, and stops the recording when clicked
+    again. A red stop sign shows while the recording plays."""
+
+    # A Button draws three rows with a border, and crops the label on a line
+    # one row high, so the stop sign is plain text, and the click on the
+    # line stops the recording.
+    DEFAULT_CSS = """
+    TranscriptLine { height: auto; }
+    TranscriptLine .text { width: 1fr; }
+    TranscriptLine.-has-audio .text:hover { background: $boost; }
+    TranscriptLine .stop { display: none; width: 3; color: $error;
+                           text-style: bold; }
+    TranscriptLine.-playing .stop { display: block; }
+    TranscriptLine.-playing { background: $accent 30%; }
+    """
+
+    def __init__(self, text: Text, audio_path: str | None = None,
+                 seq: int | None = None) -> None:
+        self.audio_path = audio_path
+        # The `seq` of the event that the line shows.
+        self.seq = seq
+        self._text = text
+        super().__init__(classes="-has-audio" if audio_path else "")
+
+    def compose(self) -> ComposeResult:
+        """Lays out the text and the stop sign."""
+        yield Static(self._text, classes="text")
+        yield Static(" ■", classes="stop")
+
+    @property
+    def text(self) -> str:
+        """The plain text of the line."""
+        return self._text.plain
+
+    def on_click(self) -> None:
+        """Plays the recording of the line, or stops the recording."""
+        if self.audio_path is not None:
+            self.screen.playback_toggle(self)

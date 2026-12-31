@@ -162,9 +162,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                     while not request.await_count:
                         await pilot.pause(0.05)
             request.assert_awaited_once_with(
-                "call.assist", text="The user entered the keys 51 on the "
-                                    "keypad. Press the keys when the call "
-                                    "asks for them.")
+                "call.assist", text="The user typed 51 on the keypad. "
+                                    "Press the keys 51 now.")
             self.assertIsNone(keypad.border_title)
         call.end()
         await call.closed.wait()

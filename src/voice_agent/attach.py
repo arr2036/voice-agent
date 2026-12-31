@@ -61,7 +61,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from .summary import CallSummary
-from .transcript import audio_text, log_text, meter_text
+from .transcript import TranscriptLine, audio_text, log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
@@ -436,55 +436,14 @@ _KEYS_PREFIX = "#keys"
 PLAYER = ("afplay",)
 
 
-class TranscriptLine(Horizontal):
-    """One line of the transcript. A line of something said plays the
-    recording of the line when clicked, and stops the recording when clicked
-    again. A red stop sign shows while the recording plays."""
-
-    # A Button draws three rows with a border, and crops the label on a line
-    # one row high, so the stop sign is plain text, and the click on the
-    # line stops the recording.
-    DEFAULT_CSS = """
-    TranscriptLine { height: auto; }
-    TranscriptLine .text { width: 1fr; }
-    TranscriptLine.-has-audio .text:hover { background: $boost; }
-    TranscriptLine .stop { display: none; width: 3; color: $error;
-                           text-style: bold; }
-    TranscriptLine.-playing .stop { display: block; }
-    TranscriptLine.-playing { background: $accent 30%; }
-    """
-
-    def __init__(self, text: Text, audio_path: str | None = None,
-                 seq: int | None = None) -> None:
-        self.audio_path = audio_path
-        # The `seq` of the event that the line shows.
-        self.seq = seq
-        self._text = text
-        super().__init__(classes="-has-audio" if audio_path else "")
-
-    def compose(self) -> ComposeResult:
-        """Lays out the text and the stop sign."""
-        yield Static(self._text, classes="text")
-        yield Static(" ■", classes="stop")
-
-    @property
-    def text(self) -> str:
-        """The plain text of the line."""
-        return self._text.plain
-
-    def on_click(self) -> None:
-        """Plays the recording of the line, or stops the recording."""
-        if self.audio_path is not None:
-            self.screen.playback_toggle(self)
-
-
 class CallScreen(Screen):
     """One call: the transcript, the meters, the keypad, and the guidance
     box."""
 
     DEFAULT_CSS = """
     CallScreen #bottom { height: auto; }
-    CallScreen #meters { width: 1fr; }
+    CallScreen #meters { width: 1fr; height: 100%;
+                         content-align: left bottom; }
     """
 
     # The keys have priority over the guidance box, which takes the focus.
@@ -765,11 +724,11 @@ class CallScreen(Screen):
 
     async def on_keypad_entered(self, message: Keypad.Entered) -> None:
         """Passes the keys collected while the agent had the call to the
-        agent, which presses the keys when the call asks for them."""
+        agent, which presses the keys at once."""
         await self._request("call.assist",
-                            text=f"The user entered the keys {message.keys} "
-                                 "on the keypad. Press the keys when the "
-                                 "call asks for them.")
+                            text=f"The user typed {message.keys} on the "
+                                 f"keypad. Press the keys {message.keys} "
+                                 "now.")
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         """Sends the guidance in the box to the agent. A line that starts

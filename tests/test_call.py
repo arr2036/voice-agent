@@ -4,6 +4,7 @@ agent when the audio modes change."""
 import asyncio
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from voice_agent.brief import CallBrief
@@ -168,3 +169,10 @@ class HeadsetGainTest(unittest.IsolatedAsyncioTestCase):
                  if event["type"] == "line.keys"]
         self.assertEqual((keys["by"], keys["assist_seq"], keys["keys"]),
                          ("claude", seq, "12"))
+
+    async def test_unprompted_guidance_gets_a_reply_at_once(self) -> None:
+        with unittest.mock.patch.object(self.call.conversation,
+                                        "reply_request") as reply_request:
+            self.call.assist("user", {"assist_id": None,
+                                      "text": "Press the keys 51 now."})
+        reply_request.assert_called_once_with()

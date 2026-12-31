@@ -60,7 +60,7 @@ class Keypad(Grid):
     # in all.
     DEFAULT_CSS = """
     Keypad { grid-size: 3 4; grid-gutter: 1 1; width: 21; height: 9;
-             border: solid $border-blurred; padding: 0 1; }
+             border: solid $border; padding: 0 1; }
     Keypad .key { width: 5; height: 1; content-align: center middle;
                   background: $boost; text-style: bold; }
     Keypad .key:hover { background: $accent 50%; }

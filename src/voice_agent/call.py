@@ -260,9 +260,11 @@ class Call:
             self.conversation.instruct(text, by)
         if keys is not None:
             self.conversation.keys_press(keys, by, seq)
-        # The agent waits for the answer to an assist request, so the answer
-        # gets a reply at once, after any change of the audio modes.
-        want_reply = bool(text) and assist_id is not None
+        # Guidance gets a reply at once, after any change of the audio
+        # modes: the agent waits for the answer to an assist request, and
+        # unprompted guidance, such as keys to press, is for now, not for the
+        # next turn of the other person.
+        want_reply = bool(text)
         if audio is not None:
             self._audio_set(audio, by, seq, want_reply)
         elif want_reply:
