@@ -151,7 +151,8 @@ def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
         case "reply.latency":
             line = Text(_latency_text(event["latency_ms"]), "dim")
         case "call.state" if event["state"] == "listening.hold":
-            line = Text("On hold: hold music is playing", "bold magenta")
+            line = Text("Call put on hold: hold music started",
+                        "bold magenta")
         case "assist.action":
             # An assist without guidance changes settings, so the line names
             # what changed.
@@ -159,7 +160,7 @@ def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
                                                   "keys")
                                 if event.get(name) is not None)
             line = Text(f"Assist from {event['by']}: "
-                        f"{event['text'] or f'changes {changed}'}",
+                        f"{event['text'] or f'changed {changed}'}",
                         "bold yellow")
         case "audio.modify":
             line = Text(audio_change_text(audio_before, event["audio"]),

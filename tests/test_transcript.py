@@ -114,7 +114,7 @@ class AssistTextTest(unittest.TestCase):
                          "Assist from user: Be quick.")
         self.assertEqual(
             event_text({**base, "audio": {"output_mode": "none"}}).plain,
-            "Assist from user: changes audio")
+            "Assist from user: changed audio")
 
 
 class KeysTextTest(unittest.TestCase):
