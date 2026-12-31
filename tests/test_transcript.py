@@ -68,7 +68,7 @@ class EventTextTest(unittest.TestCase):
         line = event_text({"type": "reply.latency", "said_seq": 5, "latency_ms": {
             "first_sound": 1100, "turn": 30, "transcribe": 80, "wait": 0,
             "claude": 600, "speech": None, "keys": None}}).plain
-        self.assertEqual(line, "  first sound 1100 ms: turn 30 ms, "
+        self.assertEqual(line, "  spoke: first sound 1100 ms, turn 30 ms, "
                                "transcribe 80 ms, Claude 600 ms")
 
     def test_a_reply_of_keys_alone_has_no_first_sound(self) -> None:

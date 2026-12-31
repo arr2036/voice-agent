@@ -45,7 +45,8 @@ _SPEAKERS = {"other": ("Them:  ", "bold cyan"),
 
 
 # The steps of a reply.latency line, in order, by the label of each step.
-_LATENCY_STEPS = (("turn", "turn"), ("transcribe", "transcribe"),
+_LATENCY_STEPS = (("first sound", "first_sound"), ("turn", "turn"),
+                  ("transcribe", "transcribe"),
                   ("Claude", "claude"), ("speech", "speech"),
                   ("keys", "keys"))
 
@@ -58,7 +59,7 @@ def _latency_text(latency_ms: dict) -> str:
                       for label, name in _LATENCY_STEPS
                       if latency_ms[name] is not None)
     if latency_ms["first_sound"] is not None:
-        outcome = f"first sound {latency_ms['first_sound']} ms"
+        outcome = "spoke"
     elif latency_ms["keys"] is not None:
         outcome = "pressed keys"
     elif latency_ms["claude"] is not None:
