@@ -359,36 +359,33 @@ class CallSelectScreen(Screen):
 
     async def action_call_retry(self) -> None:
         """Opens the form for a new call, filled from the selected call."""
-        call, _ = await self._call_events()
+        call = await self._call_started()
         if call is not None:
             self.app.push_screen(NewCallScreen(call), self.app.call_open)
 
     async def action_call_redial(self) -> None:
-        """Starts the selected call again, with the same details, in the
-        audio modes that the call had last."""
-        call, audio = await self._call_events()
+        """Starts the selected call again, with the same details, with the
+        user listening as the user chose last."""
+        call = await self._call_started()
         if call is not None:
-            await self.app.call_redial(call, audio)
+            await self.app.call_redial(call)
 
-    async def _call_events(self) -> tuple[dict | None, dict | None]:
-        """Return the `call.started` event of the selected call, and the
-        audio settings of the call at the end, or None for each."""
+    async def _call_started(self) -> dict | None:
+        """Return the `call.started` event of the selected call, or None."""
         call_id = self._selected()
         if call_id is None:
-            return None, None
+            return None
         try:
             reply = await self.app.client.request(
-                "call.get", call_id=call_id,
-                event={"call.started": {}, "audio.modify": {}})
+                "call.get", call_id=call_id, event={"call.started": {}})
         except ControlError as error:
             self.notify(str(error), severity="error")
-            return None, None
-        events = reply["event"]
-        if not events or events[0]["type"] != "call.started":
+            return None
+        if not reply["event"]:
             self.notify("The call has no details to start again from",
                         severity="warning")
-            return None, None
-        return events[0], events[-1]["audio"]
+            return None
+        return reply["event"][0]
 
     def action_calls_delete(self) -> None:
         """Asks before every ended call is deleted."""
@@ -739,19 +736,22 @@ class CallScreen(KeyRoutingScreen):
         `_key` names the key of the binding, for `check_action`.
         """
         input_mode, output_mode = _AUDIO_MODES[target]
+        # The choice of the user carries over to the next redial.
+        self.app.audio_choice_set(is_listening=target != "agent")
         await self._request("call.assist", audio={"input_mode": input_mode,
                                              "output_mode": output_mode})
 
     async def action_gain(self, step_db: float) -> None:
         """Raises or lowers the headset gain on the voice of the other person
         by `step_db`."""
-        await self._request("call.assist", audio={
-            "headset_gain_db": self._audio["headset_gain_db"] + step_db})
+        gain_db = self._audio["headset_gain_db"] + step_db
+        self.app.audio_choice_set(headset_gain_db=gain_db)
+        await self._request("call.assist", audio={"headset_gain_db": gain_db})
 
     async def action_redial(self) -> None:
         """Starts this call again, with the same details."""
         if self._details:
-            await self.app.call_redial(self._details, self._audio)
+            await self.app.call_redial(self._details)
 
     def action_retry(self) -> None:
         """Opens the form for a new call, filled from this call."""
@@ -841,6 +841,11 @@ class AttachApp(App):
         self.socket_path = socket_path
 
         self.client: ControlClient = None
+        # The listening and the level that the user chose last, on any call,
+        # which a redial starts with: not listening, and the default level,
+        # until the user chooses.
+        self.is_listening = False
+        self.headset_gain_db: float | None = None
         # Set when attach exits to run again as the newer code on disk.
         self.is_restart = False
         self._interrupted_at = -float("inf")
@@ -907,12 +912,23 @@ class AttachApp(App):
                 await self._screens_reset(WaitScreen(reason))
                 await watch.changed()
 
-    async def call_redial(self, call: dict, audio: dict) -> None:
-        """Starts the call of the `call.started` event again, in the modes of
-        `audio`, and opens the new call."""
+    def audio_choice_set(self, is_listening: bool | None = None,
+                         headset_gain_db: float | None = None) -> None:
+        """Record the listening or the level that the user chose on a call,
+        for the next redial. A value of None keeps the earlier choice."""
+        if is_listening is not None:
+            self.is_listening = is_listening
+        if headset_gain_db is not None:
+            self.headset_gain_db = headset_gain_db
+
+    async def call_redial(self, call: dict) -> None:
+        """Starts the call of the `call.started` event again, with the
+        listening and the level that the user chose last, and opens the new
+        call."""
         try:
-            reply = await self.client.request("call.start",
-                                              **redial_request(call, audio))
+            reply = await self.client.request(
+                "call.start", **redial_request(call, self.is_listening,
+                                               self.headset_gain_db))
         except ControlError as error:
             self.notify(str(error), severity="error")
             return

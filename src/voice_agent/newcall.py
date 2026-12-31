@@ -120,22 +120,21 @@ def start_request(call: dict) -> dict:
             "debug": call["debug"]}
 
 
-def redial_request(call: dict, audio: dict) -> dict:
+def redial_request(call: dict, is_listening: bool,
+                   headset_gain_db: float | None) -> dict:
     """Return the fields of a `call.start` request that starts the call of the
-    `call.started` event again, as `start_request()` does, in the modes of `audio`.
+    `call.started` event again, as `start_request()` does.
 
-    `audio` is the `audio` field of the last `audio.modify` event of the call, or
-    the modes of the `call.started` event. A user who listened in, or who took the
-    call over, listens in to the new call. A call starts with the agent
-    hearing and speaking, so the agent takes part in both modes.
+    `is_listening` and `headset_gain_db` are the current choices of the
+    user, not the settings of the old call. A call starts with the agent
+    speaking, so a user who took the last call over listens in to the new
+    call. A gain of None leaves the default of the daemon.
     """
     request = start_request(call)
-    request["audio"] |= {
-        name: "agent+user" if "user" in audio[name].split("+") else "agent"
-        for name in ("input_mode", "output_mode")}
-    # A call that an older daemon logged has no headset gain.
-    if audio.get("headset_gain_db") is not None:
-        request["audio"]["headset_gain_db"] = audio["headset_gain_db"]
+    request["audio"] |= {"input_mode": "agent+user" if is_listening
+                         else "agent", "output_mode": "agent"}
+    if headset_gain_db is not None:
+        request["audio"]["headset_gain_db"] = headset_gain_db
     return request
 
 

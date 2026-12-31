@@ -312,25 +312,31 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         # so the new call starts with the defaults of the daemon.
         self.assertNotIn("input_mode", request["audio"])
 
-    def test_a_redial_keeps_the_user_listening(self) -> None:
+    def test_a_redial_starts_with_the_current_listening(self) -> None:
         call = ENDED_CALL[0]
-        cases = [
-            ({"input_mode": "agent+user", "output_mode": "agent+user"},
-             ("agent+user", "agent+user")),
-            # A call starts with the agent, so a take-over becomes listen-in.
-            ({"input_mode": "user", "output_mode": "user"},
-             ("agent+user", "agent+user")),
-            ({"input_mode": "agent", "output_mode": "none"},
-             ("agent", "agent")),
-        ]
-        for audio, modes in cases:
-            with self.subTest(audio=audio):
-                request = redial_request(call, audio | {
-                    "headset_gain_db": 6.0})
+        for is_listening, gain_db, input_mode in (
+                (True, 6.0, "agent+user"), (False, None, "agent")):
+            with self.subTest(is_listening=is_listening):
+                request = redial_request(call, is_listening, gain_db)
+                # A call starts with the agent speaking, whatever the old
+                # call ended with.
                 self.assertEqual((request["audio"]["input_mode"],
-                                  request["audio"]["output_mode"]), modes)
-                self.assertEqual(request["audio"]["headset_gain_db"], 6.0)
+                                  request["audio"]["output_mode"]),
+                                 (input_mode, "agent"))
+                self.assertEqual(request["audio"].get("headset_gain_db"),
+                                 gain_db)
                 self.assertEqual(request["brief"], start_request(call)["brief"])
+
+    def test_the_listening_choice_starts_off_and_follows_the_user(
+            self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        self.assertEqual((app.is_listening, app.headset_gain_db),
+                         (False, None))
+        app.audio_choice_set(is_listening=True)
+        app.audio_choice_set(headset_gain_db=6.0)
+        app.audio_choice_set(is_listening=False)
+        self.assertEqual((app.is_listening, app.headset_gain_db),
+                         (False, 6.0))
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")
