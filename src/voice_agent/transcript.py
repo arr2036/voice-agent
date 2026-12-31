@@ -64,7 +64,7 @@ def _latency_text(latency_ms: dict) -> str:
     elif latency_ms["claude"] is not None:
         outcome = "stayed silent"
     else:
-        outcome = "ended before Claude answered"
+        outcome = "interrupted before Claude answered"
     return f"  {outcome}: {steps}"
 
 

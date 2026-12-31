@@ -156,9 +156,11 @@ class DrainingSpeaker(FakeSpeaker):
 class FakeStream:
     """One streamed reply from Claude."""
 
-    def __init__(self, text: str, tool_use: SimpleNamespace | None) -> None:
+    def __init__(self, text: str, tool_use: SimpleNamespace | None,
+                 answer_gate: asyncio.Event | None = None) -> None:
         self._text = text
         self._tool_use = tool_use
+        self._answer_gate = answer_gate
 
     async def __aenter__(self) -> "FakeStream":
         return self
@@ -169,6 +171,8 @@ class FakeStream:
     @property
     async def text_stream(self):
         """Yield the reply in one piece."""
+        if self._answer_gate is not None:
+            await self._answer_gate.wait()
         yield self._text
 
     async def get_final_message(self) -> SimpleNamespace:
@@ -188,12 +192,14 @@ class FakeClient:
         self.tool_use: SimpleNamespace | None = None
         # Set at the first request.
         self.asked = asyncio.Event()
+        # Set by a test that holds the answer of Claude.
+        self.answer_gate: asyncio.Event | None = None
 
     def stream(self, **request) -> FakeStream:
         """Record the messages of the request, and start the reply."""
         self.requests.append(request["messages"])
         self.asked.set()
-        return FakeStream(self._text, self.tool_use)
+        return FakeStream(self._text, self.tool_use, self.answer_gate)
 
 
 def frames_make(pattern: list[tuple[bool, int]]):
@@ -439,6 +445,33 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(self.speech.turn_audio[-1]),
                                 (10 + PAUSE_FRAMES + 1 + 10)
                                 * VAD_FRAME_SAMPLES)
+        self.conversation.stop("user", "client.requested")
+        feed.end()
+        await run
+
+    async def test_speech_before_the_answer_keeps_the_words_of_the_turn(
+            self) -> None:
+        """The other person carries on after a pause long enough to end
+        the turn, while Claude has not answered yet."""
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        # 1. A turn ends, and Claude does not answer yet.
+        self.client.answer_gate = asyncio.Event()
+        self.speech.heard = "Your call is important to us."
+        await feed.feed([(True, 10), (False, PAUSE_FRAMES)])
+        await self.client.asked.wait()
+        await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
+        self.assertIs(self.conversation.state, CallState.SPEAKING)
+        # 2. More speech cuts off the reply before any of the reply plays.
+        await feed.feed([(True, INTERRUPT_FRAMES)])
+        self.assertIs(self.conversation.state, CallState.LISTENING)
+        self.assertEqual(self._said(),
+                         [("other", "Your call is important to us.")])
+        latency, = [event["latency_ms"] for event in self.events.backlog
+                    if event["type"] == "reply.latency"]
+        self.assertIsNone(latency["claude"])
+        self.client.answer_gate.set()
         self.conversation.stop("user", "client.requested")
         feed.end()
         await run

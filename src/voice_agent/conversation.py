@@ -714,6 +714,16 @@ class Conversation:
         # that a line plays as tones.
         if reply.keys is not None and is_finished:
             self._reply_keys_press(reply)
+        # The playback publishes the words of the turn once the reply has
+        # confirmed the words, which an interruption can come before. Words
+        # that the music check has not judged as music still belong in the
+        # transcript.
+        is_music_pending = reply.music is not None and (
+            not reply.music.done() or reply.music.result())
+        if reply.heard and not reply.heard_known.is_set() \
+                and not reply.is_prompted and not is_music_pending:
+            seq = self.said_publish("other", reply.heard)
+            self.fragment_write(seq, reply.audio, HEARING_RATE)
         self._finish(reply, interrupted=True)
         # The interruption is speech, and the turn starts with the preroll.
         preroll = self._interruption.preroll

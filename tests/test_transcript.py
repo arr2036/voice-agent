@@ -83,7 +83,7 @@ class EventTextTest(unittest.TestCase):
     def test_a_reply_without_sound_says_what_happened(self) -> None:
         for latency_ms, outcome in (
                 ({"claude": 565}, "stayed silent"),
-                ({"claude": None}, "ended before Claude answered")):
+                ({"claude": None}, "interrupted before Claude answered")):
             with self.subTest(outcome=outcome):
                 line = event_text({"type": "reply.latency", "said_seq": None,
                                    "latency_ms": {
