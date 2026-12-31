@@ -44,6 +44,23 @@ _SPEAKERS = {"other": ("Them:  ", "bold cyan"),
              "user": ("You:   ", "bold green")}
 
 
+# The steps of a reply.latency line, in order, by the label of each step.
+_LATENCY_STEPS = (("turn", "turn"), ("transcribe", "transcribe"),
+                  ("Claude", "claude"), ("speech", "speech"),
+                  ("keys", "keys"))
+
+
+def _latency_text(latency_ms: dict) -> str:
+    """Return the line of a reply.latency event. A step that did not happen,
+    such as speech in a reply that only presses keys, is left out."""
+    steps = ", ".join(f"{label} {latency_ms[name]} ms"
+                      for label, name in _LATENCY_STEPS
+                      if latency_ms[name] is not None)
+    if latency_ms["first_sound"] is None:
+        return f"  {steps}"
+    return f"  first sound {latency_ms['first_sound']} ms: {steps}"
+
+
 def audio_text(audio: dict) -> str:
     """Return who has the call under the audio settings `audio`, in words,
     with the gain on the other person while the user hears the call."""
@@ -131,15 +148,7 @@ def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
         case "line.interrupted":
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
         case "reply.latency":
-            ms = {key: "-" if value is None else f"{value} ms"
-                  for key, value in event["latency_ms"].items()}
-            keys = f", keys {ms['keys']}" \
-                if event["latency_ms"]["keys"] is not None else ""
-            line = Text(f"  first sound {ms['first_sound']}: "
-                        f"turn {ms['turn']}, "
-                        f"transcribe {ms['transcribe']}, "
-                        f"Claude {ms['claude']}, speech {ms['speech']}{keys}",
-                        "dim")
+            line = Text(_latency_text(event["latency_ms"]), "dim")
         case "call.state" if event["state"] == "listening.hold":
             line = Text("On hold: hold music is playing", "bold magenta")
         case "assist.action":

@@ -64,13 +64,20 @@ class EventTextTest(unittest.TestCase):
             line = event_text({"type": "line.said", "by": by, "text": "hi"})
             self.assertEqual(line.plain, f"{label}hi")
 
-    def test_a_missing_latency_step_shows_a_dash(self) -> None:
+    def test_a_missing_latency_step_is_left_out(self) -> None:
         line = event_text({"type": "reply.latency", "said_seq": 5, "latency_ms": {
             "first_sound": 1100, "turn": 30, "transcribe": 80, "wait": 0,
             "claude": 600, "speech": None, "keys": None}}).plain
-        self.assertIn("first sound 1100 ms", line)
-        self.assertIn("speech -", line)
-        self.assertIn("turn 30 ms, transcribe 80 ms, Claude 600 ms", line)
+        self.assertEqual(line, "  first sound 1100 ms: turn 30 ms, "
+                               "transcribe 80 ms, Claude 600 ms")
+
+    def test_a_reply_of_keys_alone_has_no_first_sound(self) -> None:
+        line = event_text({"type": "reply.latency", "said_seq": None,
+                           "latency_ms": {
+            "first_sound": None, "turn": 38, "transcribe": 137, "wait": 0,
+            "claude": 1662, "speech": None, "keys": 1903}}).plain
+        self.assertEqual(line, "  turn 38 ms, transcribe 137 ms, "
+                               "Claude 1662 ms, keys 1903 ms")
 
     def test_state_and_debug_events_have_no_line(self) -> None:
         self.assertIsNone(event_text({"type": "call.state", "state": "speaking"}))
