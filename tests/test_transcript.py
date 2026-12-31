@@ -76,8 +76,22 @@ class EventTextTest(unittest.TestCase):
                            "latency_ms": {
             "first_sound": None, "turn": 38, "transcribe": 137, "wait": 0,
             "claude": 1662, "speech": None, "keys": 1903}}).plain
-        self.assertEqual(line, "  turn 38 ms, transcribe 137 ms, "
-                               "Claude 1662 ms, keys 1903 ms")
+        self.assertEqual(line, "  pressed keys: turn 38 ms, "
+                               "transcribe 137 ms, Claude 1662 ms, "
+                               "keys 1903 ms")
+
+    def test_a_reply_without_sound_says_what_happened(self) -> None:
+        for latency_ms, outcome in (
+                ({"claude": 565}, "stayed silent"),
+                ({"claude": None}, "ended before Claude answered")):
+            with self.subTest(outcome=outcome):
+                line = event_text({"type": "reply.latency", "said_seq": None,
+                                   "latency_ms": {
+                    "first_sound": None, "turn": 9, "transcribe": 94,
+                    "wait": 0, "speech": None, "keys": None,
+                    **latency_ms}}).plain
+                self.assertTrue(line.startswith(f"  {outcome}: turn 9 ms"),
+                                line)
 
     def test_state_and_debug_events_have_no_line(self) -> None:
         self.assertIsNone(event_text({"type": "call.state", "state": "speaking"}))

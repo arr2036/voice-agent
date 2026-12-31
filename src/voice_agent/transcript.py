@@ -51,14 +51,21 @@ _LATENCY_STEPS = (("turn", "turn"), ("transcribe", "transcribe"),
 
 
 def _latency_text(latency_ms: dict) -> str:
-    """Return the line of a reply.latency event. A step that did not happen,
-    such as speech in a reply that only presses keys, is left out."""
+    """Return the line of a reply.latency event: what the reply did, then
+    the time of each step. A step that did not happen, such as speech in a
+    reply that only presses keys, is left out."""
     steps = ", ".join(f"{label} {latency_ms[name]} ms"
                       for label, name in _LATENCY_STEPS
                       if latency_ms[name] is not None)
-    if latency_ms["first_sound"] is None:
-        return f"  {steps}"
-    return f"  first sound {latency_ms['first_sound']} ms: {steps}"
+    if latency_ms["first_sound"] is not None:
+        outcome = f"first sound {latency_ms['first_sound']} ms"
+    elif latency_ms["keys"] is not None:
+        outcome = "pressed keys"
+    elif latency_ms["claude"] is not None:
+        outcome = "stayed silent"
+    else:
+        outcome = "ended before Claude answered"
+    return f"  {outcome}: {steps}"
 
 
 def audio_text(audio: dict) -> str:
