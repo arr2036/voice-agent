@@ -87,12 +87,47 @@ class CallEndTest(unittest.IsolatedAsyncioTestCase):
                          [("other", "call.hung_up")])
 
 
+class ListenInStartTest(unittest.IsolatedAsyncioTestCase):
+    """A call that starts with the user listening in."""
+
+    async def test_the_user_hears_a_call_that_starts_listening_in(
+            self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        start = CallStart("simulated:", CallBrief(goal="Test"),
+                          CallSettings(audio=_modes("agent+user", "agent")),
+                          "user")
+        call = Call("20261229T180000Z", start,
+                    CallResources(None, None, Path(folder.name)))
+        operator = FakeOperator()
+        with call.events, \
+                unittest.mock.patch("voice_agent.call.OperatorAudio",
+                                    return_value=operator), \
+                unittest.mock.patch("voice_agent.call.duplex_create"):
+            call.conversation = Conversation(
+                FakeSpeech(), FakeClient("Hi.").stream, start.brief,
+                call.events, start.settings)
+            call.conversation.speaker = FakeSpeaker()
+            call.line = SilentLine()
+            run = asyncio.create_task(call.run())
+            call.line.hung_up.set()
+            await asyncio.wait_for(run, 5)
+            self.assertIs(call.operator, operator)
+            await call._operator_stack.aclose()
+
+
 class FakeOperator:
     """Records each gain that the call sets on the audio of the user."""
 
     def __init__(self) -> None:
         self.gains: list[float] = []
         self.audio: AudioSettings | None = None
+
+    async def __aenter__(self) -> "FakeOperator":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
 
     def gain_set(self, gain_db: float) -> None:
         """Record the gain."""

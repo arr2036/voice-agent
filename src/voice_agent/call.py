@@ -168,6 +168,11 @@ class Call:
                     # A stop while the line rang: the call is over.
                     return
                 raise
+        # A call can start with the user listening in, as a redial of a
+        # call that the user listened to does. A change of the modes joins
+        # the user later, so the start joins the user here, once the line
+        # carries audio.
+        await self._operator_update(self.start.settings.audio)
         agent = asyncio.create_task(self.conversation.run(self._frames()))
         other = asyncio.create_task(self.line.hang_up_wait())
         try:
