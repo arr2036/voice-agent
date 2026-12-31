@@ -9,9 +9,9 @@ shows no guidance box, and no keys that stop or pause the call.
 
 Keys on a call:
 
-- Enter sends the guidance in the box to the agent, as an `assist`. A line
-  that starts with `#keys`, such as `#keys 1`, presses keys on the phone
-  keypad instead.
+- Enter sends the guidance in the box to the agent, as a `call.assist`.
+- The keypad presses keys on the phone keypad, by click or by typing a
+  digit, `*`, or `#`.
 - Ctrl-L listens in: the user hears the call, and the agent talks. Ctrl-L
   again stops listening. On a call that the user has taken over, Ctrl-L
   hands the call back to the agent, and the user keeps listening.
@@ -428,10 +428,6 @@ class CallSelectScreen(Screen):
                 self.notify(str(error), severity="error")
 
 
-# A line of the guidance box that starts with this presses keys on the phone
-# keypad, as in "#keys 1".
-_KEYS_PREFIX = "#keys"
-
 # The program that plays a recording, on the default output of the Mac.
 PLAYER = ("afplay",)
 
@@ -494,8 +490,8 @@ class CallScreen(KeyRoutingScreen):
             yield Keypad()
         # A letter typed with nothing focused starts the text, which a
         # selection on focus would replace with the next letter.
-        yield Input(placeholder="Guidance for the agent, or #keys 1 to press "
-                                "keys. Enter sends.", select_on_focus=False)
+        yield Input(placeholder="Guidance for the agent. Enter sends.",
+                    select_on_focus=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -725,13 +721,9 @@ class CallScreen(KeyRoutingScreen):
                                  "now.")
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Sends the guidance in the box to the agent. A line that starts
-        with `#keys`, such as `#keys 1`, presses keys on the phone keypad."""
+        """Sends the guidance in the box to the agent."""
         text = event.value.strip()
-        if text.startswith(_KEYS_PREFIX):
-            await self._request("call.assist",
-                                keys=text[len(_KEYS_PREFIX):].strip())
-        elif text:
+        if text:
             await self._request("call.assist", text=text)
         event.input.clear()
 

@@ -114,7 +114,7 @@ Pass `--help` after a subcommand for the options of the subcommand.
 | Ctrl-R | Replay the recording of every line of the transcript, in order. Ctrl-R again stops the replay. |
 | Escape | Go back to the list of calls. |
 
-To press keys on the phone keypad, for example to answer an automated menu, type `#keys` and the keys in the guidance box, then press Enter. For example, type `#keys 1` to press 1. The agent also presses keys without help when an automated menu asks for a key.
+To press keys on the phone keypad, for example to answer an automated menu, click the keys of the keypad in the bottom right of a running call, or type a digit, `*`, or `#` while the guidance box does not have the focus. While you have the call, each key goes out at once. While the agent has the call, the keypad collects the keys, and passes the keys to the agent after 2 seconds without a key. The agent also presses keys without help when an automated menu asks for a key.
 
 Each shortcut shows only while the shortcut would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
 
