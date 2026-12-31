@@ -300,7 +300,7 @@ Fields:
 
 The state of the call changed.
 
-ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because hold music started and the music model has scored music within the last 60 seconds; the agent replies only when the music model scores a turn as speech. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event, after call.stopped. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.
+ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because the music model scored music, and no window of speech has followed within 60 seconds; the agent replies only when the music model scores a turn as speech, which ends the hold. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event, after call.stopped. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.
 
 Fields:
 

@@ -117,8 +117,13 @@ WINDOW_S = 3.0
 # music scores as speech, and goes to Claude.
 MUSIC_MIN = 0.25
 SPEECH_MAX = 0.2
-# The call counts as on hold for this long after the last window of music.
+# The call counts as on hold for this long after the last window of music,
+# unless a window of speech ends the hold first.
 HOLD_S = 60.0
+# A window that scores at least this for speech ends a hold at once: a
+# person, or an announcement, has taken over from the music. Windows of a
+# person score 0.8 or more, and windows of hold music at most 0.05.
+SPEECH_ENDS_HOLD = 0.5
 
 
 def is_music(music: float, speech: float) -> bool:
@@ -169,12 +174,14 @@ class HoldTracker:
         """Take the scores of a window, and pass any start or end of a hold
         to `on_change`.
 
-        Because the music model scores audio only at a pause, a hold ends at
-        the first window scored after `HOLD_S` without music, not at `HOLD_S`
-        itself.
+        A window of speech ends a hold at once. Because the music model
+        scores audio only at a pause, a hold without speech ends at the first
+        window scored after `HOLD_S` without music, not at `HOLD_S` itself.
         """
         if is_music(music, speech):
             self._music_at = self._clock()
+        elif speech >= SPEECH_ENDS_HOLD:
+            self._music_at = -math.inf
         if self.is_on_hold == self._is_held:
             return
         self._is_held = self.is_on_hold
