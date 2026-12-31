@@ -86,10 +86,10 @@ def _audio_setting_text(before: dict, after: dict) -> str:
     """Return the line for a change of a setting that leaves the same party
     with the call."""
     if after.get("headset_gain_db") != before.get("headset_gain_db"):
-        return f"Level set to {after['headset_gain_db']:+g} dB"
+        return f"Changed the level to {after['headset_gain_db']:+g} dB"
     if after.get("save") != before.get("save"):
-        return "Recording started" if after["save"] else "Recording stopped"
-    return "Audio settings changed"
+        return "Started recording" if after["save"] else "Stopped recording"
+    return "Changed audio"
 
 
 def audio_change_text(before: dict | None, after: dict) -> str:
@@ -100,12 +100,12 @@ def audio_change_text(before: dict | None, after: dict) -> str:
     if new == old:
         return _audio_setting_text(before, after)
     if new == "paused":
-        return "Call paused"
+        return "Paused the call"
     if new == "take_over":
         return "User took over"
     if old == "paused":
-        return "Call resumed" + (", user listening" if new == "listen_in"
-                                 else "")
+        return "Resumed the call" + (", and the user kept listening"
+                                     if new == "listen_in" else "")
     return _AUDIO_CHANGES[(old, new)]
 
 

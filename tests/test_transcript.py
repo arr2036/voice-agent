@@ -160,8 +160,8 @@ class AudioChangeTextTest(unittest.TestCase):
                 (taken, listening,
                  "User handed the call back and kept listening"),
                 (taken, agent, "User handed the call back"),
-                (agent, paused, "Call paused"),
-                (paused, agent, "Call resumed"),
+                (agent, paused, "Paused the call"),
+                (paused, agent, "Resumed the call"),
                 (None, listening, "User began listening")):
             with self.subTest(text=text):
                 self.assertEqual(audio_change_text(before, after), text)
@@ -170,7 +170,7 @@ class AudioChangeTextTest(unittest.TestCase):
         listening = self._audio("agent+user", "agent")
         self.assertEqual(audio_change_text(
             listening, self._audio("agent+user", "agent", gain_db=6.0)),
-            "Level set to +6 dB")
+            "Changed the level to +6 dB")
         self.assertEqual(audio_change_text(
             listening, self._audio("agent+user", "agent", save=True)),
-            "Recording started")
+            "Started recording")
