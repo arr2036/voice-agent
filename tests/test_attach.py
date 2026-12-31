@@ -146,6 +146,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             screen = app.screen
             keypad = screen.query_one(Keypad)
             self.assertTrue(keypad.display)
+            # Neither the guidance box nor the keypad has the focus at first.
+            self.assertNotIsInstance(screen.focused, (Input, Keypad))
             with unittest.mock.patch.object(
                     screen, "_request", unittest.mock.AsyncMock()) as request, \
                     unittest.mock.patch("voice_agent.keypadwidget."
@@ -198,18 +200,28 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 five = next(key for key in screen.query(".key")
                             if key.key == "5")
                 self.assertTrue(five.has_class("-pressed"))
-                # Away from the guidance box, a typed key goes to the
-                # keypad. In the guidance box, a typed key is text.
+                # With nothing focused, a typed digit goes to the keypad,
+                # which keeps the focus, and a letter then presses the key
+                # of the letter.
                 screen.set_focus(None)
-                await pilot.press("7")
+                await pilot.press("7", "a")
                 await pilot.pause()
-                screen.query_one(Input).focus()
-                await pilot.press("8")
+                self.assertIsInstance(screen.focused, Keypad)
+                # A click elsewhere takes the focus from the keypad, and a
+                # typed letter then goes to the guidance box, with the
+                # typing that follows.
+                await pilot.click("#transcript")
+                await pilot.pause()
+                self.assertNotIsInstance(screen.focused, Keypad)
+                screen.set_focus(None)
+                await pilot.press("h", "1")
                 await pilot.pause()
             self.assertEqual(request.await_args_list, [
                 unittest.mock.call("call.assist", keys="5"),
-                unittest.mock.call("call.assist", keys="7")])
-            self.assertEqual(screen.query_one(Input).value, "8")
+                unittest.mock.call("call.assist", keys="7"),
+                unittest.mock.call("call.assist", keys="2")])
+            self.assertIs(screen.focused, screen.query_one(Input))
+            self.assertEqual(screen.query_one(Input).value, "h1")
         call.end()
         await call.closed.wait()
 

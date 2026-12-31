@@ -65,7 +65,7 @@ from .transcript import TranscriptLine, audio_text, log_text, meter_text
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
-from .keypadwidget import Keypad
+from .keypadwidget import Keypad, KeyRoutingScreen
 from .newcall import NewCallScreen, redial_request
 from .validation import document
 from .paths import SOCKET_PATH
@@ -436,7 +436,7 @@ _KEYS_PREFIX = "#keys"
 PLAYER = ("afplay",)
 
 
-class CallScreen(Screen):
+class CallScreen(KeyRoutingScreen):
     """One call: the transcript, the meters, the keypad, and the guidance
     box."""
 
@@ -492,15 +492,16 @@ class CallScreen(Screen):
         with Horizontal(id="bottom"):
             yield Static(id="meters")
             yield Keypad()
+        # A letter typed with nothing focused starts the text, which a
+        # selection on focus would replace with the next letter.
         yield Input(placeholder="Guidance for the agent, or #keys 1 to press "
-                                "keys. Enter sends.")
+                                "keys. Enter sends.", select_on_focus=False)
         yield Footer()
 
     def on_mount(self) -> None:
         """Starts following the call."""
         self._header_show()
         self._meters_show()
-        self.query_one(Input).focus()
         # The worker belongs to the screen, so leaving the screen cancels
         # the worker, and the subscription ends.
         self.run_worker(self._follow(), exclusive=True)
@@ -576,7 +577,7 @@ class CallScreen(Screen):
         """Plays the recording of `line`, or stops the recording when
         `line` plays. Any other playback, a replay included, stops first."""
         is_playing = line is self._playing
-        self.playback_stop()
+        self._playback_stop()
         if is_playing:
             return
         # The recording of a piece of the agent exists once the piece has
@@ -589,12 +590,12 @@ class CallScreen(Screen):
 
     def action_replay(self) -> None:
         """Plays the recording of every line in order."""
-        self.playback_stop()
+        self._playback_stop()
         self._playback_run(self._replay())
 
     def action_replay_stop(self) -> None:
         """Stops the replay."""
-        self.playback_stop()
+        self._playback_stop()
 
     def _playback_run(self, playback) -> None:
         # One playback runs at a time, so a new playback stops the one
@@ -631,13 +632,13 @@ class CallScreen(Screen):
             self._playing = None
             self._player = None
 
-    def playback_stop(self) -> None:
+    def _playback_stop(self) -> None:
         """Stops the recording that plays, and the replay, if any."""
         self.workers.cancel_group(self, "playback")
 
     def on_unmount(self) -> None:
         """Stops the recording when the screen closes."""
-        self.playback_stop()
+        self._playback_stop()
 
     def _controls_hide(self) -> None:
         # An ended call takes no guidance or keys, and cannot stop or pause.
@@ -710,13 +711,6 @@ class CallScreen(Screen):
                                           **fields)
         except ControlError as error:
             self.notify(str(error), severity="error")
-
-    def on_key(self, event) -> None:
-        """Presses a key of the keypad typed while the guidance box does not
-        have the focus."""
-        if not isinstance(self.focused, Input) and event.character \
-                and self.query_one(Keypad).press(event.character):
-            event.stop()
 
     async def on_keypad_pressed(self, message: Keypad.Pressed) -> None:
         """Presses the clicked key on the call."""

@@ -17,14 +17,20 @@ import functools
 from textual.app import ComposeResult
 from textual.containers import Grid
 from textual.message import Message
+from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 # The pause after the last key that ends the keys for the agent.
 KEYS_PAUSE_S = 2.0
 
 # How long a key stays lit after a press.
 _FLASH_S = 0.15
+
+# The key of each letter on a phone keypad.
+_LETTER_KEYS = {letter: key for key, letters in (
+    ("2", "abc"), ("3", "def"), ("4", "ghi"), ("5", "jkl"), ("6", "mno"),
+    ("7", "pqrs"), ("8", "tuv"), ("9", "wxyz")) for letter in letters}
 
 # The keys of a phone keypad, row by row.
 _ROWS = ("123", "456", "789", "*0#")
@@ -53,14 +59,19 @@ class Keypad(Grid):
 
     `is_collecting` is set while the agent has the call: the keypad then
     collects the keys for `Keypad.Entered`, in place of `Keypad.Pressed`
-    for each key.
+    for each key. While the keypad has the focus, a typed digit, `*`, or `#`
+    presses the key, and a typed letter presses the key of the letter, as
+    on a phone.
     """
+
+    can_focus = True
 
     # Four rows of keys, a line between the rows, and a border: nine lines
     # in all.
     DEFAULT_CSS = """
     Keypad { grid-size: 3 4; grid-gutter: 1 1; width: 21; height: 9;
-             border: solid $border; padding: 0 1; }
+             border: solid $border-blurred; padding: 0 1; }
+    Keypad:focus { border: solid $border; }
     Keypad .key { width: 5; height: 1; content-align: center middle;
                   background: $boost; text-style: bold; }
     Keypad .key:hover { background: $accent 50%; }
@@ -112,8 +123,48 @@ class Keypad(Grid):
         self.border_title = None
         self.post_message(Keypad.Entered(keys))
 
+    def on_key(self, event) -> None:
+        """Presses the key of a typed digit, `*`, `#`, or letter."""
+        character = (event.character or "").lower()
+        if self.press(_LETTER_KEYS.get(character, character)):
+            event.stop()
+
     def compose(self) -> ComposeResult:
         """Lays out the keys."""
         for row in _ROWS:
             for key in row:
                 yield _Key(key)
+
+
+class KeyRoutingScreen(Screen):
+    """A screen with a guidance box and a keypad, neither of which has the
+    focus at first.
+
+    A digit, `*`, or `#` typed while neither has the focus goes to the
+    keypad, and a letter to the guidance box. The widget then keeps the
+    focus, and the typing that follows goes to the widget. A click anywhere
+    else takes the focus from both.
+    """
+
+    def on_key(self, event) -> None:
+        """Gives a key typed while neither the guidance box nor the keypad
+        has the focus to one of them."""
+        character = event.character or ""
+        if isinstance(self.focused, (Input, Keypad)) or not character:
+            return
+        keypad = self.query_one(Keypad)
+        if keypad.press(character):
+            keypad.focus()
+            event.stop()
+        elif character.isalpha():
+            box = self.query_one(Input)
+            box.focus()
+            box.insert_text_at_cursor(character)
+            event.stop()
+
+    def on_click(self, event) -> None:
+        """Takes the focus from the guidance box and the keypad on a click
+        anywhere else."""
+        if not any(isinstance(node, (Input, Keypad))
+                   for node in event.widget.ancestors_with_self):
+            self.set_focus(None)
