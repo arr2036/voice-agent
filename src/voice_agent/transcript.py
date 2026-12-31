@@ -134,11 +134,15 @@ def audio_change_text(before: dict | None, after: dict) -> str:
     return _AUDIO_CHANGES[(old, new)]
 
 
-def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
+def event_text(event: dict, audio_before: dict | None = None,
+               is_on_hold: bool = False) -> Text | None:
     """Return the log line for an event, or None for an event not shown.
 
     `audio_before` is the audio settings of the call before the event, which
     the line of an `audio.modify` event compares with the new settings.
+    `is_on_hold` is whether the call was on hold before the event. The call
+    stays on hold while the agent speaks during the hold, so only a change
+    of hold gets a line.
     """
     line = None
     match event["type"]:
@@ -157,8 +161,12 @@ def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
         case "reply.latency":
             line = Text(_latency_text(event["latency_ms"]), "dim")
-        case "call.state" if event["state"] == "listening.hold":
+        case "call.state" if event["state"] == "listening.hold" \
+                and not is_on_hold:
             line = Text("On hold: music started", "bold magenta")
+        case "call.state" if is_on_hold \
+                and event["state"] in ("listening.speech", "ended"):
+            line = Text("Off hold", "bold magenta")
         case "assist.action":
             # An assist without guidance changes settings, so the line names
             # what changed.
@@ -186,14 +194,14 @@ def elapsed_text(seconds: float) -> Text:
     return Text(f"{int(minutes):02d}:{seconds:06.3f} ", "dim")
 
 
-def log_text(event: dict, seconds: float,
-             audio_before: dict | None = None) -> Text | None:
+def log_text(event: dict, seconds: float, audio_before: dict | None = None,
+             is_on_hold: bool = False) -> Text | None:
     """Return the log line for an event, after the time since the call started.
 
     `Text.assemble` keeps the dim style of the time on the time. Adding two
     `Text` objects would give the whole line the style of the first.
     """
-    line = event_text(event, audio_before)
+    line = event_text(event, audio_before, is_on_hold)
     return Text.assemble(elapsed_text(seconds), line) if line else None
 
 

@@ -472,6 +472,7 @@ class CallScreen(KeyRoutingScreen):
         self._details: dict = {}
         self._state = "?"
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
+        self._is_on_hold = False
         self._started_at = None
         self._levels = {"from_line": 0.0, "to_line": 0.0, "is_speech": False}
         self._player: Process | None = None
@@ -510,7 +511,7 @@ class CallScreen(KeyRoutingScreen):
     def _event_show(self, event: dict) -> None:
         # The line of an audio.modify event names the change from the
         # settings before the event.
-        audio_before = self._audio
+        audio_before, is_on_hold = self._audio, self._is_on_hold
         match event["type"]:
             case "audio.levels":
                 self._levels = event
@@ -524,6 +525,11 @@ class CallScreen(KeyRoutingScreen):
                 self._started_at = time_parse(event["time"])
             case "call.state":
                 self._state = event["state"]
+                # The agent can speak during a hold, and the call stays on
+                # hold until the agent listens for speech again.
+                if self._state in ("listening.hold", "listening.speech",
+                                   "ended"):
+                    self._is_on_hold = self._state == "listening.hold"
                 if self._state == "ended":
                     self._controls_hide()
                     # No `audio.levels` event follows the end of a call, so the
@@ -549,7 +555,7 @@ class CallScreen(KeyRoutingScreen):
             return
         seconds = (time_parse(event["time"]) - self._started_at) \
             .total_seconds()
-        line = log_text(event, seconds, audio_before)
+        line = log_text(event, seconds, audio_before, is_on_hold)
         if line is not None:
             self._line_add(TranscriptLine(line, event.get("audio_path"),
                                           event.get("seq")))

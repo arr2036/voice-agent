@@ -196,3 +196,19 @@ class AudioChangeTextTest(unittest.TestCase):
         self.assertEqual(audio_change_text(
             listening, self._audio("agent+user", "agent", save=True)),
             "Started recording")
+
+
+class HoldTextTest(unittest.TestCase):
+    """Only a change of hold gets a line."""
+
+    def test_the_line_of_each_state(self) -> None:
+        for state, is_on_hold, text in (
+                ("listening.hold", False, "On hold: music started"),
+                ("listening.hold", True, None),
+                ("speaking", True, None),
+                ("listening.speech", True, "Off hold"),
+                ("listening.speech", False, None)):
+            with self.subTest(state=state, is_on_hold=is_on_hold):
+                line = event_text({"type": "call.state", "state": state},
+                                  is_on_hold=is_on_hold)
+                self.assertEqual(None if line is None else line.plain, text)
