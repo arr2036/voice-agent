@@ -490,7 +490,7 @@ class CallScreen(KeyRoutingScreen):
             yield Keypad()
         # A letter typed with nothing focused starts the text, which a
         # selection on focus would replace with the next letter.
-        yield Input(placeholder="Guidance for the agent. Enter sends.",
+        yield Input(placeholder="Guidance for the agent. Press ⏎ to send.",
                     select_on_focus=False)
         yield Footer()
 
