@@ -151,8 +151,7 @@ def event_text(event: dict, audio_before: dict | None = None) -> Text | None:
         case "reply.latency":
             line = Text(_latency_text(event["latency_ms"]), "dim")
         case "call.state" if event["state"] == "listening.hold":
-            line = Text("Call put on hold: hold music started",
-                        "bold magenta")
+            line = Text("On hold: music started", "bold magenta")
         case "assist.action":
             # An assist without guidance changes settings, so the line names
             # what changed.
