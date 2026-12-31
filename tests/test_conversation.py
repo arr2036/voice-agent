@@ -719,6 +719,30 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.frames, (10 + PAUSE_FRAMES) * VAD_FRAME_SAMPLES)
         self.assertEqual(turn.samplerate, HEARING_RATE)
 
+    async def test_dropped_music_names_a_recording_of_the_turn(
+            self) -> None:
+        self.settings.debug = True
+        self.settings.audio.save = True
+        recordings = CallRecordings(self.events.log_path.parent,
+                                    self.settings)
+        self.conversation.recordings = recordings
+        feed = FrameFeed()
+        run = asyncio.create_task(self.conversation.run(feed))
+        await feed.feed([(False, 1)])
+        self.conversation._speech_detector.hold.note(0.6, 0.02)
+        self.speech.music = (0.6, 0.02)
+        await self._turn_feed(feed, run, "Oh.")
+        self.conversation.stop("user", "client.requested")
+        feed.end()
+        await run
+        await recordings.wait()
+        dropped, = [event for event in self.events.backlog
+                    if event.get("code") == "music.dropped"]
+        self.assertEqual(dropped["detail"]["heard"], "Oh.")
+        path = Path(dropped["detail"]["audio_path"])
+        self.assertEqual(path, recordings.fragment_path(dropped["seq"]))
+        self.assertEqual(soundfile.info(path).samplerate, HEARING_RATE)
+
     async def test_a_call_without_recordings_names_no_recording(self) -> None:
         self.conversation.instruct("Say hello.", "user")
         self.conversation.reply_request()

@@ -209,7 +209,7 @@ class Reply:
         """
         if self.music is not None and await self.music:
             if self.heard:
-                self._conversation.debug("music.dropped", heard=self.heard)
+                self._conversation.music_drop(self.heard, self.audio)
             self.heard = ""
             return False
         self.heard_known.set()

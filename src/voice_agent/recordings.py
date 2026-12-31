@@ -153,8 +153,8 @@ class CallRecordings:
         return self.folder is not None and self._settings.audio.save
 
     def fragment_path(self, seq: int) -> Path | None:
-        """Return the path of the fragment of the `line.said` event `seq`, or None
-        while the call keeps no recordings."""
+        """Return the path of the fragment of the event `seq`, or None while
+        the call keeps no recordings."""
         if not self.is_kept:
             return None
         return self.folder / f"{seq}.flac"

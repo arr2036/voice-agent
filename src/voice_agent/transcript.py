@@ -158,6 +158,9 @@ def event_text(event: dict, audio_before: dict | None = None,
                 else "bold yellow"
             line = Text(f"Keys pressed by {event['by']}: {event['keys']}",
                         style)
+        case "debug.detail" if event["code"] == "music.dropped":
+            line = Text(f"Dropped as music: {event['detail']['heard']}",
+                        "dim magenta")
         case "line.interrupted":
             line = Text(f"(cut off after {event['played_ms']} ms)", "yellow")
         case "reply.latency":
@@ -187,6 +190,17 @@ def event_text(event: dict, audio_before: dict | None = None,
             line = Text(f"Error ({event['code']}): {event['reason']}",
                         "bold red")
     return line
+
+
+def audio_path_of(event: dict) -> str | None:
+    """Return the path of the recording that an event names, or None.
+
+    A `line.said` event names the recording in `audio_path`, and a
+    `music.dropped` debug event names the recording in `detail`.
+    """
+    if event["type"] == "debug.detail":
+        return event["detail"].get("audio_path")
+    return event.get("audio_path")
 
 
 def elapsed_text(seconds: float) -> Text:

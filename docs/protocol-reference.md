@@ -771,13 +771,14 @@ Speech recognition returned no words for a turn of audio_ms, so the agent does n
 | `detail` | object | yes |  |
 | `detail.audio_ms` | integer | yes | At least 0. |
 
-The 3 seconds before the pause were music, so the agent does not reply; heard holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music.
+The 3 seconds before the pause were music, so the agent does not reply; heard holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music. audio_path names calls/<call_id>/<seq>.flac, the dropped turn at 16 kHz, as for a turn of line.said; audio_path is null while audio.save is false.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `code` | `"music.dropped"` | yes |  |
 | `detail` | object | yes |  |
 | `detail.heard` | string | yes |  |
+| `detail.audio_path` | string or null | yes |  |
 
 The call is in a menu and the reply called keys_press or silence, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence, or while the call is on hold.
 

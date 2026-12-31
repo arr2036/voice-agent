@@ -4,7 +4,8 @@ import unittest
 
 from voice_agent.audio import LevelMeter
 from voice_agent.transcript import (FLOOR_DB, METER_WIDTH,
-                                    audio_change_text, audio_text,
+                                    audio_change_text, audio_path_of,
+                                    audio_text,
                                     elapsed_text, event_text, log_text,
                                     meter_text)
 
@@ -97,6 +98,16 @@ class EventTextTest(unittest.TestCase):
         self.assertIsNone(event_text({"type": "call.state", "state": "speaking"}))
         self.assertIsNone(event_text({"type": "debug.detail", "code": "speaker.gap",
                                       "detail": {}}))
+
+    def test_dropped_music_shows_the_words_and_names_the_recording(
+            self) -> None:
+        event = {"type": "debug.detail", "code": "music.dropped",
+                 "detail": {"heard": "Oh.", "audio_path": "/calls/x/7.flac"}}
+        self.assertEqual(event_text(event).plain, "Dropped as music: Oh.")
+        self.assertEqual(audio_path_of(event), "/calls/x/7.flac")
+        self.assertEqual(audio_path_of({"type": "line.said",
+                                        "audio_path": "/calls/x/8.flac"}),
+                         "/calls/x/8.flac")
 
 
 class ElapsedTextTest(unittest.TestCase):

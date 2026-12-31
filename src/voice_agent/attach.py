@@ -61,7 +61,8 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from .summary import CallSummary
-from .transcript import TranscriptLine, audio_text, log_text, meter_text
+from .transcript import (TranscriptLine, audio_path_of, audio_text, log_text,
+                         meter_text)
 from .events import time_parse
 from .folderwatch import FolderWatch
 from .deletescreen import DeleteScreen
@@ -554,7 +555,7 @@ class CallScreen(KeyRoutingScreen):
             .total_seconds()
         line = log_text(event, seconds, audio_before, is_on_hold)
         if line is not None:
-            self._line_add(TranscriptLine(line, event.get("audio_path"),
+            self._line_add(TranscriptLine(line, audio_path_of(event),
                                           event.get("seq")))
 
     def _line_add(self, line: TranscriptLine) -> None:

@@ -240,15 +240,17 @@ class Conversation:
 
 
 
-    def debug(self, code: str, **detail) -> None:
-        """Publish a `debug.detail` event, when the call has `debug` on."""
-        self.debug_publish("debug.detail", code=code, detail=detail)
+    def debug(self, code: str, **detail) -> int | None:
+        """Publish a `debug.detail` event, when the call has `debug` on, and
+        return the `seq` of the event, or None."""
+        return self.debug_publish("debug.detail", code=code, detail=detail)
 
-    def debug_publish(self, kind: str, **fields) -> None:
+    def debug_publish(self, kind: str, **fields) -> int | None:
         """Publish a debug event of type `kind`, such as `debug.music`, when
-        the call has `debug` on."""
-        if self._settings.debug:
-            self._events.publish(kind, **fields)
+        the call has `debug` on, and return the `seq` of the event, or None."""
+        if not self._settings.debug:
+            return None
+        return self._events.publish(kind, **fields)
 
     def debug_set(self, is_on: bool) -> None:
         """Turn the debug events of the call on or off.
@@ -446,8 +448,7 @@ class Conversation:
         loop = asyncio.get_running_loop()
         await reply.heard_known.wait()
         if reply.heard and not reply.is_prompted:
-            seq = self.said_publish("other", reply.heard)
-            self.fragment_write(seq, reply.audio, HEARING_RATE)
+            self.said_publish("other", reply.heard, reply.audio)
         is_cut = False
         item = await reply.chunks.get()
         while item is not None:
@@ -562,28 +563,47 @@ class Conversation:
         return self._events.publish("line.keys", by=by, assist_seq=assist_seq,
                                     keys=keys)
 
-    def said_publish(self, by: str, text: str) -> int:
+    def said_publish(self, by: str, text: str,
+                     heard_audio: np.ndarray | None = None) -> int:
         """Publish a `line.said` event, with the path of the recording of the
         event when the call keeps recordings, and return the `seq`.
 
-        Write the recording with `fragment_write`.
+        `heard_audio` is the audio of a heard turn, which the conversation
+        writes as the recording at once. The recording of a piece of the
+        agent is written when the piece ends, so a piece has no
+        `heard_audio`.
         """
         # `publish` runs without a pause, so the next `seq` is the `seq` of
         # this event.
         path = self.recordings.fragment_path(self._events.seq + 1)
-        return self._events.publish("line.said", by=by, text=text,
-                                    audio_path=None if path is None
-                                    else str(path))
+        seq = self._events.publish("line.said", by=by, text=text,
+                                   audio_path=None if path is None
+                                   else str(path))
+        if heard_audio is not None:
+            self._fragment_write(seq, heard_audio, HEARING_RATE)
+        return seq
 
-    def fragment_write(self, seq: int, audio: np.ndarray, rate: int) -> None:
-        """Write the recording of the `line.said` event `seq`, when the call keeps
-        recordings."""
+    def music_drop(self, heard: str, audio: np.ndarray) -> None:
+        """Publish the `music.dropped` debug event of a turn of music that
+        speech recognition made words from, and write the recording of the
+        turn, so that the user can hear what the music model dropped."""
+        # `publish` runs without a pause, so the next `seq` is the `seq` of
+        # the event.
+        path = self.recordings.fragment_path(self._events.seq + 1)
+        seq = self.debug("music.dropped", heard=heard,
+                         audio_path=None if path is None else str(path))
+        if seq is not None:
+            self._fragment_write(seq, audio, HEARING_RATE)
+
+    def _fragment_write(self, seq: int, audio: np.ndarray, rate: int) -> None:
+        """Write the recording of the event `seq`, a `line.said` or a
+        `music.dropped` event, when the call keeps recordings."""
         path = self.recordings.fragment_path(seq)
         if path is not None:
             self.recordings.write(path, audio, rate)
 
     def _piece_fragment_write(self, said_seq: int) -> None:
-        self.fragment_write(said_seq,
+        self._fragment_write(said_seq,
                             self.recordings.agent.piece_audio(said_seq),
                             SPEAKING_RATE)
 
@@ -722,8 +742,7 @@ class Conversation:
             not reply.music.done() or reply.music.result())
         if reply.heard and not reply.heard_known.is_set() \
                 and not reply.is_prompted and not is_music_pending:
-            seq = self.said_publish("other", reply.heard)
-            self.fragment_write(seq, reply.audio, HEARING_RATE)
+            self.said_publish("other", reply.heard, reply.audio)
         self._finish(reply, interrupted=True)
         # The interruption is speech, and the turn starts with the preroll.
         preroll = self._interruption.preroll

@@ -216,8 +216,7 @@ class Call:
             await self._operator_stack.aclose()
 
     def _user_said(self, text: str, audio: np.ndarray) -> None:
-        seq = self.conversation.said_publish("user", text)
-        self.conversation.fragment_write(seq, audio, HEARING_RATE)
+        self.conversation.said_publish("user", text, audio)
         self.conversation.notice(f"The user said to the other person: {text}")
 
     def _levels_publish(self) -> None:

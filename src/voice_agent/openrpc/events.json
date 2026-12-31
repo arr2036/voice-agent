@@ -1337,7 +1337,7 @@
               "code",
               "detail"
             ],
-            "description": "The 3 seconds before the pause were music, so the agent does not reply; heard holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music.",
+            "description": "The 3 seconds before the pause were music, so the agent does not reply; heard holds the words that speech recognition made from the music. While the call is on hold, the agent does not ask Claude for a reply to music. audio_path names calls/<call_id>/<seq>.flac, the dropped turn at 16 kHz, as for a turn of line.said; audio_path is null while audio.save is false.",
             "properties": {
               "code": {
                 "const": "music.dropped"
@@ -1346,11 +1346,18 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "heard"
+                  "heard",
+                  "audio_path"
                 ],
                 "properties": {
                   "heard": {
                     "type": "string"
+                  },
+                  "audio_path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }
