@@ -810,8 +810,10 @@ class AttachApp(App):
     # edge shows as a stray bar beside the field. A solid border uses box
     # line characters, which every font draws whole.
     CSS = """
+    /* The grey of an unfocused border shows in every terminal, as the
+       blurred border colour of the theme does not. */
     Input, TextArea, ToggleButton, SelectCurrent, SelectOverlay {
-        border: solid $border-blurred;
+        border: solid $foreground 30%;
     }
     Input:focus, TextArea:focus, ToggleButton:focus,
     Select:focus > SelectCurrent, SelectOverlay:focus {

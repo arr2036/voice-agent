@@ -158,14 +158,19 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 keypad.press("5")
                 keypad.press("1")
                 self.assertEqual(keypad.border_title, "51")
+                # Keys past the width of the border scroll off to the left.
+                for key in "23456789012345":
+                    keypad.press(key)
+                self.assertEqual(keypad.border_title, "…3456789012345")
                 request.assert_not_awaited()
                 # 2. After the pause, the keys go to the agent as guidance.
                 async with asyncio.timeout(5):
                     while not request.await_count:
                         await pilot.pause(0.05)
             request.assert_awaited_once_with(
-                "call.assist", text="The user typed 51 on the keypad. "
-                                    "Press the keys 51 now.")
+                "call.assist", text="The user typed 5123456789012345 on "
+                                    "the keypad. Press the keys "
+                                    "5123456789012345 now.")
             self.assertIsNone(keypad.border_title)
         call.end()
         await call.closed.wait()

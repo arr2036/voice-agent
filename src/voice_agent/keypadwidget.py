@@ -24,6 +24,10 @@ from textual.widgets import Input, Static
 # The pause after the last key that ends the keys for the agent.
 KEYS_PAUSE_S = 2.0
 
+# The most keys that the border shows. Older keys scroll off to the left,
+# behind an ellipsis.
+_TITLE_KEYS_MAX = 14
+
 # How long a key stays lit after a press.
 _FLASH_S = 0.15
 
@@ -70,7 +74,7 @@ class Keypad(Grid):
     # in all.
     DEFAULT_CSS = """
     Keypad { grid-size: 3 4; grid-gutter: 1 1; width: 21; height: 9;
-             border: solid $border-blurred; padding: 0 1; }
+             border: solid $foreground 30%; padding: 0 1; }
     Keypad:focus { border: solid $border; }
     Keypad .key { width: 5; height: 1; content-align: center middle;
                   background: $boost; text-style: bold; }
@@ -111,7 +115,8 @@ class Keypad(Grid):
             self.post_message(Keypad.Pressed(key))
             return True
         self._keys += key
-        self.border_title = self._keys
+        self.border_title = self._keys if len(self._keys) <= _TITLE_KEYS_MAX \
+            else "…" + self._keys[1 - _TITLE_KEYS_MAX:]
         if self._timer is not None:
             self._timer.stop()
         self._timer = self.set_timer(KEYS_PAUSE_S, self._keys_end)
