@@ -130,20 +130,66 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertNotIsInstance(app.screen, CallScreen)
 
-    async def test_a_click_on_the_keypad_presses_the_key(self) -> None:
+    @staticmethod
+    async def _keys_click(pilot, screen, keys: str) -> None:
+        for character in keys:
+            await pilot.click(next(key for key in screen.query(".key")
+                                   if key.key == character))
+
+    async def test_the_keypad_passes_keys_to_the_agent_after_a_pause(
+            self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
         app = AttachApp(call.call_id, socket_path=self.socket_path)
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
-            self.assertTrue(screen.query_one(Keypad).display)
-            key = next(key for key in screen.query(".key")
-                       if key.key == "5")
+            keypad = screen.query_one(Keypad)
+            self.assertTrue(keypad.display)
+            with unittest.mock.patch.object(
+                    screen, "_request", unittest.mock.AsyncMock()) as request, \
+                    unittest.mock.patch("voice_agent.keypadwidget."
+                                        "KEYS_PAUSE_S", 0.05):
+                # 1. While the agent has the call, the keys collect. Both
+                # keys go in without a pause in the event loop, so the timer
+                # that ends the keys cannot fire between them.
+                keypad.press("5")
+                keypad.press("1")
+                self.assertEqual(keypad.border_title, "51")
+                request.assert_not_awaited()
+                # 2. After the pause, the keys go to the agent as guidance.
+                async with asyncio.timeout(5):
+                    while not request.await_count:
+                        await pilot.pause(0.05)
+            request.assert_awaited_once_with(
+                "call.assist", text="The user entered the keys 51 on the "
+                                    "keypad. Press the keys when the call "
+                                    "asks for them.")
+            self.assertIsNone(keypad.border_title)
+        call.end()
+        await call.closed.wait()
+
+    async def test_the_keypad_presses_keys_while_the_user_has_the_call(
+            self) -> None:
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallScreen)
+            screen = app.screen
+            call.events.publish("audio.modify", by="user", assist_seq=None,
+                                audio={"input_mode": "agent+user",
+                                       "output_mode": "user",
+                                       "headset_gain_db": 0.0,
+                                       "mute_while_speaking": False,
+                                       "save": False})
+            async with asyncio.timeout(5):
+                while screen.query_one(Keypad).is_collecting:
+                    await pilot.pause()
             with unittest.mock.patch.object(
                     screen, "_request",
                     unittest.mock.AsyncMock()) as request:
-                await pilot.click(key)
+                await self._keys_click(pilot, screen, "5")
                 await pilot.pause()
             request.assert_awaited_once_with("call.assist", keys="5")
         call.end()

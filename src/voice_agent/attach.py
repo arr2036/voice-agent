@@ -584,6 +584,10 @@ class CallScreen(Screen):
                 for line in self.lines:
                     if line.seq in event["unplayed_said_seq"]:
                         line.remove()
+        # While the agent has the call, the keypad collects keys for the
+        # agent.
+        self.query_one(Keypad).is_collecting = \
+            self._audio["output_mode"] == "agent"
         self._header_show()
         if self._started_at is None:
             return
@@ -751,6 +755,14 @@ class CallScreen(Screen):
     async def on_keypad_pressed(self, message: Keypad.Pressed) -> None:
         """Presses the clicked key on the call."""
         await self._request("call.assist", keys=message.key)
+
+    async def on_keypad_entered(self, message: Keypad.Entered) -> None:
+        """Passes the keys collected while the agent had the call to the
+        agent, which presses the keys when the call asks for them."""
+        await self._request("call.assist",
+                            text=f"The user entered the keys {message.keys} "
+                                 "on the keypad. Press the keys when the "
+                                 "call asks for them.")
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         """Sends the guidance in the box to the agent. A line that starts
