@@ -727,6 +727,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                 {"type": "text", "text": "For billing, press 2."}]})
 
     async def test_keys_outside_the_keypad_are_not_pressed(self) -> None:
+        self.settings.debug = True
         speaker = FakeSpeaker()
         self.conversation.speaker = speaker
         self.client.tool_use = SimpleNamespace(
@@ -736,6 +737,23 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.reply_request()
         await self.conversation.playback_wait()
         self.assertEqual(speaker.keys, [])
+        # The tool result tells Claude why, so that Claude can press keys
+        # that the daemon accepts.
+        results = [block["content"]
+                   for message in self.conversation.request_for(
+                       "Hello", [])["messages"]
+                   if isinstance(message["content"], list)
+                   for block in message["content"]
+                   if block.get("type") == "tool_result"]
+        self.assertEqual(results, [
+            "The keys 1x were not pressed: press at most 32 keys at a time, "
+            "each a digit, *, #, or A to D."])
+        # The call log records the tool call as Claude sent the call.
+        tool, = [event["detail"] for event in self.events.backlog
+                 if event["type"] == "debug.detail"
+                 and event["code"] == "claude.tool"]
+        self.assertEqual((tool["name"], tool["input"]),
+                         ("keys_press", {"keys": "1x", "reason": "English"}))
 
 
     async def test_keys_go_out_when_the_menu_cuts_the_agent_off(

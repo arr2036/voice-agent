@@ -14,7 +14,8 @@ from .chunker import SpeechChunker, pause_after
 from .music import HoldTracker, is_music
 from .pronunciation import pronunciation_fix
 from .speech import HEARING_RATE, SPEAKING_RATE
-from .tools import ASSIST_MODES, CALL_END_CODES, MENU_TOOLS, keys_check
+from .tools import (ASSIST_MODES, CALL_END_CODES, KEYS_MAX, MENU_TOOLS,
+                    keys_check)
 
 # The user message of a prompted reply, which answers no turn of the other
 # person.
@@ -62,7 +63,8 @@ class Reply:
         # The keys that the agent presses after the words of the reply, and
         # whether the keys went out.
         self.keys: str | None = None
-        self.is_keys_pressed = False
+        # The result of the keys_press call, for the history.
+        self.keys_result = "The keys were not pressed."
         self.said_seq: int | None = None
         self.piece_seq: int | None = None
         self._previous_piece: str | None = None
@@ -224,6 +226,8 @@ class Reply:
             fields = block.input if isinstance(block.input, dict) else {}
             self.tool_uses.append({"type": "tool_use", "id": block.id,
                                    "name": block.name, "input": fields})
+            self._conversation.debug("claude.tool", name=block.name,
+                                     input=fields, at_ms=self._elapsed())
             reason = fields.get("reason")
             reason = reason if isinstance(reason, str) else ""
             match block.name:
@@ -237,6 +241,11 @@ class Reply:
                     keys = fields.get("keys")
                     if keys_check(keys):
                         self.keys = keys
+                    else:
+                        self.keys_result = (
+                            f"The keys {keys} were not pressed: press at "
+                            f"most {KEYS_MAX} keys at a time, each a digit, "
+                            "*, #, or A to D.")
                 case "assist_request":
                     mode = fields.get("mode")
                     needed = fields.get("needed")

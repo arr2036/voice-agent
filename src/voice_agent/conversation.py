@@ -554,7 +554,7 @@ class Conversation:
         # The result of the keys_press tool call tells the agent that the
         # keys went out, as an act of the agent, not as guidance.
         self._keys_send(reply.keys, "agent", None)
-        reply.is_keys_pressed = True
+        reply.keys_result = f"Pressed the keys {reply.keys}."
         reply.times.setdefault("keys", asyncio.get_running_loop().time())
 
     def _keys_send(self, keys: str, by: str, assist_seq: int | None) -> int:
@@ -638,8 +638,7 @@ class Conversation:
     def _tool_result_text(reply: Reply, name: str) -> str:
         match name:
             case "keys_press":
-                return f"Pressed the keys {reply.keys}." \
-                    if reply.is_keys_pressed else "The keys were not pressed."
+                return reply.keys_result
             case "silence":
                 return "You stayed silent."
             case "call_end":

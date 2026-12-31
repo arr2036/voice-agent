@@ -543,7 +543,7 @@ Fields:
 | `call_id` | [CallId](#callid) | yes |  |
 | `time` | [Time](#time) | yes |  |
 | `seq` | [Seq](#seq) | yes |  |
-| `code` | `speaker.gap`, `speaker.underflows`, `voice.chunk`, `voice.piece_start`, `claude.text`, `recognition.heard_nothing`, `music.dropped`, `menu.text_dropped`, `reply.dropped` | yes |  |
+| `code` | `speaker.gap`, `speaker.underflows`, `voice.chunk`, `voice.piece_start`, `claude.text`, `claude.tool`, `recognition.heard_nothing`, `music.dropped`, `menu.text_dropped`, `reply.dropped` | yes |  |
 | `detail` | object | yes |  |
 
 ### subscription.ended
@@ -751,6 +751,16 @@ A piece of text arrived from Claude, at_ms after the pause that started the repl
 | `code` | `"claude.text"` | yes |  |
 | `detail` | object | yes |  |
 | `detail.text` | string | yes |  |
+| `detail.at_ms` | integer | yes | At least 0. |
+
+Claude called a tool of the agent, at_ms after the pause that started the reply; input is the input of the tool call as Claude sent it, before the daemon checks the input.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `code` | `"claude.tool"` | yes |  |
+| `detail` | object | yes |  |
+| `detail.name` | string | yes |  |
+| `detail.input` | object | yes |  |
 | `detail.at_ms` | integer | yes | At least 0. |
 
 Speech recognition returned no words for a turn of audio_ms, so the agent does not reply to the turn.

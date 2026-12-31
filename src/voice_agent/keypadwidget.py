@@ -21,6 +21,8 @@ from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Input, Static
 
+from .tools import KEYS_MAX
+
 # The pause after the last key that ends the keys for the agent.
 KEYS_PAUSE_S = 2.0
 
@@ -115,6 +117,13 @@ class Keypad(Grid):
             self.post_message(Keypad.Pressed(key))
             return True
         self._keys += key
+        # One keys_press presses at most KEYS_MAX keys, so a full set of keys
+        # goes to the agent at once, and the next key starts a new set.
+        if len(self._keys) >= KEYS_MAX:
+            if self._timer is not None:
+                self._timer.stop()
+            self._keys_end()
+            return True
         self.border_title = self._keys if len(self._keys) <= _TITLE_KEYS_MAX \
             else "…" + self._keys[1 - _TITLE_KEYS_MAX:]
         if self._timer is not None:

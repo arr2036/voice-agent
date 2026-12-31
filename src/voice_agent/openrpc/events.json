@@ -998,6 +998,7 @@
               "voice.chunk",
               "voice.piece_start",
               "claude.text",
+              "claude.tool",
               "recognition.heard_nothing",
               "music.dropped",
               "menu.text_dropped",
@@ -1258,6 +1259,41 @@
                 "properties": {
                   "text": {
                     "type": "string"
+                  },
+                  "at_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "Claude called a tool of the agent, at_ms after the pause that started the reply; input is the input of the tool call as Claude sent it, before the daemon checks the input.",
+            "properties": {
+              "code": {
+                "const": "claude.tool"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "input",
+                  "at_ms"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object"
                   },
                   "at_ms": {
                     "type": "integer",
