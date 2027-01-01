@@ -70,7 +70,7 @@ The value of `-s` must match `keychain_service`, and the value of `-a` must matc
 | `domain` | The domain of your SIP account, as in `5551234567@sip.example.net`. | None, required |
 | `username` | The user name of your SIP account. | None, required |
 | `keychain_service` | The keychain item that holds the password. | `voice_agent_sip` |
-| `stun_server` | The Session Traversal Utilities for Network Address Translation (STUN) server, which tells the daemon the public address of the Mac, for the audio of a call. | `stun.l.google.com` |
+| `stun_server` | The Session Traversal Utilities for Network Address Translation (STUN) server. The STUN server tells the daemon the public address of the Mac, and the other side sends the audio of the call to the public address. The STUN server must answer requests in the format of RFC 3489. 'stun.cloudflare.com' does not answer requests in the format of RFC 3489. Without an answer, the daemon offers the local address of the Mac. On a network with a router, the audio of the other person can then fail to reach the Mac. | `stun.l.google.com` |
 | `stun_port` | The port of the STUN server. | 19302 |
 | `ring_timeout_s` | How long a call rings before the daemon gives up, in seconds. | 60 |
 | `keys_as_tones` | When `true`, the daemon plays keypad keys as tones in the audio of the call, instead of sending the keys as keypad events. Set `keys_as_tones` to `true` when the provider accepts keypad events but does not pass the events on, so that an automated menu does not hear the keys. | `false` |

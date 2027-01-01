@@ -6,12 +6,16 @@ A line is the audio path between the agent and the other person on a call.
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
 import numpy as np
 
+from .events import EventBus
 from .keypad import keys_audio
-from .speech import SPEAKING_RATE
+from .meter import LevelMeter
+from .pjsip_endpoint import PjsipEndpoint
+from .speech import SPEAKING_RATE, SpeechEngine
 
 # The `call.stopped` codes of a call that never connects that blame the
 # other side. Every other code blames the daemon. A `client.requested` from
@@ -119,3 +123,23 @@ class AbstractLine(ABC):
     def clear(self) -> None:
         """Stop playing, and drop the queued speech."""
         raise NotImplementedError()
+
+
+@dataclass(frozen=True)
+class LineContext:
+    """What a line takes from the call that the line belongs to.
+
+    `on_drained` runs when the queued speech has all played.
+    `debug_publish` publishes a debug event while the call has `debug` on.
+    With `is_audio_kept`, the line keeps the audio of the other person.
+    `sip` is None without a `[sip]` section in the configuration.
+    """
+
+    on_drained: Callable[[], None]
+    debug_publish: Callable[..., int | None]
+    meter: LevelMeter
+    speech: SpeechEngine
+    events: EventBus
+    is_audio_kept: bool
+    to: str
+    sip: PjsipEndpoint | None

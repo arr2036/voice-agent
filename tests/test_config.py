@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 from voice_agent.config import ConfigError, sip_settings_load
-from voice_agent.line import sip_target
 
 
 class ConfigTest(unittest.TestCase):
@@ -44,15 +43,3 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "port in"):
             self._load("[sip]\nproxy = p\ndomain = d\nusername = u\n"
                        "port = fifty\n")
-
-
-class SipTargetTest(unittest.TestCase):
-    """The INVITE target of each kind of URI."""
-
-    def test_a_number_dials_through_the_domain(self) -> None:
-        self.assertEqual(sip_target("tel:+18005550100", "sip.example.com"),
-                         "sip:18005550100@sip.example.com")
-
-    def test_a_sip_uri_goes_unchanged(self) -> None:
-        self.assertEqual(sip_target("sip:alice@example.com", "x"),
-                         "sip:alice@example.com")

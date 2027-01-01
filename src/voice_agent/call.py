@@ -29,12 +29,12 @@ from .audio_session import AudioSession
 from .brief import CallBrief
 from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
 from .events import EventBus
-from .config import SipSettings
 from .line import (AbstractLine, LineContext, LineFailure, LocalLine,
                    line_create)
 from .meter import LevelMeter
 from .operator_audio import OperatorAudio
 from .paths import call_log_path
+from .pjsip_endpoint import PjsipEndpoint
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_update)
@@ -53,7 +53,7 @@ class CallResources:
     speech: SpeechEngine
     client: object
     calls_path: Path
-    sip: SipSettings | None = None
+    sip: PjsipEndpoint | None = None
     # A name in `MODELS`.
     model: str = DEFAULT_MODEL
 

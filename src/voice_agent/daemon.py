@@ -35,6 +35,7 @@ from .line import line_scheme_check
 from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
 from .connection import ClientConnection
+from .pjsip_endpoint import PjsipEndpoint
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
@@ -446,16 +447,18 @@ async def _serve(args: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
     for number in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(number, stopping.set)
+    sip_settings = sip_settings_load()
     LOG.info("Loading the speech models")
     async with SpeechEngine(voice=args.voice,
                             openers=not args.no_openers) as speech, \
             anthropic.AsyncAnthropic(
             timeout=30.0,
             http_client=anthropic.DefaultAsyncHttpxClient(http2=True)) \
-            as client:
+            as client, \
+            (contextlib.nullcontext() if sip_settings is None
+             else PjsipEndpoint(sip_settings)) as sip:
         registry = CallRegistry(CallResources(speech, client, CALLS_PATH,
-                                              sip_settings_load(),
-                                              args.model),
+                                              sip, args.model),
                                 is_notified=not args.no_notify)
         await registry.trash_erase_left()
         connections: set[asyncio.Task] = set()
@@ -493,10 +496,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    # The RTP send threads need the GIL for each packet. Python hands the GIL
-    # to a waiting thread only every 5 ms by default, which let packets slip
-    # by up to 51 ms while the event loop was busy, and 1 ms keeps packets
-    # within 4 ms of their time.
+    # The media thread of PJSIP needs the GIL for each packet. Python hands
+    # the GIL to a waiting thread only every 5 ms by default, and each wait
+    # delays the packet.
     sys.setswitchinterval(0.001)
     asyncio.run(_serve(args))
     faulthandler.cancel_dump_traceback_later()

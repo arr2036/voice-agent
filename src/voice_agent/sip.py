@@ -21,17 +21,9 @@ import re
 import secrets
 from dataclasses import dataclass, field
 
-_CRLF = "\r\n"
+from .pjsip_line import FAILURE_CODES
 
-# Final responses that end an outbound call before the call connects, and
-# the `call.stopped` code of each. Any other failure is `call.dropped`. A
-# 487 answers our CANCEL of a ringing call, so the client that sent
-# `call.stop` ended the call.
-FAILURE_CODES = {404: "call.bad_number", 484: "call.bad_number",
-                 410: "call.bad_number", 408: "call.no_answer",
-                 480: "call.no_answer", 486: "call.busy", 600: "call.busy",
-                 603: "call.rejected", 403: "call.rejected",
-                 487: "client.requested"}
+_CRLF = "\r\n"
 
 
 class SipError(Exception):
