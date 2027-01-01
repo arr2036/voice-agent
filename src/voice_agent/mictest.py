@@ -1,7 +1,8 @@
 """Practice call: start a call on the daemon, and follow the call.
 
 `voice-agent mictest` starts a `local:` call, in which you play the other
-person through the microphone and speaker of this computer. `--simulate`
+person: the terminal interface answers the call with the microphone and
+speaker of this computer. `--simulate`
 starts a call with the scripted caller instead. The agent follows the
 wrong-number brief from `scenarios.py`. The terminal interface then shows
 the call, and leaving the interface stops the call.
@@ -22,6 +23,7 @@ import dataclasses
 import sys
 
 from .attach import AttachApp
+from .headsetsettings import ATTACH_SETTINGS_PATH, headset_settings_load
 from .paths import CALLS_PATH, call_log_path
 from .protocol import ControlClient, ControlError
 from .scenarios import WRONG_NUMBER
@@ -75,17 +77,22 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     request = {
         "to": "simulated:" if args.simulate else "local:",
         "brief": dataclasses.asdict(WRONG_NUMBER),
-        "audio": {"input_device": args.mic, "output_device": args.speaker,
-                  "separate_streams": args.separate,
-                  "mute_while_speaking": args.speakers,
-                  # --check reads the recordings, so --check saves the audio.
-                  "save": args.audio_save or args.check},
+        # --check reads the recordings, so --check saves the audio.
+        "audio": {"save": args.audio_save or args.check},
         "debug": args.debug}
+    # An option replaces the setting of attach for this call only.
+    settings = headset_settings_load(ATTACH_SETTINGS_PATH)
+    settings = dataclasses.replace(
+        settings,
+        input_device=args.mic or settings.input_device,
+        output_device=args.speaker or settings.output_device,
+        separate_streams=args.separate or settings.separate_streams,
+        mute_while_speaking=args.speakers or settings.mute_while_speaking)
     try:
         call_id = asyncio.run(_start(request))
     except ControlError as error:
         raise SystemExit(f"Exiting, {error}") from error
-    AttachApp(call_id).run()
+    AttachApp(call_id, headset_settings=settings).run()
     asyncio.run(_stop(call_id))
     log_path = call_log_path(CALLS_PATH, call_id)
     print(f"Log: {log_path}", file=sys.stderr)

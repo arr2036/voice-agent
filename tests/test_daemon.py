@@ -6,19 +6,27 @@ the JSON-RPC envelope, `call.list`, the replay of ended calls, `call.get`,
 and the errors of every method.
 """
 
+import argparse
 import asyncio
 import contextlib
+import faulthandler
 import functools
 import json
+import os
 import shutil
+import signal
+import stat
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
+from voice_agent import daemon
 from voice_agent.call import CallResources
 from voice_agent.connection import ClientConnection, _Levels
 from voice_agent.daemon import CallRegistry
 from voice_agent.events import EventBus
+from voice_agent.folderwatch import FolderWatch
 from voice_agent.http2 import Http2Connection, Http2Stream
 from voice_agent.protocol import (PROTOCOL_VERSION, RPC_PATH, ControlClient,
                                  ControlError)
@@ -836,3 +844,52 @@ class ConnectFailureTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(closed.wait(), 5)
             finally:
                 server.close()
+
+
+class _NoSpeech:
+    """Stands for the speech engine, and loads no models."""
+
+    def __init__(self, **_settings) -> None:
+        pass
+
+    async def __aenter__(self) -> "_NoSpeech":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        pass
+
+
+class SocketTest(unittest.IsolatedAsyncioTestCase):
+    """The control socket that the whole daemon creates."""
+
+    async def test_only_the_user_can_open_the_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as parent:
+            folder = Path(parent) / "voice-agent"
+            socket_path = folder / "daemon.sock"
+            with unittest.mock.patch.multiple(
+                    daemon, SOCKET_PATH=socket_path,
+                    CALLS_PATH=folder / "calls", SpeechEngine=_NoSpeech,
+                    sip_settings_load=lambda: None), \
+                    unittest.mock.patch.dict(
+                        os.environ, {"ANTHROPIC_API_KEY": "made-up"}):
+                serving = asyncio.create_task(daemon._serve(
+                    argparse.Namespace(voice="", no_openers=True,
+                                       no_notify=True, model="")))
+                # The daemon creates the folder, and then the socket.
+                with FolderWatch(Path(parent)) as watch:
+                    while not folder.exists():
+                        await asyncio.wait_for(watch.changed(), 5)
+                with FolderWatch(folder) as watch:
+                    while not socket_path.exists():
+                        await asyncio.wait_for(watch.changed(), 5)
+                # The daemon answers only after the daemon has set the mode.
+                async with ControlClient("user", socket_path):
+                    self.assertEqual(stat.S_IMODE(
+                        socket_path.stat().st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE(folder.stat().st_mode),
+                                     0o700)
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.wait_for(serving, 5)
+                # A daemon that stops arms a timer that ends the process.
+                faulthandler.cancel_dump_traceback_later()
+                self.assertFalse(socket_path.exists())

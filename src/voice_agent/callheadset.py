@@ -20,24 +20,27 @@ class CallHeadset:
     the peaks of the audio from the line and to the line. `on_ended` runs
     when the daemon ends the audio, such as at the end of the call.
 
-    The microphone goes to the daemon only while `is_talking` is set, which
-    the owner sets for a take-over, and for a `local:` call, where the user
-    is the other person (`is_callee`).
+    The microphone goes to the daemon only while `is_talking` is set. The
+    owner sets `is_talking` for a take-over. On a `local:` call the user is
+    the other person (`is_callee`), and always talks.
     """
 
     def __init__(self, client, call_id: str, is_callee: bool,
                  on_levels: Callable[[float, float], None],
-                 on_ended: Callable[[], None]) -> None:
+                 on_ended: Callable[["CallHeadset"], None]) -> None:
         self._client = client
         self.call_id = call_id
-        self._is_callee = is_callee
+        self.is_callee = is_callee
         self._on_levels = on_levels
         self._on_ended = on_ended
 
         self.is_talking = is_callee
+        self._devices = contextlib.AsyncExitStack()
+        # None while the devices change.
         self._headset: Headset | None = None
-        self._stack = contextlib.AsyncExitStack()
-        self._tasks: list[asyncio.Task] = []
+        self._audio: CallAudio | None = None
+        self._voices: asyncio.Task | None = None
+        self._microphone: asyncio.Task | None = None
         self._played: Levels = (0.0, 0.0)
         self._spoken = 0.0
 
@@ -46,40 +49,64 @@ class CallHeadset:
 
         A headset that does not open raises `HeadsetError`, and a session
         that the daemon refuses raises `ControlError`. Either leaves nothing
-        open.
+        open. The headset opens first, so that no other client sees the user
+        listen before the user can hear.
         """
-        async with contextlib.AsyncExitStack() as stack:
-            self._headset = await stack.enter_async_context(
-                Headset(settings, gain_db, self._levels_play))
-            audio = await self._client.audio_open(self.call_id)
-            # The headset and the session are open, so leaving this block
-            # keeps them open.
-            self._stack = stack.pop_all()
-        self._tasks = [asyncio.create_task(self._voices_run(audio)),
-                       asyncio.create_task(self._microphone_run(audio))]
+        await self._headset_open(settings, gain_db)
+        try:
+            self._audio = await self._client.audio_open(self.call_id)
+        except BaseException:
+            await self._headset_close()
+            raise
+        self._voices = asyncio.create_task(self._voices_run())
+        self._microphone = asyncio.create_task(self._microphone_run())
 
     async def close(self) -> None:
         """Close the headset. The caller ends the audio session, which a lost
         connection has ended already."""
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        await self._stack.aclose()
+        self._voices.cancel()
+        await asyncio.gather(self._voices, return_exceptions=True)
+        await self._headset_close()
+
+    async def devices_change(self, settings: HeadsetSettings,
+                             gain_db: float) -> None:
+        """Open the headset again with other settings, and keep the audio
+        session. A headset that does not open raises `HeadsetError`, and a
+        later change of the devices tries again."""
+        await self._headset_close()
+        await self._headset_open(settings, gain_db)
+        self._microphone = asyncio.create_task(self._microphone_run())
 
     def gain_set(self, gain_db: float) -> None:
         """Set the gain on the voice of the other person."""
-        self._headset.gain_set(gain_db)
+        if self._headset is not None:
+            self._headset.gain_set(gain_db)
 
-    async def _voices_run(self, audio: CallAudio) -> None:
-        async for other, agent in audio.voices():
-            self._headset.play(other, agent)
-        self._on_ended()
+    async def _headset_open(self, settings: HeadsetSettings,
+                            gain_db: float) -> None:
+        self._headset = await self._devices.enter_async_context(
+            Headset(settings, gain_db, self._levels_play))
 
-    async def _microphone_run(self, audio: CallAudio) -> None:
+    async def _headset_close(self) -> None:
+        if self._microphone is not None:
+            self._microphone.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._microphone
+            self._microphone = None
+        self._headset = None
+        await self._devices.aclose()
+
+    async def _voices_run(self) -> None:
+        async for other, agent in self._audio.voices():
+            if self._headset is not None:
+                self._headset.play(other, agent)
+        self._on_ended(self)
+
+    async def _microphone_run(self) -> None:
         async for frame in self._headset.frames():
             if not self.is_talking:
                 continue
-            audio.microphone_write(frame)
+            self._audio.microphone_write(frame)
             self._spoken = float(np.abs(frame).max())
             self._levels_publish()
 
@@ -89,7 +116,7 @@ class CallHeadset:
 
     def _levels_publish(self) -> None:
         other, agent = self._played
-        if self._is_callee:
+        if self.is_callee:
             self._on_levels(self._spoken, agent)
         elif self.is_talking:
             self._on_levels(other, self._spoken)

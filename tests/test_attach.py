@@ -6,29 +6,102 @@ import json
 import tempfile
 import unittest
 import unittest.mock
-
-from textual.widgets._footer import FooterKey
 from pathlib import Path
+
+import numpy as np
+from textual.widgets._footer import FooterKey
 
 from textual.widgets import Checkbox, DataTable, Input, TextArea
 
 from rich.text import Text
 
-from voice_agent import attach
-from voice_agent.attach import (GAIN_STEP_DB, HEADSET_GAIN_DB_MAX,
-                                AttachApp, CallScreen,
-                                CallSelectScreen,
-                                TranscriptLine, WaitScreen)
-from voice_agent.protocol import PROTOCOL_VERSION
-from voice_agent.newcall import (FactRow, NewCallScreen, redial_request,
-                                 start_request,
+from voice_agent import attach, callheadset
+from voice_agent.attach import AttachApp, WaitScreen
+from voice_agent.callscreen import (GAIN_STEP_DB, HEADSET_GAIN_DB_MAX,
+                                    CallScreen)
+from voice_agent.callselectscreen import CallSelectScreen
+from voice_agent.headset import HeadsetError
+from voice_agent.headsetsettings import HeadsetSettings
+from voice_agent.newcall import (FactRow, NewCallScreen, start_request,
                                  to_address)
+from voice_agent.protocol import PROTOCOL_VERSION
+from voice_agent.transcript import TranscriptLine
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 from voice_agent.deletescreen import DeleteScreen
 from voice_agent.keypadwidget import Keypad
 
 from test_daemon import ENDED_CALL, ENDED_CALL_ID, FakeCall, _serve
+
+
+class FakeHeadset:
+    """Stands for the headset of this computer: keeps what played, and
+    delivers what the test speaks."""
+
+    opened: list["FakeHeadset"] = []
+    error: str | None = None
+
+    def __init__(self, settings: HeadsetSettings, gain_db: float,
+                 on_played) -> None:
+        self.settings = settings
+        self.gain_db = gain_db
+        self.played: list = []
+        self.is_open = False
+        self._on_played = on_played
+        self._spoken: asyncio.Queue = asyncio.Queue()
+
+    async def __aenter__(self) -> "FakeHeadset":
+        if FakeHeadset.error is not None:
+            raise HeadsetError(FakeHeadset.error)
+        self.is_open = True
+        FakeHeadset.opened.append(self)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.is_open = False
+
+    def gain_set(self, gain_db: float) -> None:
+        """Keep the gain."""
+        self.gain_db = gain_db
+
+    def play(self, other, agent) -> None:
+        """Play both voices at once, and report the levels."""
+        self.played.append((other, agent))
+        self._on_played((float(np.abs(other).max()),
+                         float(np.abs(agent).max())))
+
+    def speak(self, frame) -> None:
+        """Speak one frame into the microphone."""
+        self._spoken.put_nowait(frame)
+
+    async def frames(self):
+        """Yield what the test spoke."""
+        while True:
+            yield await self._spoken.get()
+
+
+class FakePlayer:
+    """Notes each recording, and plays until the test lets the recording
+    end."""
+
+    played: list[bytes] = []
+    gate: asyncio.Event | None = None
+
+    def __init__(self, _settings, on_played) -> None:
+        self._on_played = on_played
+
+    async def __aenter__(self) -> "FakePlayer":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        pass
+
+    async def play(self, recording: bytes) -> None:
+        """Play one recording at half of full scale."""
+        FakePlayer.played.append(recording)
+        self._on_played(0.5)
+        if FakePlayer.gate is not None:
+            await FakePlayer.gate.wait()
 
 
 class AttachTest(unittest.IsolatedAsyncioTestCase):
@@ -45,6 +118,18 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self._server = await asyncio.start_unix_server(
             functools.partial(_serve, self.registry),
             path=str(self.socket_path))
+        self.settings_path = folder / "attach.ini"
+        FakeHeadset.opened = []
+        FakeHeadset.error = None
+        FakePlayer.played = []
+        for target, name, value in (
+                (attach, "ATTACH_SETTINGS_PATH", self.settings_path),
+                (attach, "devices_refresh", lambda: None),
+                (attach, "RecordingPlayer", FakePlayer),
+                (callheadset, "Headset", FakeHeadset)):
+            patch = unittest.mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     async def asyncTearDown(self) -> None:
         self._server.close()
@@ -198,8 +283,6 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             call.events.publish("audio.modify", by="user", assist_seq=None,
                                 audio={"input_mode": "agent+user",
                                        "output_mode": "user",
-                                       "headset_gain_db": 0.0,
-                                       "mute_while_speaking": False,
                                        "save": False})
             async with asyncio.timeout(5):
                 while screen.query_one(Keypad).is_collecting:
@@ -259,24 +342,23 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             while table.get_row_at(0)[1] != "ended":
                 await pilot.pause()
 
-    def test_the_audio_keys_switch_by_the_audio_mode(self) -> None:
+    def test_the_audio_keys_switch_by_what_the_user_does(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
         screen = CallScreen("20261229T160000Z")
         screen._state = "listening.speech"
         cases = [
-            ({"input_mode": "agent", "output_mode": "agent"},
-             {("ctrl+l", "listen_in"), ("ctrl+t", "take_over")}),
-            ({"input_mode": "agent+user", "output_mode": "agent"},
-             {("ctrl+l", "agent"), ("ctrl+t", "take_over")}),
-            ({"input_mode": "agent+user", "output_mode": "user"},
-             {("ctrl+l", "listen_in"), ("ctrl+t", "agent")})]
+            ("agent", {("ctrl+l", "listen_in"), ("ctrl+t", "take_over")}),
+            ("listen_in", {("ctrl+l", "agent"), ("ctrl+t", "take_over")}),
+            ("take_over", {("ctrl+l", "listen_in"), ("ctrl+t", "agent")})]
         bindings = {("ctrl+l", "listen_in"), ("ctrl+l", "agent"),
                     ("ctrl+t", "take_over"), ("ctrl+t", "agent")}
-        for audio, shown in cases:
-            with self.subTest(audio=audio):
-                screen._audio = audio
-                self.assertEqual(
-                    {binding for binding in bindings
-                     if screen.check_action("audio", binding)}, shown)
+        with unittest.mock.patch.object(CallScreen, "app", app):
+            for mode, shown in cases:
+                with self.subTest(mode=mode), unittest.mock.patch.object(
+                        app.audio, "mode", return_value=mode):
+                    self.assertEqual(
+                        {binding for binding in bindings
+                         if screen.check_action("audio", binding)}, shown)
 
     def test_ctrl_p_shows_pause_or_resume_by_the_output_mode(self) -> None:
         screen = CallScreen("20261229T160000Z")
@@ -290,17 +372,14 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                                  [shown])
 
     def test_the_gain_keys_stay_inside_the_range(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
         screen = CallScreen("20261229T160000Z")
         screen._state = "listening.speech"
-        screen._audio = {"input_mode": "agent+user", "output_mode": "agent",
-                         "headset_gain_db": 0.0}
-        self.assertTrue(screen.check_action("gain", (GAIN_STEP_DB,)))
-        self.assertTrue(screen.check_action("gain", (-GAIN_STEP_DB,)))
-        screen._audio["headset_gain_db"] = HEADSET_GAIN_DB_MAX
-        self.assertFalse(screen.check_action("gain", (GAIN_STEP_DB,)))
-        # A call that an older daemon logged has no gain to change.
-        screen._audio["headset_gain_db"] = None
-        self.assertFalse(screen.check_action("gain", (-GAIN_STEP_DB,)))
+        with unittest.mock.patch.object(CallScreen, "app", app):
+            self.assertTrue(screen.check_action("gain", (GAIN_STEP_DB,)))
+            self.assertTrue(screen.check_action("gain", (-GAIN_STEP_DB,)))
+            app.audio.gain_db = HEADSET_GAIN_DB_MAX
+            self.assertFalse(screen.check_action("gain", (GAIN_STEP_DB,)))
 
     def test_a_redial_starts_the_same_call(self) -> None:
         call = ENDED_CALL[0]
@@ -308,35 +387,9 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["to"], call["to"])
         self.assertEqual(request["brief"]["goal"], call["brief"]["goal"])
         self.assertEqual(request["debug"], call["debug"])
-        # The modes and the gain of the old call are not part of the form,
-        # so the new call starts with the defaults of the daemon.
+        # The modes of the old call are not part of the form, so the new
+        # call starts with the agent.
         self.assertNotIn("input_mode", request["audio"])
-
-    def test_a_redial_starts_with_the_current_listening(self) -> None:
-        call = ENDED_CALL[0]
-        for is_listening, gain_db, input_mode in (
-                (True, 6.0, "agent+user"), (False, None, "agent")):
-            with self.subTest(is_listening=is_listening):
-                request = redial_request(call, is_listening, gain_db)
-                # A call starts with the agent speaking, whatever the old
-                # call ended with.
-                self.assertEqual((request["audio"]["input_mode"],
-                                  request["audio"]["output_mode"]),
-                                 (input_mode, "agent"))
-                self.assertEqual(request["audio"].get("headset_gain_db"),
-                                 gain_db)
-                self.assertEqual(request["brief"], start_request(call)["brief"])
-
-    def test_the_listening_choice_starts_off_and_follows_the_user(
-            self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
-        self.assertEqual((app.is_listening, app.headset_gain_db),
-                         (False, None))
-        app.audio_choice_set(is_listening=True)
-        app.audio_choice_set(headset_gain_db=6.0)
-        app.audio_choice_set(is_listening=False)
-        self.assertEqual((app.is_listening, app.headset_gain_db),
-                         (False, 6.0))
 
     def test_to_address(self) -> None:
         self.assertEqual(to_address("+1 (613) 555-0142"), "tel:+16135550142")
@@ -377,9 +430,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request["brief"], {
                 "goal": "Book a table.", "may_give_out": {"party size": "2"},
                 "principal_name": None, "assist_request_allowed": True})
-            self.assertEqual(request["audio"], {
-                "input_device": None, "output_device": None,
-                "mute_while_speaking": False, "save": True})
+            self.assertEqual(request["audio"], {"save": True})
             self.assertTrue(request["debug"])
             # The test daemon has no SIP trunk, so the daemon refuses the
             # call, and the form stays open with the error.
@@ -398,38 +449,45 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertNotIsInstance(app.screen, NewCallScreen)
 
+    def _recordings_write(self, *seqs: int) -> None:
+        for seq in seqs:
+            (Path(self._folder.name) / ENDED_CALL_ID / f"{seq}.flac") \
+                .write_bytes(str(seq).encode())
+
     async def test_a_line_plays_the_recording_and_stops(self) -> None:
-        recording = Path(self._folder.name) / "16.flac"
-        recording.write_bytes(b"")
-        line = TranscriptLine(Text("Agent: Hi."), str(recording))
-        missing = TranscriptLine(Text("Agent: Bye."),
-                                 str(Path(self._folder.name) / "17.flac"))
-        # tail -f runs until the screen stops the player, as afplay does
-        # for the length of a recording, and makes no sound.
-        player = attach.PLAYER
-        attach.PLAYER = ("tail", "-f")
-        self.addCleanup(setattr, attach, "PLAYER", player)
+        self._recordings_write(16)
+        line = TranscriptLine(Text("Agent: Hi."), "agent", 16)
+        missing = TranscriptLine(Text("Agent: Bye."), "agent", 17)
+        FakePlayer.gate = asyncio.Event()
+        self.addCleanup(setattr, FakePlayer, "gate", None)
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
         async with app.run_test(notifications=True) as pilot:
-            await pilot.pause()
+            await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
+            await self._screen_workers_wait(screen)
             screen._line_add(line)
             screen._line_add(missing)
             await pilot.pause()
-            # 1. A click plays the recording, and shows the stop button.
+            # 1. A click plays the recording, shows the stop sign, and moves
+            # the meter of the party.
             screen.playback_toggle(line)
             async with asyncio.timeout(5):
-                while screen._player is None:
+                while not line.has_class("-playing"):
                     await pilot.pause()
-            self.assertTrue(line.has_class("-playing"))
-            # 2. A second click stops the recording.
+            self.assertEqual(FakePlayer.played, [b"16"])
+            self.assertEqual((screen._levels["from_line"],
+                              screen._levels["to_line"]), (0.0, 0.5))
+            # 2. A second click stops the recording, and the meter falls.
             screen.playback_toggle(line)
             async with asyncio.timeout(5):
                 while line.has_class("-playing"):
                     await pilot.pause()
+            self.assertEqual(screen._levels["to_line"], 0.0)
             # 3. A line whose recording does not exist yet says so.
             screen.playback_toggle(missing)
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._notifications:
+                    await pilot.pause()
             self.assertFalse(missing.has_class("-playing"))
             self.assertTrue(any("not written yet" in notification.message
                                 for notification in app._notifications))
@@ -552,40 +610,33 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._rows_wait(pilot, table, shown + 1)
 
     async def test_ctrl_r_replays_every_line_in_order(self) -> None:
-        folder = Path(self._folder.name)
-        played = folder / "played.txt"
-        lines = []
-        for seq in (16, 17, 18):
-            path = folder / f"{seq}.flac"
-            if seq != 17:
-                path.write_bytes(b"")
-            lines.append(TranscriptLine(Text(f"Line {seq}"), str(path)))
-        player = attach.PLAYER
-        self.addCleanup(setattr, attach, "PLAYER", player)
+        self._recordings_write(16, 18)
+        lines = [TranscriptLine(Text(f"Line {seq}"), by, seq)
+                 for seq, by in ((16, "other"), (17, "agent"),
+                                 (18, "agent"))]
         app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
+            await self._screen_workers_wait(screen)
             for line in lines:
                 screen._line_add(line)
             await pilot.pause()
             # 1. The replay plays each recording in order, and leaves out
-            # the line whose recording does not exist yet. The player here
-            # notes the file and ends at once.
-            attach.PLAYER = ("sh", "-c", f'echo "$0" >> "{played}"')
+            # the line whose recording does not exist yet.
             await pilot.press("ctrl+r")
             async with asyncio.timeout(5):
-                while screen._is_replaying or not played.exists():
+                while len(FakePlayer.played) < 2 or screen._is_replaying:
                     await pilot.pause()
-            self.assertEqual(played.read_text().split(),
-                             [str(folder / "16.flac"), str(folder / "18.flac")])
-            # 2. Ctrl-R during a replay stops the replay. tail -f plays until
-            # the screen stops the player.
-            attach.PLAYER = ("tail", "-f")
+            self.assertEqual(FakePlayer.played, [b"16", b"18"])
+            # 2. Ctrl-R during a replay stops the replay.
+            FakePlayer.gate = asyncio.Event()
+            self.addCleanup(setattr, FakePlayer, "gate", None)
             await pilot.press("ctrl+r")
             async with asyncio.timeout(5):
                 while not lines[0].has_class("-playing"):
                     await pilot.pause()
+            self.assertEqual(screen._levels["from_line"], 0.5)
             await pilot.press("ctrl+r")
             async with asyncio.timeout(5):
                 while screen._is_replaying or lines[0].has_class("-playing"):

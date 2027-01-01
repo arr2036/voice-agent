@@ -5,22 +5,14 @@ form can start empty, or filled from the `call.started` event of an earlier call
 to start the call again.
 """
 
-import sounddevice
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import (Button, Checkbox, Footer, Input, Label, Select,
+from textual.widgets import (Button, Checkbox, Footer, Input, Label,
                              TextArea)
 
 from .protocol import ControlError
-
-
-def device_names(kind: str) -> list[str]:
-    """Return the names of the audio devices of `kind`, "input" or
-    "output"."""
-    return [device["name"] for device in sounddevice.query_devices()
-            if device[f"max_{kind}_channels"] > 0]
 
 
 def to_address(text: str) -> str:
@@ -101,41 +93,16 @@ class FactRow(Horizontal):
 # the form for a new call shows.
 _BRIEF_FIELDS = ("goal", "may_give_out", "principal_name",
                  "assist_request_allowed")
-_AUDIO_FIELDS = ("input_device", "output_device", "mute_while_speaking",
-                 "save")
 
 
 def start_request(call: dict) -> dict:
     """Return the fields of a `call.start` request that starts the call of the
     `call.started` event again, with the fields that the form for a new call shows.
-
-    A field that the event does not hold, as in the log of an older daemon,
-    takes the default of the daemon.
     """
     return {"to": call["to"],
-            "brief": {name: call["brief"][name] for name in _BRIEF_FIELDS
-                      if name in call["brief"]},
-            "audio": {name: call["audio"][name] for name in _AUDIO_FIELDS
-                      if name in call["audio"]},
+            "brief": {name: call["brief"][name] for name in _BRIEF_FIELDS},
+            "audio": {"save": call["audio"]["save"]},
             "debug": call["debug"]}
-
-
-def redial_request(call: dict, is_listening: bool,
-                   headset_gain_db: float | None) -> dict:
-    """Return the fields of a `call.start` request that starts the call of the
-    `call.started` event again, as `start_request()` does.
-
-    `is_listening` and `headset_gain_db` are the current choices of the
-    user, not the settings of the old call. A call starts with the agent
-    speaking, so a user who took the last call over listens in to the new
-    call. A gain of None leaves the default of the daemon.
-    """
-    request = start_request(call)
-    request["audio"] |= {"input_mode": "agent+user" if is_listening
-                         else "agent", "output_mode": "agent"}
-    if headset_gain_db is not None:
-        request["audio"]["headset_gain_db"] = headset_gain_db
-    return request
 
 
 class NewCallScreen(Screen[str | None]):
@@ -192,17 +159,6 @@ class NewCallScreen(Screen[str | None]):
             yield Checkbox("The agent may ask for help",
                            brief.get("assist_request_allowed", True),
                            id="assist")
-            for kind in ("input", "output"):
-                names = device_names(kind)
-                device = audio.get(f"{kind}_device")
-                yield Label(f"{kind.capitalize()} device")
-                # A device that is not connected now leaves the default.
-                yield Select([(name, name) for name in names],
-                             prompt="System default",
-                             value=device if device in names else Select.NULL,
-                             id=f"{kind}-device")
-            yield Checkbox("Mute the microphone while the agent speaks",
-                           audio.get("mute_while_speaking", False), id="mute")
             yield Checkbox("Save the recordings", audio.get("save", True),
                            id="save")
             yield Checkbox("Debug events", self._start.get("debug", False),
@@ -240,9 +196,6 @@ class NewCallScreen(Screen[str | None]):
         facts = dict(row.fact for row in self.query(FactRow)
                      if row.fact[0])
         principal = self.query_one("#principal", Input).value.strip()
-        devices = {name: self.query_one(f"#{name.replace('_', '-')}",
-                                        Select).value
-                   for name in ("input_device", "output_device")}
         return {
             "to": to_address(self.query_one("#to", Input).value),
             "brief": {
@@ -251,12 +204,7 @@ class NewCallScreen(Screen[str | None]):
                 "principal_name": principal or None,
                 "assist_request_allowed":
                     self.query_one("#assist", Checkbox).value},
-            "audio": {
-                **{name: None if value is Select.NULL else value
-                   for name, value in devices.items()},
-                "mute_while_speaking": self.query_one("#mute",
-                                                      Checkbox).value,
-                "save": self.query_one("#save", Checkbox).value},
+            "audio": {"save": self.query_one("#save", Checkbox).value},
             "debug": self.query_one("#debug", Checkbox).value}
 
     async def action_start(self) -> None:

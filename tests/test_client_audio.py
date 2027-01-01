@@ -87,8 +87,8 @@ class OpenLine(AbstractLine):
         pass
 
 
-class ClientAudioTest(unittest.IsolatedAsyncioTestCase):
-    """Listening in, taking over, and local: calls, on one daemon."""
+class AbstractCallsTest(unittest.IsolatedAsyncioTestCase):
+    """A daemon that runs real calls, on a line that the test speaks for."""
 
     async def asyncSetUp(self) -> None:
         # The cleanups run last in, first out: the clients leave, the calls
@@ -145,6 +145,10 @@ class ClientAudioTest(unittest.IsolatedAsyncioTestCase):
             client, call_id, "audio.modify",
             audio={"input_mode": input_mode, "output_mode": output_mode,
                    "save": False})
+
+
+class ClientAudioTest(AbstractCallsTest):
+    """Listening in, taking over, and local: calls, on one daemon."""
 
     async def test_two_clients_hear_the_same_frames(self) -> None:
         clients = [await self._connect(), await self._connect()]

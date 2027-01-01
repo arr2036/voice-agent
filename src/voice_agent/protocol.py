@@ -15,7 +15,7 @@ import contextlib
 import itertools
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from .callaudio import CallAudio
@@ -265,7 +265,9 @@ class ControlClient:
             yield message
 
     async def subscribe(self, call_id: str, seq_pos: int | None = 0,
-                        event: dict | None = None) -> AsyncIterator[dict]:
+                        event: dict | None = None,
+                        on_subscribed: Callable[[int | None], None]
+                        | None = None) -> AsyncIterator[dict]:
         """Yield the events of a call, in the form of the call log, from the
         event after `seq_pos`, until the daemon ends the subscription.
 
@@ -274,6 +276,10 @@ class ControlClient:
         `event` is the filter of `call.subscribe`. Without `event`, every
         type arrives, `audio.levels` included. Leaving the loop early sends
         `call.unsubscribe`.
+
+        `on_subscribed` receives the newest `seq` of the call when the
+        subscription started, before the first event. An event up to that
+        `seq` is a replay.
         """
         queue: asyncio.Queue = asyncio.Queue()
         # The queue exists before the request goes out, so no event that
@@ -286,8 +292,10 @@ class ControlClient:
             params["event"] = event
         is_subscribed = False
         try:
-            await self.request("call.subscribe", **params)
+            reply = await self.request("call.subscribe", **params)
             is_subscribed = True
+            if on_subscribed is not None:
+                on_subscribed(reply["seq_pos"])
             while (message := await queue.get()) is not None:
                 yield message
             is_subscribed = False
