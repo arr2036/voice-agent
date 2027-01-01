@@ -6,26 +6,17 @@ requires-python = ">=3.11,<3.13"
 dynamic = ["version"]
 dependencies = [
     "anthropic>=2.25,<3",
-    # misaki[en] would also install spacy-curated-transformers, which spacy
-    # loads on start-up and which fails on current torch. en_core_web_sm needs
-    # only spacy, so the dependencies of misaki[en] are listed without it.
-    # en_core_web_sm is not on PyPI, so the dependency names the release.
-    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
-    "espeakng-loader>=0.2.4",
     "h2>=4",
     "jsonschema>=4.18,<5",
     "mcp>=2.4,<3",
-    "misaki>=0.9.4,<0.10",
     "mlx-audio[stt,tts]>=0.6",
     "num2words>=0.5.14",
     "numpy>=2.4.6",
     "onnxruntime>=1.32.0",
-    "phonemizer-fork>=3.3.2",
     "rich>=15,<16",
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
     "soundfile>=0.13",
-    "spacy>=3.8,<4",
     "textual>=8,<9",
 ]
 
@@ -42,10 +33,6 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 source = "vcs"
 fallback-version = "0.1.0"
-
-[tool.hatch.metadata]
-# Allows the URL dependency on en_core_web_sm.
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voice_agent"]

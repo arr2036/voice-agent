@@ -86,10 +86,10 @@ OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
 # agent does not start every reply with a greeting.
 GREETINGS = ("Hi,", "Hello,", "Hi there,", "Sorry,", "Sorry about that,")
 
-# The speech models pad each clip with silence (Kokoro: about 0.3 s before,
-# 0.5 s after). A word that starts or ends softly, such as the breath of an
-# "h", stays below a loud threshold for up to 0.3 s, so the threshold is low
-# and the margin wide, which keeps such a sound.
+# The speech models pad each clip with silence. A word that starts or ends
+# softly, such as the breath of an "h", stays below a loud threshold for up to
+# 0.3 s, so the threshold is low and the margin wide, which keeps such a
+# sound.
 SILENCE_THRESHOLD = 0.002
 SILENCE_MARGIN = SPEAKING_RATE * 100 // 1000
 
