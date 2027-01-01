@@ -85,7 +85,9 @@ The daemon runs every call. To start the daemon each time that you log in, run:
 voice-agent setup
 ```
 
-`voice-agent setup` builds `~/Applications/Voice Agent.app` and runs the daemon through the app. The daemon does not use the microphone or the speaker of the Mac. The daemon writes the daemon log to `~/Library/Application Support/voice-agent/daemon.log`.
+`voice-agent setup` also builds `~/Applications/Voice Agent.app`. The app holds the microphone permission of `voice-agent attach` and `voice-agent mictest`, so that your terminal program does not need the permission. To build the app without starting the daemon at login, run `voice-agent setup --app-only`.
+
+The daemon does not use the microphone or the speaker of the Mac. The daemon writes the daemon log to `~/Library/Application Support/voice-agent/daemon.log`.
 
 `voice-agent setup --remove` stops the daemon, deletes the app, and deletes the login item. To run the daemon in a terminal instead of at login, run `voice-agent daemon`.
 
@@ -172,7 +174,7 @@ A call has no verdict when the daemon stops before the verdict arrives, or when 
 
 ### Choose the headset
 
-`attach` uses the microphone and the speaker of the computer that runs `attach`. The first time that you listen in or take over, macOS asks you to give your terminal program access to the microphone. Press Ctrl-O, on the list or on a call, to choose the devices. `attach` keeps the choice in `~/.config/voice-agent/attach.ini`:
+`attach` uses the microphone and the speaker of the computer that runs `attach`. The first time that you listen in or take over, macOS asks you to give Voice Agent access to the microphone. If you have not run `voice-agent setup`, macOS asks for your terminal program instead. Press Ctrl-O, on the list or on a call, to choose the devices. `attach` keeps the choice in `~/.config/voice-agent/attach.ini`:
 
 | Setting | Meaning | Default |
 |---|---|---|

@@ -9,6 +9,7 @@ import argparse
 import importlib
 import sys
 
+from .launcher import app_enter
 from .speech import models_source_set
 
 # Subcommand name, module, and the summary that `voice-agent --help` shows.
@@ -21,9 +22,12 @@ SUBCOMMANDS = {
     "attach": ("voice_agent.attach", "choose a call, follow the call, and "
                                      "steer the call"),
     "mcp": ("voice_agent.mcp_server", "serve the calls to Claude over MCP"),
-    "setup": ("voice_agent.setup", "run the daemon at login, through the "
-                                   "Voice Agent app"),
+    "setup": ("voice_agent.setup", "build the Voice Agent app, and run the "
+                                   "daemon at login"),
 }
+
+# The subcommands that open the microphone.
+_MICROPHONE = ("attach", "mictest")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -45,6 +49,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="arguments of the subcommand; pass --help after "
                              "the subcommand for its own help")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if argv is None and args.subcommand in _MICROPHONE:
+        app_enter()
     models_source_set(args.models_update)
     module = importlib.import_module(SUBCOMMANDS[args.subcommand][0])
     module.main(args.arguments, prog=f"voice-agent {args.subcommand}")

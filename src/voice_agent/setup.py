@@ -1,22 +1,22 @@
-"""The `voice-agent setup` command: run the daemon at login, as an app.
+"""The `voice-agent setup` command: build the app, and run the daemon at login.
 
-macOS grants the microphone to an app, and asks again whenever the code
-signature of the app changes. The daemon runs as a child of the Voice Agent
-app, so the permission names Voice Agent rather than the Python interpreter.
-The command:
+The Voice Agent app holds the microphone permission of `voice-agent attach`
+and `voice-agent mictest` (see `launcher.py`). macOS asks for the permission
+again whenever the code signature of the app changes. The command:
 
 1. Builds `~/Applications/Voice Agent.app` around a small launcher, and
    signs the app ad hoc. Two builds of one source differ byte for byte, so
    the Info.plist of the app records the SHA-256 of the launcher source. An
    app with the same Info.plist stays as it is, so that the signature, and
    with the signature the permission, survive a second run of the command.
-2. Writes a launchd agent that starts the daemon through the app at login,
-   and restarts the daemon after a crash.
+2. Writes a launchd agent that starts the daemon at login, and restarts the
+   daemon after a crash. The daemon does not open the microphone, so launchd
+   starts the daemon without the app.
 3. Loads the agent, which starts the daemon now.
 
-`voice-agent setup --remove` unloads the agent, and deletes the agent and the
-app. The app needs `clang` from the Xcode command line tools
-(`xcode-select --install`).
+`voice-agent setup --app-only` does only step 1. `voice-agent setup --remove`
+unloads the agent, and deletes the agent and the app. The app needs `clang`
+from the Xcode command line tools (`xcode-select --install`).
 """
 
 import argparse
@@ -30,12 +30,11 @@ import tempfile
 from importlib import resources
 from pathlib import Path
 
+from .launcher import APP_PATH, LAUNCHER, launcher_path
 from .paths import DATA_PATH
 
 LABEL = "local.voice-agent"
-APP_PATH = Path.home() / "Applications/Voice Agent.app"
 AGENT_PATH = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
-LAUNCHER = "voice-agent-launcher"
 
 _INFO = {
     "CFBundleIdentifier": LABEL,
@@ -46,8 +45,8 @@ _INFO = {
     # The app has no window and no Dock icon.
     "LSUIElement": True,
     "NSMicrophoneUsageDescription":
-        "Voice Agent listens to the microphone during local calls, and "
-        "while you listen in on or take over a call.",
+        "Voice Agent uses the microphone while you listen in on a call, take "
+        "a call over, or hold a practice call.",
 }
 
 
@@ -80,11 +79,11 @@ def app_build(app_path: Path) -> bool:
                          "Xcode command line tools with xcode-select --install")
     with tempfile.TemporaryDirectory() as directory:
         built = Path(directory) / app_path.name
-        macos = built / "Contents/MacOS"
-        macos.mkdir(parents=True)
+        launcher = launcher_path(built)
+        launcher.parent.mkdir(parents=True)
         source = resources.files("voice_agent") / "launcher.c"
         with resources.as_file(source) as source_path:
-            _run(["clang", "-O2", "-o", str(macos / LAUNCHER),
+            _run(["clang", "-O2", "-o", str(launcher),
                   str(source_path)])
         (built / "Contents/Info.plist").write_bytes(info)
         _run(["codesign", "--force", "--sign", "-", str(built)])
@@ -95,12 +94,11 @@ def app_build(app_path: Path) -> bool:
     return True
 
 
-def agent_write(agent_path: Path, app_path: Path) -> None:
-    """Write the launchd agent that runs the daemon through the app."""
+def agent_write(agent_path: Path) -> None:
+    """Write the launchd agent that runs the daemon."""
     agent = {
         "Label": LABEL,
         "ProgramArguments": [
-            str(app_path / "Contents/MacOS" / LAUNCHER),
             sys.executable, "-m", "voice_agent", "daemon"],
         "RunAtLoad": True,
         # launchd restarts the daemon after a crash, and leaves a daemon
@@ -145,9 +143,12 @@ def files_remove(agent_path: Path, app_path: Path) -> None:
 def main(argv: list[str], prog: str) -> None:
     """Run `voice-agent setup`."""
     parser = argparse.ArgumentParser(
-        prog=prog, description="Run the voice-agent daemon at login, through "
-                               "the Voice Agent app, which holds the "
-                               "microphone permission.")
+        prog=prog, description="Build the Voice Agent app, which holds the "
+                               "microphone permission, and run the daemon at "
+                               "login.")
+    parser.add_argument("--app-only", action="store_true",
+                        help="build the app, and do not write the launchd "
+                             "agent")
     parser.add_argument("--no-load", action="store_true",
                         help="write the app and the launchd agent, and do "
                              "not start the daemon")
@@ -163,7 +164,9 @@ def main(argv: list[str], prog: str) -> None:
             return
         is_changed = app_build(APP_PATH)
         print(f"{'Built' if is_changed else 'Kept'} {APP_PATH}")
-        agent_write(AGENT_PATH, APP_PATH)
+        if args.app_only:
+            return
+        agent_write(AGENT_PATH)
         print(f"Wrote {AGENT_PATH}")
         if not args.no_load:
             agent_load(AGENT_PATH)

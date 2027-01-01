@@ -10,7 +10,7 @@ This page lists the decisions that a developer could mistake for an oversight or
 
 **Consequence:** Keep the launcher even when a program works with the permission of the terminal program.
 
-**State:** `voice-agent attach` and `voice-agent mictest` do not start through the app yet, and use the permission of the terminal program. `voice-agent setup` starts the daemon through the app, although the daemon does not open the microphone.
+**Limit:** The launcher calls `responsibility_spawnattrs_setdisclaim()`, which no macOS header declares. If a release of macOS lacks the function, the program runs with the permission of the terminal program.
 
 ## Chatterbox stays as a second voice
 
