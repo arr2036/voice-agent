@@ -2,8 +2,6 @@
 
 voice-agent places telephone calls with the Session Initiation Protocol (SIP), and carries the audio with the Real-time Transport Protocol (RTP). PJSIP implements both protocols, and pjsua2 is the Python interface of PJSIP. `PjsipLine` joins PJSIP to the voice-agent background service (the daemon). `PjsipLine` implements `AbstractLine`, the class that defines the audio of one call for the rest of the daemon.
 
-`sip.py`, `rtp.py`, and `g711.py` hold an earlier implementation, which the daemon does not use. The three modules stay in the repository until a call through the SIP trunk (the account with a telephone provider) has succeeded.
-
 ## Modules
 
 | Module | Content |
@@ -152,16 +150,14 @@ The table below gives `handoff_ms` and `frame_late_ms`, in milliseconds, of a ca
 | `frame_late_ms`, no other work | 0.01 | 2.75 | 3.23 |
 | `frame_late_ms`, with the speech models | 0.00 | 24.86 | 42.68 |
 
-The next table gives the median delay in milliseconds on one computer, for `rtp.py` and for the PJSIP line.
+The next table gives the median delay of the line in milliseconds, on one computer.
 
-| | `rtp.py` | PJSIP |
-|---|---|---|
-| From the other side, no jitter | 0.5 | 22.3 |
-| From the other side, 0 to 20 ms of jitter | 16.8 | 49.9 |
-| To the other side, no jitter | 19.8 | 19.9 |
-| To the other side, 0 to 20 ms of jitter | 13.5 | 20.0 |
-
-`rtp.py` has no jitter buffer, and drops a late packet.
+| | Median delay |
+|---|---|
+| From the other side, no jitter | 22.3 |
+| From the other side, 0 to 20 ms of jitter | 49.9 |
+| To the other side, no jitter | 19.9 |
+| To the other side, 0 to 20 ms of jitter | 20.0 |
 
 ## Why not baresip-python
 
