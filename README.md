@@ -85,7 +85,7 @@ The daemon runs every call. To start the daemon each time that you log in, run:
 voice-agent setup
 ```
 
-Because macOS grants access to the microphone to an app, `voice-agent setup` builds `~/Applications/Voice Agent.app` and runs the daemon through the app. On the first call that uses the microphone, macOS asks you to give 'Voice Agent' access to the microphone. The daemon writes the daemon log to `~/Library/Application Support/voice-agent/daemon.log`.
+`voice-agent setup` builds `~/Applications/Voice Agent.app` and runs the daemon through the app. The daemon does not use the microphone or the speaker of the Mac. The daemon writes the daemon log to `~/Library/Application Support/voice-agent/daemon.log`.
 
 `voice-agent setup --remove` stops the daemon, deletes the app, and deletes the login item. To run the daemon in a terminal instead of at login, run `voice-agent daemon`.
 
@@ -95,28 +95,57 @@ Claude Code starts calls to telephone numbers, through the MCP server (see [Use 
 
 | Command | What the command does |
 |---|---|
-| `voice-agent attach` | Choose a call, follow the transcript and the audio levels, and steer the call. |
+| `voice-agent attach` | Choose a call, follow the transcript and the audio levels, and steer the call. Listen to a call, or talk on a call, with your headset. |
 | `voice-agent mictest` | Hold a practice call through the microphone and speakers of the Mac. |
 | `voice-agent check` | Transcribe the recorded speech of the agent in a call, to check the voice for mistakes. |
 | `voice-agent mcp` | Run the MCP server, so that Claude Code can start and steer calls. |
 
 Pass `--help` after a subcommand for the options of the subcommand.
 
-`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. The list shows as many calls as fit the window, and the total number of calls. Scroll to the end of the list to load older calls. To start a new call, press Ctrl-N on the list, or Enter while the list is empty. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S. To call again, select a call and press Ctrl-E to open the form filled from the call, or Ctrl-Y to redial the call at once with the same details. A redial starts with you listening in if you were listening on your last call, at the level you set last, and with the agent alone otherwise. Ctrl-E and Ctrl-Y work on a call too. Press Backspace or Delete to delete the selected ended call, the transcript of the call, and every recording of the call. Because a deleted call cannot be restored, `attach` asks for confirmation before `attach` deletes the call. Press Enter to delete the call, or Escape to keep the call. On a call, press:
+`voice-agent attach` keeps the list of calls up to date as calls start, change, and end. The list shows as many calls as fit the window, and the total number of calls. Scroll to the end of the list to load older calls.
+
+To start a new call, press Ctrl-N on the list, or Enter while the list is empty. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S.
+
+To call again, select a call. Then press Ctrl-E to open the form filled from the call, or Ctrl-Y to redial the call at once with the same details. If you were listening on your last call, a redial starts with you listening in, at the headset gain that you set last. Otherwise, a redial starts with the agent alone. When you quit `attach`, `attach` does not save whether you were listening, or the headset gain. Ctrl-E and Ctrl-Y work on a call too.
+
+Press Backspace or Delete to delete the selected ended call, the transcript of the call, and every recording of the call. Because you cannot restore a deleted call, `attach` asks for confirmation before `attach` deletes the call. Press Enter to delete the call, or Escape to keep the call.
+
+On a call, press:
 
 | Key | Action |
 |---|---|
 | Ctrl-L | Listen in. You hear the call, and the agent keeps talking. Press Ctrl-L again to stop listening. On a call that you have taken over, Ctrl-L hands the call back to the agent, and you keep listening. |
-| Ctrl-T | Take over. You talk on your headset, and the agent stays silent and follows the call. Press Ctrl-T again to hand the call back to the agent. |
+| Ctrl-T | Take over. The agent stops in the middle of the sentence. You talk on your headset, and the agent stays silent and follows the call. Press Ctrl-T again to hand the call back to the agent. |
 | Ctrl-U, Ctrl-D | Ctrl-U makes the voice of the other person in your headset louder by 3 decibels (dB). Ctrl-D makes the voice of the other person quieter by 3 dB. The call header shows the headset gain. |
 | Ctrl-P | Pause the agent, or resume a paused agent. The call header shows PAUSED while the agent is paused. |
 | Ctrl-C | End the call. Press Ctrl-C twice within a second, on any screen, to quit `attach`. |
-| Ctrl-R | Replay the recording of every line of the transcript, in order. Ctrl-R again stops the replay. |
+| Ctrl-R | Replay the recording of every line of the transcript, in order, on your speaker. Press Ctrl-R again to stop the replay. Click a line to play the recording of the line. |
+| Ctrl-O | Choose the microphone and the speaker. |
 | Escape | Go back to the list of calls. |
 
 To press keys on the phone keypad, for example to answer an automated menu, click the keys of the keypad in the bottom right of a running call, or type a digit, `*`, or `#` while the guidance box does not have the focus. While you have the call, each key goes out at once. While the agent has the call, the keypad collects the keys, and passes the keys to the agent after 2 seconds without a key. The agent also presses keys without help when an automated menu asks for a key.
 
-Each shortcut shows only while the shortcut would change the call. Use headphones to listen in or take over, so that the microphone does not send the voice of the other person back down the line.
+`attach` shows each shortcut only while the shortcut would change the call.
+
+### Choose the headset
+
+`attach` uses the microphone and the speaker of the computer that runs `attach`. The first time that you listen in or take over, macOS asks you to give your terminal program access to the microphone. Press Ctrl-O, on the list or on a call, to choose the devices. `attach` keeps the choice in `~/.config/voice-agent/attach.ini`:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| Microphone, Speaker | The devices. `attach` opens the devices when you listen in or take over, and a change applies to a call at once. | The system default |
+| Open the microphone and the speaker as two streams | Keeps the speaker at full quality. Use the setting when the microphone is a separate device. Do not use the setting with a Bluetooth headset, because the headset changes the audio quality while the speaker plays. | Off |
+| No headphones | Mutes the microphone while the speaker plays a voice. Without headphones, and with the setting off, the microphone sends the voice of the other person back to the other person. | Off |
+
+### Listen in and take over
+
+More than one `attach` can listen to a call, and each `attach` has a separate headset gain. One `attach` at a time can take a call over. You stay on the call when you press Escape to go back to the list.
+
+If the headset does not open when you take over, the agent still stops. You can press keys on the keypad, choose another device with Ctrl-O, or hand the call back with Ctrl-T.
+
+**If you quit `attach`, or `attach` loses the connection to the daemon, while you have taken a call over, the daemon ends the call.** Without you on the call, the other person would not hear anybody.
+
+When the agent or Claude asks you to take a call over, `attach` shows a prompt with the reason at the top of the screen. Press Ctrl-G to take the call over, or Ctrl-F to decline. The agent continues to run the call until you answer, and `attach` does not open the microphone before you accept.
 
 ## Use the agent from Claude Code
 
@@ -147,7 +176,7 @@ The daemon writes the following files to `~/Library/Application Support/voice-ag
 - `daemon.log` is the daemon log, when `voice-agent setup` runs the daemon.
 - `daemon.sock` is the control socket, the file through which a program sends commands to the daemon. Only your user account can open the control socket.
 
-The daemon records a call while `audio.save` is true, and records a practice call from `voice-agent mictest --audio-save`. An `call.assist` request can set `audio.save` during the call.
+The daemon records a call while `audio.save` is true, and records a practice call from `voice-agent mictest --audio-save`. A `call.assist` request can set `audio.save` during the call.
 
 [docs/protocol.md](docs/protocol.md) describes the commands of the control socket. Read the protocol description before you write a program that starts or steers calls.
 

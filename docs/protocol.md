@@ -15,8 +15,10 @@ The daemon checks the parameters of every request against `requests.json`. The t
 
 | Term | Meaning |
 |---|---|
-| line | The audio path between the agent and the other person: a Session Initiation Protocol (SIP) call, the local audio, or the simulated caller. The scheme of the `to` parameter of `call.start` selects the line. |
-| local audio | The microphone and the speaker of the computer that runs the daemon. |
+| line | The audio path between the agent and the other person: a Session Initiation Protocol (SIP) call, the headset of a client, or the simulated caller. The scheme of the `to` parameter of `call.start` selects the line. |
+| headset | The microphone and the speaker of the computer that runs a client. The daemon does not open an audio device. |
+| audio session | The audio streams that one connection holds for one call. |
+| audio frame | 32 milliseconds (ms) of audio. An HTTP/2 DATA frame is not an audio frame. |
 | voice | The speech model that turns the text of the agent into speech. |
 | stored opener | A short phrase, such as "Sure," or "Hi there,", that the voice renders when the daemon starts, so that a reply that starts with the phrase plays at once. |
 | turn model | The model that judges, from the audio of a turn, whether the other person has finished speaking. |
@@ -36,11 +38,19 @@ The daemon listens on a Unix socket:
 
 Because the socket has mode 600, and the directory that holds the socket has mode 700, only the user who runs the daemon can connect.
 
-The daemon speaks HTTP/2 on the socket, without TLS and without an upgrade request (h2c with prior knowledge, RFC 9113, section 3.3). The client opens one stream with `POST /rpc`, and keeps the stream open for as long as the client stays connected. The client writes its messages in the body of the request, and the daemon writes its messages in the body of the response. Any other path returns the status 404.
+The daemon speaks HTTP/2 on the socket, without TLS and without an upgrade request (h2c with prior knowledge, RFC 9113, section 3.3). One connection carries the following streams:
+
+| Request | Content |
+|---|---|
+| `POST /rpc` | The messages. The client opens the stream once, and keeps the stream open for as long as the client stays connected. The client writes messages in the body of the request, and the daemon writes messages in the body of the response. |
+| `GET /audio/<call_id>/other`, `GET /audio/<call_id>/agent`, `POST /audio/<call_id>/microphone` | The audio of one call, after `audio.open` (see [Hear a call](#hear-a-call)). |
+| `GET /recording/<call_id>/<seq>` | The recording of one event (see [Play a recording](#play-a-recording)). |
+
+The daemon returns the status 404 for any other path, for an audio stream without an audio session, and for a recording that does not exist.
 
 Every message is one JSON object on one line, in UTF-8, ended by a newline. This document pretty-prints the examples for reading. On the stream, each example is a single line.
 
-Closing the connection ends every subscription that the connection holds. Closing the connection does not affect any call.
+Closing the connection ends every subscription and every audio session that the connection holds. Closing the connection does not affect a call, except a call that the connection has taken over (see [Take a call over](#take-a-call-over)).
 
 ## Messages
 
@@ -78,7 +88,7 @@ An error reply carries `code` and `message`. The `code` is one of the codes of [
 {
   "jsonrpc": "2.0",
   "id": 7,
-  "error": {"code": -32006, "message": "the local audio is in use by call 20261229T013708Z"}
+  "error": {"code": -32006, "message": "another client has taken over the call"}
 }
 ```
 
@@ -110,7 +120,7 @@ A notification carries the event in `params`: the `call_id` of the call, `time`,
 
 ## Parties
 
-A client declares the party of the connection in the `client` parameter of `ping`: `user` for the terminal interface, or `claude` for the MCP server. A connection can send `ping` at any time. A later `ping` must name the same client. `call.start`, `call.assist`, `call.stop`, and `call.delete` need a `ping` first, because each of the four methods needs the party. Every other method works without a `ping`.
+A client declares the party of the connection in the `client` parameter of `ping`: `user` for the terminal interface, or `claude` for the MCP server. A connection can send `ping` at any time. A later `ping` must name the same client. `call.start`, `call.assist`, `call.stop`, `call.delete`, `audio.open`, and `audio.close` need a `ping` first, because each of the six methods needs the party. Every other method works without a `ping`.
 
 The `by` field of an event names who did something on the call, from one set of actors:
 
@@ -177,10 +187,10 @@ The scheme of `to` selects the line:
 
 - `tel:` dials a phone number in the international format (E.164), such as `+15555550134`, through the SIP provider (the SIP trunk).
 - `sip:` dials a SIP address.
-- `local:` uses the local audio.
+- `local:` calls the user of a client (see [Answer a local call](#answer-a-local-call)).
 - `simulated:` plays a scripted test caller.
 
-Because the user is the other person on a `local:` call, `audio.input_mode` must be `agent`. Every call starts with `audio.output_mode` `agent`.
+Every call starts with `audio.input_mode` `agent` and `audio.output_mode` `agent`.
 
 ### Follow a call
 
@@ -289,33 +299,100 @@ When `brief.assist_request_allowed` is true, the agent asks for help with the `a
 }
 ```
 
+The agent can also ask the user to take the call over, with `mode` `take_over`, or to listen in, with `mode` `listen_in`. Neither request changes an audio mode. The agent continues to run the call, and the user decides:
+
+- To accept a take-over, a client of the user sends `call.assist` with the `assist_id` and `audio.output_mode` `user`.
+- To decline a take-over, a client sends `call.assist` with the `assist_id` and a `text` that tells the agent to continue.
+- To listen in, a client sends `audio.open`. A `listen_in` request does not need an answer.
+
 An assist request takes one answer. `call.assist` with `assist_id` null guides the agent unprompted. The daemon records each `call.assist` as an `assist.action` event.
 
-### Change the audio modes
+### Hear a call
 
-`audio.input_mode` and `audio.output_mode` route the audio of the call:
+`audio.open` starts an audio session, and returns the path and the rate of three streams. Only a client with the party `user` can start an audio session.
 
-| Modes | Use |
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "audio.open",
+  "params": {"call_id": "20261229T014508Z"}
+}
+```
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "result": {
+    "other": {"path": "/audio/20261229T014508Z/other", "rate": 16000},
+    "agent": {"path": "/audio/20261229T014508Z/agent", "rate": 24000},
+    "microphone": {"path": "/audio/20261229T014508Z/microphone", "rate": 16000}
+  }
+}
+```
+
+The client then opens the streams on the same connection:
+
+1. Open `other` and `agent` with `GET`. The daemon starts to send audio when both streams are open.
+2. Open `microphone` with `POST`, if the user can talk. The client can open `microphone` at any time during the audio session. While the user only listens, the client does not need to send audio on the `microphone` stream.
+
+Each stream holds signed 16-bit little-endian samples of one channel (pulse-code modulation, PCM), without a header. Because an HTTP/2 DATA frame can end in the middle of a sample, a client must join the bytes before the client reads the samples.
+
+`other` and `agent` cover the same time. For every 2 samples of `other`, the daemon sends 3 samples of `agent`, and sends silence for a voice that is silent. A client mixes the two voices by position, without timestamps. The client also sets the gain, and buffers the audio against uneven arrival.
+
+When a client falls more than 0.5 seconds behind, the daemon drops audio from both streams together. Any number of clients can hear one call.
+
+`audio.close` ends the audio session of the connection. The daemon sets `audio.input_mode` to `agent+user` when the first client starts an audio session, and back to `agent` when the last audio session ends. `call.assist` with `audio.input_mode` `agent` ends every audio session of the call, for every client.
+
+While a client does not hear the call, `audio.levels` events are enough to draw level meters.
+
+### Take a call over
+
+To take a call over, a client with the party `user` sends `call.assist` with `audio.output_mode` `user`:
+
+1. The daemon mutes the agent in the middle of the sentence. A `line.interrupted` event records how much of the sentence the other person heard.
+2. The daemon publishes an `audio.modify` event, and tells the agent about the take-over.
+3. The other person hears the `microphone` stream of the connection that sent the request.
+
+The take-over does not wait for an audio session, and does not end when the audio session ends. A user whose headset fails has still stopped the agent, and can press keys or hand the call back.
+
+The take-over belongs to the connection. One connection at a time can hold a take-over, and the daemon refuses a second connection with error -32006. To hand the call back, any client sends `call.assist` with `audio.output_mode` `agent`. The agent then replies as soon as the other person is not speaking. When the connection that holds the take-over closes, for any reason, the daemon ends the call with the code `client.lost`, because the other person would not hear anybody.
+
+During a take-over, the daemon transcribes the `microphone` stream, and publishes each turn of the user as a `line.said` event with `by` set to `user`. The user needs headphones, or a client that mutes the microphone while the speaker plays. Otherwise the microphone records the voice of the other person from the speaker, and the other person hears an echo.
+
+Claude cannot take a call over. `call.assist` from Claude with `audio.output_mode` `user` does not change a mode. The `assist.action` event tells the clients of the user about the request, and the user decides.
+
+### Pause the agent
+
+`call.assist` with `audio.output_mode` `none` pauses the agent, once the sentence that plays has finished. Because the agent finishes the sentence, the other person does not hear half a sentence and then silence. `audio.output_mode` `agent` resumes the agent.
+
+### The audio modes
+
+`audio.input_mode` and `audio.output_mode` show who is on the call:
+
+| Modes | Meaning |
 |---|---|
 | `agent` / `agent` | The agent runs the call alone. |
 | `agent+user` / `agent` | The user listens in. The agent continues to run the call. |
-| `agent+user` / `user` | The user takes over. The other person hears only the user. The agent hears the call and stays silent. |
-| `agent` / `none`, or `agent+user` / `none` | A client has paused the call. Nobody speaks to the other person. |
-
-A mode change takes effect in four steps:
-
-1. When a change moves the output from the agent to `none` or `user`, the daemon waits until the agent finishes the sentence that is playing. Because of the wait, the other person does not hear half a sentence and then another voice. The daemon applies any other change at once.
-2. The daemon switches the audio.
-3. The daemon publishes an `audio.modify` event.
-4. The daemon tells the agent about the new modes in an instruction from the daemon.
+| `agent` / `user`, or `agent+user` / `user` | The user has taken over. The other person hears only the user. The agent hears the call and stays silent. |
+| `agent` / `none`, or `agent+user` / `none` | A client has paused the agent. Nobody speaks to the other person. |
 
 While `audio.output_mode` is not `agent`, the daemon does not start a reply. The daemon still transcribes each turn of the other person and publishes the turn as a `line.said` event. The daemon also passes the turn to the agent, so that the agent has the whole conversation when a client sets `audio.output_mode` back to `agent`. The `call.state` value shows what the agent listens to: `listening.paused` while `audio.output_mode` is `none`, and `listening.user` while the user has taken over.
 
-During a take-over, the daemon also transcribes the local microphone, and publishes each turn of the user as a `line.said` event with `by` set to `user`. Use headphones during a take-over. Without headphones, the local microphone records the voice of the other person from the local speaker, and the daemon sends the recorded voice back to the other person.
+### Answer a local call
 
-When `audio.output_mode` is `agent` again, the agent replies as soon as the other person is not speaking, without waiting for a turn of the other person.
+On a `local:` call, the user of a client is the other person:
 
-The local audio serves one call at a time. A mode that includes `user` needs the local audio, and a `local:` call holds the local audio whatever the modes are. `audio.input_device`, `audio.output_device`, and `audio.separate_streams` cannot change during a call.
+1. The call rings until a client sends `audio.open`. The first client to send `audio.open` answers the call.
+2. The call starts when the client that answered the call opens the `microphone` stream.
+3. For each audio frame that arrives on the `microphone` stream, the daemon sends the client the audio frame of the agent for the same time. A client must send audio without a pause, and must send silence for a muted microphone.
+4. The call ends with `call.hung_up` when the `microphone` stream ends.
+
+The call ends with `call.no_answer` when no client answers within 60 seconds.
+
+### Play a recording
+
+While `audio.save` is true, the daemon records each `line.said` event. `GET /recording/<call_id>/<seq>` returns the recording of the event with that `seq`, as a file in the Free Lossless Audio Codec (FLAC). The daemon returns the status 404 until the recording exists. The recording of a turn exists shortly after the event. The recording of agent speech exists once the speech of the event has played. `audio_path` in an event is a path on the computer that runs the daemon. A client uses `audio_path` only to see that the event has a recording.
 
 ### End and delete a call
 
