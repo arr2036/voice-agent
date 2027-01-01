@@ -4,9 +4,10 @@ G.711 carries 8 kHz audio as one byte per sample. Each byte holds a sign, a
 3-bit segment, and a 4-bit step within the segment, so that quiet sounds get
 finer steps than loud sounds. These functions convert between float samples
 from -1 to 1 and the bytes of an RTP payload, with numpy, a whole packet at a
-time. The coders give the same bytes and samples as the `audioop` module of
-Python 3.12 for every 16-bit sample and every byte, which tests/test_g711.py
-checks. `audioop` leaves Python in 3.13, so this module replaces the module.
+time. `audioop` left the standard library in Python 3.13, so this module
+replaces `audioop`. The coders give the same bytes and samples as `audioop`
+for every 16-bit sample and every byte. tests/test_g711.py checks the coders
+against the output of `audioop` in tests/data/g711/.
 """
 
 import numpy as np
