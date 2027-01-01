@@ -4,7 +4,8 @@ description = "Telephone voice agent with local speech models and Claude"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+# The pjsua2 wheel works with Python 3.14 only.
+requires-python = ">=3.14,<3.15"
 dynamic = ["version"]
 dependencies = [
     "anthropic>=2.25,<3",
@@ -15,6 +16,9 @@ dependencies = [
     "num2words>=0.5.14",
     "numpy>=2.4.6",
     "onnxruntime>=1.32.0",
+    # PyPI has no wheel of pjsua2. The workflow pjsua2-wheel.yml builds the
+    # wheel, and the release holds the source of the wheel.
+    "pjsua2 @ https://github.com/arr2036/voice-agent/releases/download/pjsua2-2.18-5/pjsua2-2.18-cp314-cp314-macosx_14_0_arm64.whl",
     "rich>=15,<16",
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
@@ -31,6 +35,10 @@ dev = ["pylint", "pytest"]
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+# For the URL of the pjsua2 wheel.
+allow-direct-references = true
 
 [tool.hatch.version]
 source = "vcs"

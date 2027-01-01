@@ -15,17 +15,17 @@ A new call starts from a form: the number to call, the goal, and the facts that 
 ## Requirements
 
 - A Mac with Apple silicon. The speech models run on the graphics processor (GPU) of the Mac, through MLX, the machine learning framework of Apple.
-- Python 3.14 or later.
+- Python 3.14. voice-agent installs a prebuilt package of PJSIP, the library that places the telephone calls. The prebuilt package does not work with any other version of Python.
 - The Xcode command line tools, for `voice-agent setup`. Install the Xcode command line tools with `xcode-select --install`.
 - Access to the Claude API.
 - A Session Initiation Protocol (SIP) trunk, for calls to telephone numbers. A SIP trunk is an account with a telephone provider that connects internet calls to the telephone network. Calls through the microphone and speakers of the Mac do not need a SIP trunk.
 
 ## Install
 
-Install the package from the private repository:
+Install voice-agent from the GitHub repository of voice-agent:
 
 ```sh
-pip install git+ssh://git@github.com/arr2036/voice-agent.git
+pip install git+https://github.com/arr2036/voice-agent.git
 ```
 
 Then give the voice-agent background service (the daemon) access to Claude:
