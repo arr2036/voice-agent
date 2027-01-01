@@ -1,0 +1,80 @@
+# Build the wheel of pjsua2, the Python bindings of PJSIP, and attach the
+# wheel to a release.
+#
+# pyproject.toml names the wheel by the URL of the release, and uv.lock holds
+# the hash of the wheel. Because a new build changes the hash, the workflow
+# never replaces the wheel of a release. To publish a new wheel, raise
+# WHEEL_BUILD, and then name the new release in pyproject.toml.
+name: pjsua2 wheel
+
+on:
+  push:
+    paths:
+      - packaging/pjsua2/**
+      - .github/workflows/pjsua2-wheel.yml
+
+env:
+  PJSIP_VERSION: "2.18"
+  WHEEL_BUILD: "1"
+
+jobs:
+  wheel:
+    name: Build the wheel
+    runs-on: macos-15
+    permissions:
+      # To create the release.
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Find the wheel of an earlier build
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: pjsua2-${{ env.PJSIP_VERSION }}-${{ hashFiles('packaging/pjsua2/**') }}
+
+      - name: Install uv and Python 3.14
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+
+      - name: Install swig
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: brew install swig
+
+      - name: Build the wheel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          uv run --no-project --with setuptools --with wheel \
+            packaging/pjsua2/wheel_build.sh "$RUNNER_TEMP/pjproject" dist
+
+      - name: Import the wheel
+        run: |
+          uv run --no-project --with dist/*.whl \
+            python -c "import pjsua2; print(pjsua2.Endpoint().libVersion().full)"
+
+      - name: Attach the wheel to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: pjsua2-${{ env.PJSIP_VERSION }}-${{ env.WHEEL_BUILD }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Keeping the release $TAG, which has a wheel already"
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          The wheel of pjsua2, the Python bindings of PJSIP $PJSIP_VERSION, for
+          Python 3.14 on a Mac with Apple silicon and macOS 14 or later.
+          voice-agent installs the wheel as a dependency.
+
+          PJSIP is free software under the GNU General Public License, version
+          2 or later. The source is the tag $PJSIP_VERSION of
+          https://github.com/pjsip/pjproject, with the patch, the settings, and
+          the build script in
+          https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/packaging/pjsua2
+          EOF
+          gh release create "$TAG" dist/*.whl --target "$GITHUB_SHA" \
+            --title "pjsua2 $PJSIP_VERSION wheel, build $WHEEL_BUILD" \
+            --notes-file notes.md --latest=false
