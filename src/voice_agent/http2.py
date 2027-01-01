@@ -372,19 +372,6 @@ class Http2Connection:
                                      dict(event.headers))
                 self._streams[event.stream_id] = stream
                 self._on_request(stream)
-            case h2.events.ResponseReceived():
-                if event.stream_id in self._streams:
-                    self._streams[event.stream_id].headers_received(
-                        dict(event.headers))
-            case h2.events.DataReceived():
-                stream = self._streams.get(event.stream_id)
-                if stream is None:
-                    # The data crossed the reset of the stream.
-                    self._h2.acknowledge_received_data(
-                        event.flow_controlled_length, event.stream_id)
-                else:
-                    stream.data_received(event.data,
-                                         event.flow_controlled_length)
             case h2.events.WindowUpdated() | \
                     h2.events.RemoteSettingsChanged():
                 # New credit for the connection, or a new setting, can free
@@ -392,14 +379,29 @@ class Http2Connection:
                 for stream in list(self._streams.values()):
                     if stream.has_data:
                         self.stream_flush(stream)
-            case h2.events.StreamEnded():
-                stream = self._streams.get(event.stream_id)
-                if stream is not None:
-                    stream.ended(is_gone=False)
-                    self.stream_retire(stream)
-            case h2.events.StreamReset():
-                stream = self._streams.pop(event.stream_id, None)
-                if stream is not None:
-                    stream.ended(is_gone=True)
             case h2.events.ConnectionTerminated():
                 self.close()
+            case h2.events.DataReceived() \
+                    if event.stream_id not in self._streams:
+                # The data crossed the reset of the stream.
+                self._h2.acknowledge_received_data(
+                    event.flow_controlled_length, event.stream_id)
+            case h2.events.ResponseReceived() | h2.events.DataReceived() | \
+                    h2.events.StreamEnded() | h2.events.StreamReset() \
+                    if event.stream_id in self._streams:
+                self._stream_event_handle(self._streams[event.stream_id],
+                                          event)
+
+    def _stream_event_handle(self, stream: Http2Stream,
+                             event: h2.events.Event) -> None:
+        match event:
+            case h2.events.ResponseReceived():
+                stream.headers_received(dict(event.headers))
+            case h2.events.DataReceived():
+                stream.data_received(event.data, event.flow_controlled_length)
+            case h2.events.StreamEnded():
+                stream.ended(is_gone=False)
+                self.stream_retire(stream)
+            case h2.events.StreamReset():
+                del self._streams[stream.stream_id]
+                stream.ended(is_gone=True)
