@@ -3,7 +3,6 @@ control socket, with real calls and a fake speech model. No test opens an
 audio device: the tests speak and listen on the streams."""
 
 import asyncio
-import functools
 import io
 import json
 import os
@@ -15,17 +14,18 @@ from pathlib import Path
 import numpy as np
 import soundfile
 
-from voice_agent import line
+from voice_agent import line, microphone
 from voice_agent.abstract_line import AbstractLine
 from voice_agent.call import CallResources
 from voice_agent.registry import CallRegistry
 from voice_agent.pcm import HEARING_FRAME_SAMPLES, SPEAKING_FRAME_SAMPLES
 from voice_agent.protocol import ControlClient, ControlError
+from voice_agent.server import UnixServer
+from voice_agent.transport import UnixTransport
 
 from test_conversation import FakeClient
 from test_conversation import FakeSpeech as ConversationSpeech
-from test_daemon import (ENDED_CALL, ENDED_CALL_ID, VERDICT, _serve,
-                         judged)
+from test_daemon import (ENDED_CALL, ENDED_CALL_ID, VERDICT, judged)
 
 LOUD = np.full(HEARING_FRAME_SAMPLES, 0.3, dtype=np.float32)
 
@@ -101,14 +101,13 @@ class AbstractCallsTest(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.registry = CallRegistry(CallResources(
             self.speech, _Claude("Thanks for waiting."), self.folder))
-        server = await asyncio.start_unix_server(
-            functools.partial(_serve, self.registry), str(self.socket_path))
-        self.addAsyncCleanup(server.wait_closed)
-        self.addCleanup(server.close)
+        server = UnixServer(self.registry, self.socket_path)
+        await server.start()
+        self.addAsyncCleanup(server.close)
         self.addAsyncCleanup(self.registry.close)
 
     async def _connect(self, party: str = "user") -> ControlClient:
-        client = ControlClient(party, self.socket_path)
+        client = ControlClient(party, UnixTransport(self.socket_path))
         await client.__aenter__()
         self.addAsyncCleanup(client.__aexit__, None, None, None)
         return client
@@ -171,6 +170,11 @@ class ClientAudioTest(AbstractCallsTest):
 
     async def test_a_take_over_reaches_the_line_and_the_transcript(
             self) -> None:
+        # The test sends more than a second of audio at once, which the
+        # daemon would take for audio that arrives late.
+        patch = unittest.mock.patch.object(microphone, "_LATE_S", 60)
+        patch.start()
+        self.addCleanup(patch.stop)
         client = await self._connect()
         call_id = await self._start(client)
         reply = await client.request("call.assist", call_id=call_id,
@@ -242,13 +246,14 @@ class ClientAudioTest(AbstractCallsTest):
                              ("GET", "/audio/20990101T000000Z/other"),
                              ("GET", "/nothing")):
             with self.subTest(path=path):
-                stream = client._http.request(method, path, is_ended=True)
+                stream = client._http.request(method, client._path + path,
+                                              is_ended=True)
                 self.assertEqual(await client._status_wait(stream), 404)
         await client.audio_open(call_id)
         for method, path in (("POST", f"/audio/{call_id}/other"),
                              ("GET", f"/audio/{call_id}/speaker")):
             with self.subTest(path=path):
-                stream = client._http.request(method, path)
+                stream = client._http.request(method, client._path + path)
                 self.assertEqual(await client._status_wait(stream), 404)
 
     async def test_a_client_answers_a_local_call(self) -> None:
@@ -318,16 +323,16 @@ class RecordingTest(unittest.IsolatedAsyncioTestCase):
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         socket_path = Path(folder.name) / "daemon.sock"
         registry = CallRegistry(CallResources(None, None, self.folder))
-        server = await asyncio.start_unix_server(
-            functools.partial(_serve, registry), str(socket_path))
-        self.addAsyncCleanup(server.wait_closed)
-        self.addCleanup(server.close)
-        self.client = ControlClient("user", socket_path)
+        server = UnixServer(registry, socket_path)
+        await server.start()
+        self.addAsyncCleanup(server.close)
+        self.client = ControlClient("user", UnixTransport(socket_path))
         await self.client.__aenter__()
         self.addAsyncCleanup(self.client.__aexit__, None, None, None)
 
     async def _status(self, path: str) -> int:
-        stream = self.client._http.request("GET", path, is_ended=True)
+        stream = self.client._http.request("GET", self.client._path + path,
+                                           is_ended=True)
         return await self.client._status_wait(stream)
 
     async def test_a_recording_arrives_whole(self) -> None:

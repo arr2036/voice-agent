@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import contextlib
 import faulthandler
-import functools
 import json
 import os
 import shutil
@@ -27,14 +26,16 @@ import httpx2
 
 from voice_agent import daemon
 from voice_agent.call import CallResources
-from voice_agent.connection import ClientConnection
 from voice_agent.subscription import _Levels
 from voice_agent.registry import CallRegistry
+from voice_agent.server import UnixServer
 from voice_agent.events import EventBus
 from voice_agent.folderwatch import FolderWatch
 from voice_agent.http2 import Http2Connection, Http2Stream
-from voice_agent.protocol import (PROTOCOL_VERSION, RPC_PATH, ControlClient,
+from voice_agent.protocol import (PROTOCOL_VERSION, SESSION_HEADER,
+                                  SESSION_PATH, ControlClient,
                                  ControlError)
+from voice_agent.transport import UnixTransport
 
 ENDED_CALL_ID = "20261229T014508Z"
 
@@ -169,17 +170,29 @@ class RawConnection:
 
     def __init__(self, http: Http2Connection) -> None:
         self.http = http
-        self._rpc = http.request("POST", RPC_PATH)
-        self._lines = self._rpc.lines()
+        self._messages = http.request("POST", SESSION_PATH, is_ended=True)
+        self._rpc: Http2Stream = None
+        # The path of the session, which every other request starts with.
+        self.path: str = None
+        self._lines = self._messages.lines()
         self._task = asyncio.create_task(self._run())
         self._reading: asyncio.Future | None = None
         self._request_ids = 0
 
     @classmethod
     async def open(cls, socket_path: Path) -> "RawConnection":
-        """Connect to the daemon."""
-        return cls(Http2Connection(
+        """Connect to the daemon, and open a session."""
+        connection = cls(Http2Connection(
             *await asyncio.open_unix_connection(socket_path)))
+        await connection.session_open()
+        return connection
+
+    async def session_open(self) -> None:
+        """Wait for the name of the session, and open the request that
+        carries the lines."""
+        headers = await asyncio.wait_for(self._messages.response_wait(), 5)
+        self.path = f"{SESSION_PATH}/{headers[SESSION_HEADER]}"
+        self._rpc = self.http.request("POST", f"{self.path}/rpc")
 
     async def _run(self) -> None:
         with contextlib.suppress(ConnectionError):
@@ -212,11 +225,6 @@ class RawConnection:
         self.http.close()
 
 
-async def _serve(registry: CallRegistry, reader: asyncio.StreamReader,
-                 writer: asyncio.StreamWriter) -> None:
-    await ClientConnection(registry, reader, writer).run()
-
-
 def _ended(call_id: str) -> dict:
     """Return the `subscription.ended` notification of a call, without the
     time."""
@@ -244,17 +252,16 @@ class AbstractDaemonTest(unittest.IsolatedAsyncioTestCase):
         self.judge = FakeJudge()
         self.registry = CallRegistry(CallResources(None, self.judge, folder))
         registry = self.registry
-        self._server = await asyncio.start_unix_server(
-            functools.partial(_serve, registry), path=str(self.socket_path))
+        self._server = UnixServer(registry, self.socket_path)
+        await self._server.start()
 
     async def asyncTearDown(self) -> None:
-        self._server.close()
-        await self._server.wait_closed()
         await self.registry.close()
+        await self._server.close()
         self._folder.cleanup()
 
     def _client(self, party: str = "claude") -> ControlClient:
-        return ControlClient(party, self.socket_path)
+        return ControlClient(party, UnixTransport(self.socket_path))
 
     async def _connect(self) -> RawConnection:
         connection = await RawConnection.open(self.socket_path)
@@ -949,15 +956,21 @@ class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
                      writer: asyncio.StreamWriter) -> None:
         tasks = []
 
+        opened: list[Http2Stream] = []
+
         def request_open(stream: Http2Stream) -> None:
-            stream.respond(200)
-            tasks.append(asyncio.create_task(self._answer(stream)))
+            opened.append(stream)
+            if stream.headers[":path"] == SESSION_PATH:
+                stream.respond(200, fields={SESSION_HEADER: "s"})
+            else:
+                tasks.append(asyncio.create_task(
+                    self._answer(stream, opened[0])))
 
         await Http2Connection(reader, writer, request_open).run()
         await asyncio.gather(*tasks)
 
     @staticmethod
-    async def _answer(stream: Http2Stream) -> None:
+    async def _answer(stream: Http2Stream, messages: Http2Stream) -> None:
         # The ping gets a good result. call.subscribe gets a bad
         # notification and a good one, then a result without seq_pos.
         async for line in stream.lines():
@@ -979,12 +992,12 @@ class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
             for reply in replies:
                 if "result" in reply:
                     reply["id"] = request["id"]
-                stream.write(json.dumps({"jsonrpc": "2.0", **reply}).encode()
-                             + b"\n")
+                messages.write(json.dumps({"jsonrpc": "2.0", **reply})
+                               .encode() + b"\n")
 
     async def test_a_bad_result_fails_and_a_bad_event_is_dropped(
             self) -> None:
-        async with ControlClient("user", self.socket_path) as client:
+        async with ControlClient("user", UnixTransport(self.socket_path)) as client:
             with self.assertLogs("voice_agent.protocol") as logs:
                 with self.assertRaisesRegex(ControlError,
                                             "seq_pos is required"):
@@ -1052,7 +1065,7 @@ class ConnectFailureTest(unittest.IsolatedAsyncioTestCase):
             server = await asyncio.start_unix_server(serve, path=str(path))
             try:
                 with self.assertRaisesRegex(ControlError, "does not speak HTTP/2"):
-                    async with ControlClient("user", path):
+                    async with ControlClient("user", UnixTransport(path)):
                         pass
                 await asyncio.wait_for(closed.wait(), 5)
             finally:
@@ -1091,12 +1104,12 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                 # The daemon creates the folder, and then the socket.
                 with FolderWatch(Path(parent)) as watch:
                     while not folder.exists():
-                        await asyncio.wait_for(watch.changed(), 5)
+                        await asyncio.wait_for(watch.wait(), 5)
                 with FolderWatch(folder) as watch:
                     while not socket_path.exists():
-                        await asyncio.wait_for(watch.changed(), 5)
+                        await asyncio.wait_for(watch.wait(), 5)
                 # The daemon answers only after the daemon has set the mode.
-                async with ControlClient("user", socket_path):
+                async with ControlClient("user", UnixTransport(socket_path)):
                     self.assertEqual(stat.S_IMODE(
                         socket_path.stat().st_mode), 0o600)
                     self.assertEqual(stat.S_IMODE(folder.stat().st_mode),

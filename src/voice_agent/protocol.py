@@ -1,8 +1,8 @@
 """The client side of the daemon protocol that docs/protocol.md describes.
 
 `ControlClient` is the one client that the terminal interface, the MCP
-server, and the practice call use. The messages travel as JSON lines on one
-HTTP/2 stream. The client is asyncio throughout: one reader task takes every
+server, and the practice call use. The messages travel as JSON lines on
+HTTP/2, as `server.py` describes. The client is asyncio throughout: one reader task takes every
 message from the daemon, resolves the future of the request that a reply
 answers, and puts each notification on the queue of the call that the
 notification belongs to. Nothing blocks and nothing polls. The client checks
@@ -16,12 +16,12 @@ import itertools
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
-from pathlib import Path
 
 from .callaudio import CallAudio
 from .http2 import Http2Connection, Http2Stream
-from .paths import SOCKET_PATH
 from .settings import RequestError
+from .transport import (AbstractTransport, TransportError,
+                        transport_load)
 from .validation import params_check, result_check
 
 LOG = logging.getLogger("voice_agent.protocol")
@@ -30,20 +30,29 @@ LOG = logging.getLogger("voice_agent.protocol")
 # Raise the version when a message changes so that a peer that is one
 # version behind would misread the message, such as a field that a client
 # needs and an older daemon leaves out.
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 
-# The path of the HTTP/2 stream that carries the JSON-RPC messages.
-RPC_PATH = "/rpc"
+# The request that opens a session, and the header that names the session.
+# The path of every other request starts with the path of the session.
+SESSION_PATH = "/session"
+SESSION_HEADER = "x-session"
 
 
 def audio_path(call_id: str, name: str) -> str:
-    """Return the path of an audio stream of a call: `other`, `agent`, or
-    `microphone`."""
+    """Return the path of a voice of a call, `other` or `agent`, below the
+    path of the session."""
     return f"/audio/{call_id}/{name}"
 
 
+def microphone_path(call_id: str) -> str:
+    """Return the path of the microphone for a call, below the path of the
+    session. The number of the request follows the path."""
+    return f"/microphone/{call_id}"
+
+
 def recording_path(call_id: str, seq: int) -> str:
-    """Return the path of the recording of the event `seq` of a call."""
+    """Return the path of the recording of the event `seq` of a call, below
+    the path of the session."""
     return f"/recording/{call_id}/{seq}"
 
 
@@ -57,7 +66,7 @@ class ControlError(Exception):
 
 
 class DaemonAbsentError(ControlError):
-    """No daemon listens on the control socket."""
+    """No daemon answers."""
 
 
 def _event_from(method: str, params: dict) -> dict:
@@ -72,14 +81,19 @@ class ControlClient:
 
     `async with ControlClient("user") as client:` connects, and sends a
     `ping`, which sets `version` and `protocol` to those of the daemon.
+    Without `transport`, the client connects as `config.ini` says.
     """
 
-    def __init__(self, party: str, socket_path: Path = SOCKET_PATH) -> None:
+    def __init__(self, party: str,
+                 transport: AbstractTransport | None = None) -> None:
         self._party = party
-        self._socket_path = socket_path
+        self._transport = transport or transport_load()
 
         self._http: Http2Connection = None
-        # The stream that carries the JSON-RPC messages.
+        # The path of the session, the stream of the messages from the daemon,
+        # and the stream of the requests.
+        self._path: str = None
+        self._messages: Http2Stream = None
         self._rpc: Http2Stream = None
         self._tasks: list[asyncio.Task] = []
         self._request_ids = itertools.count(1)
@@ -95,17 +109,12 @@ class ControlClient:
 
     async def __aenter__(self) -> "ControlClient":
         try:
-            reader, writer = await asyncio.open_unix_connection(
-                self._socket_path)
-        except (FileNotFoundError, ConnectionRefusedError) as error:
-            raise DaemonAbsentError(
-                f"no daemon answers on {self._socket_path}, start the "
-                "daemon with voice-agent daemon") from error
-        self._http = Http2Connection(reader, writer)
-        self._rpc = self._http.request("POST", RPC_PATH)
-        self._tasks = [asyncio.create_task(self._connection_run()),
-                       asyncio.create_task(self._read_run())]
+            self._http = await self._transport.connect()
+        except TransportError as error:
+            raise DaemonAbsentError(str(error)) from error
+        self._tasks = [asyncio.create_task(self._connection_run())]
         try:
+            await self._session_open()
             reply = await self.request("ping", client=self._party)
         except BaseException:
             # `async with` calls `__aexit__` only after `__aenter__` returns.
@@ -114,6 +123,21 @@ class ControlClient:
         self.version = reply["version"]
         self.protocol = reply["protocol"]
         return self
+
+    async def _session_open(self) -> None:
+        self._messages = self._http.request("POST", SESSION_PATH,
+                                            is_ended=True)
+        status = await self._status_wait(self._messages)
+        if status == 401:
+            raise ControlError("the daemon refuses the token")
+        if status != 200:
+            raise ControlError("the daemon does not open a session, and may "
+                               "be older than this program, restart the "
+                               f"daemon (status {status})")
+        headers = await self._messages.response_wait()
+        self._path = f"{SESSION_PATH}/{headers[SESSION_HEADER]}"
+        self._rpc = self._http.request("POST", f"{self._path}/rpc")
+        self._tasks.append(asyncio.create_task(self._read_run()))
 
     async def __aexit__(self, *exc) -> None:
         await self._close()
@@ -133,7 +157,7 @@ class ControlClient:
 
     async def _read_run(self) -> None:
         try:
-            async for line in self._rpc.lines():
+            async for line in self._messages.lines():
                 self._message_take(json.loads(line))
         finally:
             self._http.close()
@@ -209,22 +233,23 @@ class ControlClient:
         """Start an audio session on a call, and open the streams of the
         session."""
         reply = await self.request("audio.open", call_id=call_id)
-        streams = [
-            self._http.request("GET", reply["other"]["path"], is_ended=True),
-            self._http.request("GET", reply["agent"]["path"], is_ended=True),
-            self._http.request("POST", reply["microphone"]["path"])]
-        for stream in streams:
-            if await self._status_wait(stream) != 200:
+        voices = [self._http.request("GET", self._path + reply[name]["path"],
+                                     is_ended=True)
+                  for name in ("other", "agent")]
+        for voice in voices:
+            if await self._status_wait(voice) != 200:
                 raise ControlError("the daemon ended the audio of the call")
-        return CallAudio(*streams)
+        # One request carries the whole microphone.
+        return CallAudio(*voices, self._http.request(
+            "POST", f"{self._path}{reply['microphone']['path']}/0"))
 
     async def recording_read(self, call_id: str, seq: int) -> bytes | None:
         """Return the FLAC file of the event `seq` of a call, or None when no
         such recording exists."""
         if self.closed.is_set():
             raise ControlError(self._close_reason)
-        stream = self._http.request("GET", recording_path(call_id, seq),
-                                    is_ended=True)
+        stream = self._http.request(
+            "GET", self._path + recording_path(call_id, seq), is_ended=True)
         if await self._status_wait(stream) != 200:
             return None
         return b"".join([chunk async for chunk in stream.chunks()])

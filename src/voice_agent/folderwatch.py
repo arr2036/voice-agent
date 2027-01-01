@@ -23,7 +23,7 @@ class FolderWatch:
     def __init__(self, path: Path) -> None:
         self._fd = os.open(path, os.O_EVTONLY)
         self._kqueue = select.kqueue()
-        # EV_CLEAR keeps one pending report until `changed()` reads the
+        # EV_CLEAR keeps one pending report until `wait()` reads the
         # report, however many changes happen.
         self._kqueue.control([select.kevent(
             self._fd, filter=select.KQ_FILTER_VNODE,
@@ -37,9 +37,9 @@ class FolderWatch:
         self._kqueue.close()
         os.close(self._fd)
 
-    async def changed(self) -> None:
+    async def wait(self) -> None:
         """Wait for a change to the entries of the folder since the watch
-        started, or since the last return of `changed()`."""
+        started, or since the last return of `wait()`."""
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         loop.add_reader(self._kqueue.fileno(), self._wake, future)

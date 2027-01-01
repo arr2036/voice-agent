@@ -22,7 +22,7 @@ class FolderWatchTest(unittest.IsolatedAsyncioTestCase):
                     FolderWatch(Path(folder)) as watch, \
                     socket.socket(socket.AF_UNIX) as server:
                 server.bind(str(Path(folder) / "daemon.sock"))
-                await asyncio.wait_for(watch.changed(), 2)
+                await asyncio.wait_for(watch.wait(), 2)
 
 
 if __name__ == "__main__":

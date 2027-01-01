@@ -32,7 +32,6 @@ from mcp_types import NotificationParams, RequestParams, Result
 from pydantic import ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from .paths import SOCKET_PATH
 from .protocol import ControlClient, ControlError
 from .validation import document
 
@@ -251,7 +250,7 @@ class CallEvents(Extension):
         has_cursor = "call_id" in params.arguments
         cursor = params.cursor if has_cursor else None
         queue: asyncio.Queue = asyncio.Queue()
-        async with ControlClient("claude", SOCKET_PATH) as client:
+        async with ControlClient("claude") as client:
             # 1. The daemon subscription runs on a task of its own, so that a
             # heartbeat that waits for an event never cancels the
             # subscription.
@@ -310,7 +309,7 @@ async def _request(method: str, **params) -> dict:
     if "event" in params:
         params["event"] = {kind: {} for kind in params["event"]}
     try:
-        async with ControlClient("claude", SOCKET_PATH) as client:
+        async with ControlClient("claude") as client:
             return await client.request(method, **params)
     except ControlError as error:
         # The SDK hides the text of any other exception from the client.

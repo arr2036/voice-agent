@@ -95,7 +95,7 @@ class CallSelectScreen(Screen):
     async def _follow(self) -> None:
         # A connection that follows every call cannot follow one call, so
         # the list has a connection of its own.
-        async with ControlClient("user", self.app.socket_path) as client, \
+        async with ControlClient("user", self.app.transport) as client, \
                 client.calls_follow(_LIST_EVENTS) as messages:
             self._client = client
             # 1. The first page goes out after the subscription, so no call

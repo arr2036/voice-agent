@@ -36,3 +36,7 @@ def call_log_path(calls_path: Path, call_id: str) -> Path:
 # The control socket of the daemon. The folder has mode 700, so only the
 # user who runs the daemon can reach the socket.
 SOCKET_PATH = DATA_PATH / "daemon.sock"
+
+# The secret that a browser sends with each request. Only the user who runs
+# the daemon can read the file.
+WEB_TOKEN_PATH = DATA_PATH / "web-token"

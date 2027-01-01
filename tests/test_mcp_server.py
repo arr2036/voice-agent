@@ -1,7 +1,6 @@
 """Tests for the MCP server, through an in-process MCP client."""
 
 import asyncio
-import functools
 import json
 import tempfile
 import unittest
@@ -14,8 +13,10 @@ from mcp.client.extension import ClientExtension
 from voice_agent import mcp_server
 from voice_agent.call import CallResources
 from voice_agent.registry import CallRegistry
+from voice_agent.server import UnixServer
+from voice_agent.transport import UnixTransport
 
-from test_daemon import ENDED_CALL, ENDED_CALL_ID, _serve
+from test_daemon import ENDED_CALL, ENDED_CALL_ID
 
 
 class _EventsSeen(ClientExtension):
@@ -50,16 +51,15 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         socket_path = folder / "daemon.sock"
         registry = CallRegistry(CallResources(None, None, folder))
-        self._server = await asyncio.start_unix_server(
-            functools.partial(_serve, registry), path=str(socket_path))
-        self._patch = mock.patch.object(mcp_server, "SOCKET_PATH",
-                                        socket_path)
+        self._server = UnixServer(registry, socket_path)
+        await self._server.start()
+        self._patch = mock.patch("voice_agent.protocol.transport_load",
+                                 lambda: UnixTransport(socket_path))
         self._patch.start()
 
     async def asyncTearDown(self) -> None:
         self._patch.stop()
-        self._server.close()
-        await self._server.wait_closed()
+        await self._server.close()
         self._folder.cleanup()
 
     async def test_the_tools_are_the_protocol_methods(self) -> None:

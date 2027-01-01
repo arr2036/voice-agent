@@ -12,6 +12,25 @@ lives in the macOS keychain, never in the file:
     keychain_service = voice_agent_sip
     keys_as_tones = false
 
+The `[web]` section makes the daemon serve the web page. Without the section,
+the daemon listens only on the control socket:
+
+    [web]
+    host = mac.example.net
+    address = 127.0.0.1
+    port = 8642
+    certificate = ~/.config/voice-agent/web.crt
+    key = ~/.config/voice-agent/web.key
+
+The `[daemon]` section makes the clients, such as `voice-agent attach`, connect
+to a daemon over TCP. Without the section, the clients connect to the control
+socket of this computer. The token lives in the keychain:
+
+    [daemon]
+    host = server.example.net
+    port = 8642
+    keychain_service = voice_agent_daemon
+
 To store the password: `security add-generic-password -s voice_agent_sip
 -a <username> -w`, which prompts for the password.
 """
@@ -50,16 +69,72 @@ class ConfigError(Exception):
     """The configuration cannot be used. The message says why."""
 
 
+@dataclass(frozen=True)
+class WebSettings:
+    """The web page of the daemon. The defaults here are the only defaults.
+
+    `host` is the name in the address of the page, which the certificate must
+    name too. `address` is the address of this computer that the daemon
+    listens on, and the default takes connections from this computer only.
+    """
+
+    host: str
+    certificate: str
+    key: str
+    address: str = "127.0.0.1"
+    port: int = 8642
+
+
+@dataclass(frozen=True)
+class DaemonSettings:
+    """The daemon that the clients connect to. The defaults here are the only
+    defaults.
+
+    The name of the keychain item that holds the token is `keychain_service`,
+    and the account of the item is `host`. `authority` is a file with the
+    certificate authority of the daemon, for a certificate that the system
+    does not trust.
+    """
+
+    host: str
+    port: int = 8642
+    keychain_service: str = "voice_agent_daemon"
+    authority: str = None
+
+
 def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
     """Return the SIP trunk from the configuration, or None without a
     `[sip]` section."""
+    return _section_load(path, "sip", SipSettings)
+
+
+def web_settings_load(path: Path = CONFIG_PATH) -> WebSettings | None:
+    """Return the settings of the web page from the configuration, or None
+    without a `[web]` section."""
+    settings = _section_load(path, "web", WebSettings)
+    if settings is None:
+        return None
+    return dataclasses.replace(
+        settings, certificate=str(Path(settings.certificate).expanduser()),
+        key=str(Path(settings.key).expanduser()))
+
+
+def daemon_settings_load(path: Path = CONFIG_PATH) -> DaemonSettings | None:
+    """Return the daemon that the clients connect to, or None without a
+    `[daemon]` section."""
+    return _section_load(path, "daemon", DaemonSettings)
+
+
+def _section_load(path: Path, name: str, settings_class):
+    """Return a section of the configuration as a dataclass, or None without
+    the section. A field without a default must be in the section."""
     parser = configparser.ConfigParser()
     parser.read(path)
-    if not parser.has_section("sip"):
+    if not parser.has_section(name):
         return None
-    section = parser["sip"]
+    section = parser[name]
     values = {}
-    for item in dataclasses.fields(SipSettings):
+    for item in dataclasses.fields(settings_class):
         if item.name not in section:
             continue
         try:
@@ -69,12 +144,13 @@ def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
             values[item.name] = section.getboolean(item.name) \
                 if item.type is bool else item.type(section[item.name])
         except ValueError as error:
-            raise ConfigError(f"{item.name} in [sip] of {path} has the "
+            raise ConfigError(f"{item.name} in [{name}] of {path} has the "
                               "wrong type") from error
-    for name in ("proxy", "domain", "username"):
-        if name not in values:
-            raise ConfigError(f"{name} is missing from [sip] in {path}")
-    return SipSettings(**values)
+    for item in dataclasses.fields(settings_class):
+        if item.default is dataclasses.MISSING and item.name not in values:
+            raise ConfigError(f"{item.name} is missing from [{name}] in "
+                              f"{path}")
+    return settings_class(**values)
 
 
 async def sip_password_read(settings: SipSettings) -> str:

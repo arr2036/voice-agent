@@ -15,6 +15,7 @@ from voice_agent.callselectscreen import CallSelectScreen
 from voice_agent.headsetscreen import HeadsetScreen
 from voice_agent.headsetsettings import HeadsetSettings, headset_settings_load
 from voice_agent.transcript import RequestLine
+from voice_agent.transport import UnixTransport
 
 from test_attach import FakeHeadset
 from test_client_audio import LOUD, AbstractCallsTest, OpenLine
@@ -56,7 +57,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_ctrl_l_plays_the_call_and_shows_the_levels(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
             await pilot.press("ctrl+l")
@@ -85,7 +86,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_ctrl_t_sends_the_microphone_to_the_line(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
             # A microphone that only listens in sends nothing.
@@ -112,7 +113,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_a_headset_that_fails_leaves_the_take_over(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         FakeHeadset.error = "no input device matches"
         async with app.run_test(notifications=True) as pilot:
             screen = await self._call_screen(pilot, app)
@@ -146,7 +147,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_another_client_ends_the_take_over(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
             await pilot.press("ctrl+t")
@@ -161,7 +162,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_the_headset_closes_when_the_call_ends(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
             await pilot.press("ctrl+l")
@@ -173,7 +174,7 @@ class AttachAudioTest(AbstractCallsTest):
     async def test_quitting_closes_the_headset_and_ends_a_take_over(
             self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
             await pilot.press("ctrl+t")
@@ -185,7 +186,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_attach_answers_a_local_call(self) -> None:
         call_id = await self._start(self.client, "local:")
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
             headset, = FakeHeadset.opened
@@ -199,7 +200,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_a_redial_listens_when_the_user_listened(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         self.assertFalse(app.audio.is_listening)
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
@@ -237,7 +238,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_a_request_asks_and_typing_does_not_answer(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
             self.assertFalse(screen.check_action("request_decline", ()))
@@ -275,7 +276,7 @@ class AttachAudioTest(AbstractCallsTest):
         for answer in ("button", "key"):
             with self.subTest(answer=answer):
                 call_id = await self._start(self.client)
-                app = AttachApp(call_id, socket_path=self.socket_path)
+                app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
                 async with app.run_test(size=(120, 40)) as pilot:
                     await self._call_screen(pilot, app)
                     self.registry._calls[call_id]._assists.request({
@@ -297,7 +298,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_a_click_on_decline_declines(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test(size=(120, 40)) as pilot:
             await self._call_screen(pilot, app)
             self._request_take_over()
@@ -310,7 +311,7 @@ class AttachAudioTest(AbstractCallsTest):
     async def test_another_screen_notifies_and_the_call_shows_the_request(
             self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await self._until(pilot, lambda: isinstance(
                 app.screen, CallSelectScreen) and app.screen._client)
@@ -326,7 +327,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_the_buttons_go_once_the_request_is_over(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
             # 1. A newer request takes the place of an older one.
@@ -366,7 +367,7 @@ class AttachAudioTest(AbstractCallsTest):
 
     async def test_a_request_to_listen_joins_by_itself(self) -> None:
         call_id = await self._start(self.client)
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
             await self._until(pilot, lambda: app.screen_stack[1]._client)

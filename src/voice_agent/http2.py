@@ -2,8 +2,9 @@
 
 The `h2` library turns bytes into HTTP/2 events and events into bytes, and
 does no input or output. `Http2Connection` joins `h2` to an asyncio reader
-and writer. The connection is HTTP/2 without TLS and without an upgrade
-request (h2c with prior knowledge).
+and writer. On the control socket the connection is HTTP/2 without TLS and
+without an upgrade request (h2c with prior knowledge). For a browser, the
+reader and the writer belong to a TLS connection.
 
 Each request is one `Http2Stream`, which carries data in both directions. A
 stream that nobody reads stops the sender of that stream, and no other
@@ -73,6 +74,9 @@ class Http2Stream:
         # Whether this side has sent the end of the stream, or the stream is
         # gone.
         self.is_sent_all = False
+        # Set once the peer has dropped the stream, or the connection has
+        # closed.
+        self.gone = asyncio.Event()
 
     @property
     def unsent_bytes(self) -> int:
@@ -81,12 +85,14 @@ class Http2Stream:
         return self._unsent_bytes + self._connection.unsent_bytes
 
     def respond(self, status: int, content_type: str | None = None,
-                is_ended: bool = False) -> None:
+                is_ended: bool = False,
+                fields: dict[str, str] | None = None) -> None:
         """Send the response headers, and the end of the response with
-        `is_ended`."""
+        `is_ended`. `fields` holds more headers, with lower-case names."""
         headers = [(":status", str(status))]
         if content_type is not None:
             headers.append(("content-type", content_type))
+        headers += (fields or {}).items()
         self._connection.headers_send(self, headers, is_ended)
         if is_ended:
             self.is_sent_all = True
@@ -131,10 +137,15 @@ class Http2Stream:
                 self._arrival.clear()
                 await self._arrival.wait()
         finally:
-            self._is_abandoned = True
-            while self._received:
-                _, credit = self._received.popleft()
-                self._connection.credit_return(self, credit)
+            self.discard()
+
+    def discard(self) -> None:
+        """Drop the data that the peer has sent and the data that the peer
+        still sends."""
+        self._is_abandoned = True
+        while self._received:
+            _, credit = self._received.popleft()
+            self._connection.credit_return(self, credit)
 
     async def lines(self) -> AsyncIterator[bytes]:
         """Yield each line from the peer, without the newline."""
@@ -199,6 +210,7 @@ class Http2Stream:
         self._is_received_all = True
         self._arrival.set()
         if is_gone:
+            self.gone.set()
             self.is_sent_all = True
             self._unsent.clear()
             self._unsent_bytes = 0
@@ -214,16 +226,22 @@ class Http2Connection:
     """One HTTP/2 connection on an asyncio reader and writer.
 
     `run()` reads the connection until the connection closes. In the daemon,
-    `on_request` receives the stream of each request.
+    `on_request` receives the stream of each request. In a client, every
+    request names `scheme` and `authority`, and holds the headers `fields`.
     """
 
+    # pylint: disable-next=too-many-arguments
     def __init__(self, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter,
-                 on_request: Callable[[Http2Stream], None] | None = None) \
-            -> None:
+                 on_request: Callable[[Http2Stream], None] | None = None, *,
+                 scheme: str = "http", authority: str = "localhost",
+                 fields: dict[str, str] | None = None) -> None:
         self._reader = reader
         self._writer = writer
         self._on_request = on_request
+        self._request_headers = [(":scheme", scheme),
+                                 (":authority", authority),
+                                 *(fields or {}).items()]
 
         is_client = on_request is None
         self._h2 = h2.connection.H2Connection(h2.config.H2Configuration(
@@ -303,8 +321,7 @@ class Http2Connection:
                              {})
         self._streams[stream.stream_id] = stream
         self.headers_send(stream, [(":method", method), (":path", path),
-                                   (":scheme", "http"),
-                                   (":authority", "localhost")], is_ended)
+                                   *self._request_headers], is_ended)
         stream.is_sent_all = is_ended
         return stream
 

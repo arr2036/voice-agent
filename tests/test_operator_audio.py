@@ -15,18 +15,16 @@ QUIET = np.zeros(512, dtype=np.float32)
 
 
 class FakeStream:
-    """One HTTP/2 stream: keeps what the daemon wrote, and delivers what the
-    test sends."""
+    """One HTTP/2 stream to the client, which keeps what the daemon wrote."""
 
     def __init__(self) -> None:
         self.written = bytearray()
         self.unsent_bytes = 0
         self.status: int | None = None
         self.is_ended = False
-        self.is_reset = False
-        self._sent: asyncio.Queue = asyncio.Queue()
 
-    def respond(self, status: int, _content_type: str) -> None:
+    def respond(self, status: int, _content_type: str,
+                **_options) -> None:
         """Keep the status."""
         self.status = status
 
@@ -38,23 +36,31 @@ class FakeStream:
         """Note the end of the stream."""
         self.is_ended = True
 
-    def reset(self) -> None:
-        """Note the reset, which also ends the data from the client."""
-        self.is_reset = True
-        self._sent.put_nowait(None)
+    def samples(self) -> np.ndarray:
+        """Return the audio that the daemon wrote."""
+        return np.frombuffer(bytes(self.written), dtype="<i2") / 32767
 
-    def send(self, data: bytes | None) -> None:
-        """Send data as the client, or end the stream with None."""
+
+class FakeMicrophone:
+    """The microphone of a client, which the test speaks into."""
+
+    def __init__(self) -> None:
+        self._sent: asyncio.Queue = asyncio.Queue()
+        self.is_ended = False
+
+    def send(self, data: bytes) -> None:
+        """Send data as the client."""
         self._sent.put_nowait(data)
+
+    def end(self) -> None:
+        """End the microphone, after the data sent so far."""
+        self.is_ended = True
+        self._sent.put_nowait(None)
 
     async def chunks(self):
         """Yield the data that the client sent."""
         while (data := await self._sent.get()) is not None:
             yield data
-
-    def samples(self) -> np.ndarray:
-        """Return the audio that the daemon wrote."""
-        return np.frombuffer(bytes(self.written), dtype="<i2") / 32767
 
 
 class FakeDetector:
@@ -100,11 +106,12 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
     def _join(self, client: str) -> dict[str, FakeStream]:
         """Open every stream of a client."""
         self.operator.session_open(client)
-        streams = {name: FakeStream()
-                   for name in ("other", "agent", "microphone")}
-        for name, stream in streams.items():
-            self.assertTrue(self.operator.session(client).stream_open(
-                name, stream))
+        streams = {"other": FakeStream(), "agent": FakeStream(),
+                   "microphone": FakeMicrophone()}
+        session = self.operator.session(client)
+        for name in ("other", "agent"):
+            self.assertTrue(session.voice_open(name, streams[name]))
+        self.assertTrue(session.microphone_open(streams["microphone"]))
         return streams
 
     async def _speak(self, streams: dict[str, FakeStream],
@@ -112,7 +119,6 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
         """Send frames from the microphone, and end the session."""
         for frame in frames:
             streams["microphone"].send(pcm_from(frame))
-        streams["microphone"].send(None)
         await self.operator.close()
 
     async def test_take_over_sends_the_user_and_transcribes_each_turn(
@@ -180,7 +186,7 @@ class OperatorAudioTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.operator.is_heard)
         self.assertTrue(streams["other"].is_ended)
         self.assertTrue(streams["agent"].is_ended)
-        self.assertTrue(streams["microphone"].is_reset)
+        self.assertTrue(streams["microphone"].is_ended)
 
 
 class AudioSessionTest(unittest.IsolatedAsyncioTestCase):
@@ -190,14 +196,14 @@ class AudioSessionTest(unittest.IsolatedAsyncioTestCase):
             self) -> None:
         session = AudioSession()
         other, agent = FakeStream(), FakeStream()
-        session.stream_open("other", other)
+        session.voice_open("other", other)
         session.send(LOUD, np.zeros(768, dtype=np.float32))
         self.assertEqual(bytes(other.written), b"")
-        session.stream_open("agent", agent)
+        session.voice_open("agent", agent)
         session.send(LOUD, np.zeros(768, dtype=np.float32))
         self.assertEqual(len(other.samples()), 512)
         # A session holds each stream once.
-        self.assertFalse(session.stream_open("other", FakeStream()))
+        self.assertFalse(session.voice_open("other", FakeStream()))
 
     async def test_closing_before_the_microphone_ends_the_frames(
             self) -> None:
@@ -205,7 +211,7 @@ class AudioSessionTest(unittest.IsolatedAsyncioTestCase):
         session.close()
         self.assertEqual([frame async for frame
                           in session.microphone_frames()], [])
-        self.assertFalse(session.stream_open("microphone", FakeStream()))
+        self.assertFalse(session.microphone_open(FakeMicrophone()))
 
 
 class PcmTest(unittest.TestCase):

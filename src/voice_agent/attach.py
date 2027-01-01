@@ -55,12 +55,12 @@ still stops a running call.
 """
 
 import argparse
+import asyncio
 import contextlib
 import os
 import sys
 import time
 from collections.abc import Callable, Coroutine
-from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -71,16 +71,15 @@ from textual.worker import WorkerCancelled, WorkerFailed
 from .audio import devices_refresh
 from .callscreen import CallScreen
 from .callselectscreen import CallSelectScreen
-from .folderwatch import FolderWatch
 from .headset import HeadsetError, RecordingPlayer
 from .headsetscreen import HeadsetScreen
 from .headsetsettings import (ATTACH_SETTINGS_PATH, HeadsetSettings,
                               headset_settings_load, headset_settings_save)
 from .newcall import NewCallScreen, is_value_missing, start_request
-from .paths import SOCKET_PATH
 from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
                        DaemonAbsentError)
 from .transcript import take_over_is_asked
+from .transport import AbstractTransport, transport_load
 from .useraudio import UserAudio
 
 # The most seconds between two presses of Ctrl-C that quit the app.
@@ -93,7 +92,9 @@ class _DaemonOldError(ControlError):
 class WaitScreen(Screen):
     """Shown while no daemon answers on the control socket."""
 
-    BINDINGS = [Binding("ctrl+q", "app.quit", "Quit")]
+    BINDINGS = [Binding("enter", "app.connect_again", "Try again",
+                        key_display="⏎"),
+                Binding("ctrl+q", "app.quit", "Quit")]
 
     def __init__(self, reason: str) -> None:
         self._reason = reason
@@ -102,16 +103,15 @@ class WaitScreen(Screen):
     def compose(self) -> ComposeResult:
         """Lays out the reason, and what the screen waits for."""
         yield Static(f"{self._reason}\n\nWaiting for the daemon on "
-                     f"`{self.app.socket_path}`. Start the daemon with "
-                     "`voice-agent daemon`.",
+                     f"{self.app.transport.name}. Press Enter to try again.",
                      id="wait", markup=False)
         yield Footer()
 
 
 class AttachApp(App):
     """Connects to the daemon as the user, and shows the calls. When no
-    daemon answers, or the daemon goes away, the app waits for the daemon
-    to create the control socket again, and then connects again."""
+    daemon answers, or the daemon goes away, the app waits for a daemon to
+    start, and then connects again."""
 
     TITLE = "voice-agent"
     # Textual draws the "tall" border of a field with partial block
@@ -147,10 +147,10 @@ class AttachApp(App):
     BINDINGS = [Binding("ctrl+c", "interrupt", "Quit", show=False)]
 
     def __init__(self, call_id: str | None = None,
-                 socket_path: Path = SOCKET_PATH,
+                 transport: AbstractTransport | None = None,
                  headset_settings: HeadsetSettings | None = None) -> None:
         self._call_id = call_id
-        self.socket_path = socket_path
+        self.transport = transport or transport_load()
         # Settings given by the caller serve one run, and the settings in the
         # file stay.
         self.audio = UserAudio(
@@ -159,6 +159,8 @@ class AttachApp(App):
             self._levels_show, self._user_mode_show, self._playback_end)
 
         self.client: ControlClient = None
+        # Set when the user asks to connect again.
+        self._is_asked = asyncio.Event()
         # Set when attach exits to run again as the newer code on disk.
         self.is_restart = False
         self._interrupted_at = -float("inf")
@@ -189,17 +191,14 @@ class AttachApp(App):
         await self.audio.reset()
 
     async def _connect_run(self) -> None:
-        # The daemon creates the control socket once the daemon listens, so a
-        # change to the folder of the socket is the moment to connect again.
         # The watch starts before each attempt to connect, so a daemon that
         # starts after a failed attempt is never missed.
-        self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Each pass of the loop is one connection to the daemon.
         while True:
-            with FolderWatch(self.socket_path.parent) as watch:
+            with self.transport.watch() as watch:
                 try:
                     async with ControlClient("user",
-                                             self.socket_path) as client:
+                                             self.transport) as client:
                         # A daemon with newer messages needs the newer
                         # attach, which the code on disk holds.
                         if client.protocol > PROTOCOL_VERSION:
@@ -223,15 +222,30 @@ class AttachApp(App):
                         finally:
                             await self.audio.reset()
                     reason = "The daemon closed the connection."
-                except DaemonAbsentError:
-                    reason = "No daemon answered."
+                except DaemonAbsentError as error:
+                    reason = f"Not connected, {error}."
                 except _DaemonOldError as error:
                     reason = str(error)
                 except ControlError as error:
                     reason = f"The daemon refused the connection: {error}."
                 self.client = None
                 await self._screens_reset(WaitScreen(reason))
-                await watch.changed()
+                # The watch sees a daemon start on this computer. A daemon on
+                # another computer gives no sign, so the user says when.
+                self._is_asked.clear()
+                waits = [asyncio.ensure_future(watch.wait()),
+                         asyncio.ensure_future(self._is_asked.wait())]
+                try:
+                    await asyncio.wait(waits,
+                                       return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for wait in waits:
+                        wait.cancel()
+                    await asyncio.gather(*waits, return_exceptions=True)
+
+    def action_connect_again(self) -> None:
+        """Connects to the daemon again at once."""
+        self._is_asked.set()
 
     def _levels_show(self, from_line: float, to_line: float) -> None:
         screen = self.screen

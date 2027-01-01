@@ -1,11 +1,10 @@
 """The voice-agent daemon: runs every call, and serves the control socket.
 
 The daemon loads the speech models once, and keeps the models for every
-call. Clients connect to the control socket in `paths.SOCKET_PATH`, and
-speak the protocol that docs/protocol.md describes. Everything on the socket
-is asyncio: one reader coroutine per connection, one task per request, and
-one writer task per connection that drains an outbox queue, so nothing
-blocks and nothing polls.
+call. Programs connect to the control socket in `paths.SOCKET_PATH`, and
+browsers to the TLS port of the web page, when the configuration has a
+`[web]` section. Both speak the protocol that docs/protocol.md describes.
+Every connection is asyncio, so nothing blocks and nothing polls.
 
 Run `voice-agent daemon` to start the daemon by hand.
 """
@@ -14,22 +13,21 @@ import argparse
 import asyncio
 import contextlib
 import faulthandler
-import functools
 import logging
-import os
 import signal
 import sys
 
 import anthropic
 
 from .call import CallResources
-from .config import sip_settings_load
-from .connection import ClientConnection
+from .config import ConfigError, sip_settings_load, web_settings_load
 from .models import DEFAULT_MODEL, MODELS
 from .paths import CALLS_PATH, SOCKET_PATH
 from .pjsip_endpoint import PjsipEndpoint
 from .registry import CallRegistry
+from .server import TcpServer, UnixServer
 from .speech import DEFAULT_VOICE, SpeechEngine
+from .web import context_create, page_load, token_read
 
 LOG = logging.getLogger("voice_agent.daemon")
 
@@ -54,18 +52,22 @@ async def _socket_prepare() -> None:
     raise SystemExit(f"Exiting, a daemon already answers on {SOCKET_PATH}")
 
 
-async def _connection_serve(registry: CallRegistry,
-                            connections: set[asyncio.Task],
-                            reader: asyncio.StreamReader,
-                            writer: asyncio.StreamWriter) -> None:
-    # The server calls this function for each new connection. The set of
-    # connection tasks lets a shutdown cancel every connection.
-    task = asyncio.current_task()
-    connections.add(task)
+async def _web_start(registry: CallRegistry) -> TcpServer | None:
+    """Serve the web page, when the configuration has a `[web]` section. A
+    web page that cannot start does not stop the daemon, because the calls do
+    not need the page."""
     try:
-        await ClientConnection(registry, reader, writer).run()
-    finally:
-        connections.discard(task)
+        settings = web_settings_load()
+        if settings is None:
+            return None
+        server = TcpServer(registry, (settings.address, settings.port),
+                           context_create(settings), token_read(),
+                           page_load())
+        await server.start()
+    except (OSError, ConfigError) as error:
+        LOG.error("Starting without the web page, %s", error)
+        return None
+    return server
 
 
 async def _serve(args: argparse.Namespace) -> None:
@@ -88,21 +90,19 @@ async def _serve(args: argparse.Namespace) -> None:
                                               sip, args.model),
                                 is_notified=not args.no_notify)
         await registry.store.trash_erase_left()
-        connections: set[asyncio.Task] = set()
-        server = await asyncio.start_unix_server(
-            functools.partial(_connection_serve, registry, connections),
-            path=str(SOCKET_PATH))
-        os.chmod(SOCKET_PATH, 0o600)
-        LOG.info("Listening on %s", SOCKET_PATH)
-        async with server:
-            await stopping.wait()
-            LOG.info("Stopping, %d calls running", registry.running_count)
-            faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
-            server.close()
-            await registry.close()
-            for task in list(connections):
-                task.cancel()
-        SOCKET_PATH.unlink(missing_ok=True)
+        servers = [UnixServer(registry, SOCKET_PATH)]
+        await servers[0].start()
+        web = await _web_start(registry)
+        if web is not None:
+            servers.append(web)
+        await stopping.wait()
+        LOG.info("Stopping, %d calls running", registry.running_count)
+        faulthandler.dump_traceback_later(SHUTDOWN_LIMIT_S, exit=True)
+        for server in servers:
+            server.stop()
+        await registry.close()
+        for server in servers:
+            await server.close()
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> None:

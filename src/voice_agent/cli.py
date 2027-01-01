@@ -21,6 +21,7 @@ SUBCOMMANDS = {
     "daemon": ("voice_agent.daemon", "run the daemon that runs every call"),
     "attach": ("voice_agent.attach", "choose a call, follow the call, and "
                                      "steer the call"),
+    "web": ("voice_agent.web", "print the address of the web page"),
     "mcp": ("voice_agent.mcp_server", "serve the calls to Claude over MCP"),
     "setup": ("voice_agent.setup", "build the Voice Agent app, and run the "
                                    "daemon at login"),

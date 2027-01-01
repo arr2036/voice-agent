@@ -1,10 +1,9 @@
-"""One client on the control socket of the daemon, speaking JSON-RPC 2.0.
+"""One client of the daemon, speaking JSON-RPC 2.0.
 
 `openrpc/requests.json` describes the methods that a client calls, and
-`openrpc/events.json` the notifications that the daemon sends. The client
-opens one HTTP/2 stream with `POST /rpc`, and both sides write the messages
-on that stream, each message one JSON object on one line. The connection
-reads one request per line and handles each request in a task of its own.
+`openrpc/events.json` the notifications that the daemon sends. Each message is
+one JSON object on one line. A `ClientSession` handles each request in a task
+of its own. `server.py` carries the messages.
 """
 
 import asyncio
@@ -13,24 +12,25 @@ import logging
 import re
 from importlib.metadata import version
 
-from .audio_session import AUDIO_STREAMS
+from .audio_session import AudioSession
 from .call import Call
-from .http2 import Http2Connection, Http2Error, Http2Stream
+from .http2 import Http2Stream
+from .microphone import Microphone
 from .pcm import HEARING_RATE, SPEAKING_RATE
 from .private_fact import brief_split
-from .protocol import PROTOCOL_VERSION, RPC_PATH, audio_path
+from .protocol import PROTOCOL_VERSION, audio_path, microphone_path
 from .settings import ErrorCode, RequestError
 from .subscription import EventFilter, Subscriptions, logged_filter
 from .validation import document, params_check
 
 LOG = logging.getLogger("voice_agent.daemon")
 
-# Each method that needs the party of the connection, and so a `ping` first.
+# Each method that needs the party of the client, and so a `ping` first.
 _PARTY_METHODS = ("call.start", "call.assist", "call.stop", "call.delete",
                   "audio.open", "audio.close")
 
 # The path of an audio stream: the call ID, then the name of the stream.
-_AUDIO_PATH = re.compile(r"/audio/([0-9TZ-]+)/([a-z]+)")
+_AUDIO_PATH = re.compile(r"/audio/([0-9TZ-]+)/(other|agent)")
 # The path of a recording: the call ID, then the `seq` of the event.
 _RECORDING_PATH = re.compile(r"/recording/([0-9TZ-]+)/([0-9]{1,9})")
 
@@ -90,24 +90,25 @@ def _request_read(line: bytes) -> tuple[int, str, dict] | None:
     return request["id"], method, params
 
 
-class ClientConnection:
-    """One client on the control socket.
+class ClientSession:
+    """One client of the daemon, whatever carries the messages.
 
     Each method of `openrpc/requests.json` has a handler, which returns the
-    `result` of the reply, or raises `RequestError` for an `error`.
+    `result` of the reply, or raises `RequestError` for an `error`. The owner
+    passes each line from the client to `request_take()`. The replies and the
+    notifications go out on the stream that the owner passes to
+    `rpc_open()`.
     """
 
-    def __init__(self, registry, reader: asyncio.StreamReader,
-                 writer: asyncio.StreamWriter) -> None:
+    def __init__(self, registry) -> None:
         self._registry = registry
-        self._http = Http2Connection(reader, writer, self._stream_open)
 
         # The stream that carries the JSON-RPC messages.
         self._rpc: Http2Stream | None = None
         self._party: str | None = None
         self._subscriptions = Subscriptions(registry, self._send,
                                             self._is_behind)
-        # The calls that the connection has steered or listened to.
+        # The calls that the client has steered or listened to.
         self._joined: set[Call] = set()
         self._tasks: set[asyncio.Task] = set()
         self._handlers = {
@@ -123,46 +124,41 @@ class ClientConnection:
             "call.delete": self._delete,
             "audio.open": self._audio_open, "audio.close": self._audio_close}
 
-    async def run(self) -> None:
-        """Serve the client until the client disconnects."""
-        try:
-            await self._http.run()
-        except Http2Error as error:
-            LOG.warning("Closing a connection, %s", error)
-        except ConnectionError:
-            pass
-        finally:
-            self._subscriptions.close()
-            for task in list(self._tasks):
-                task.cancel()
-            for call in self._joined:
-                call.client_leave(self)
+    def rpc_open(self, stream: Http2Stream) -> None:
+        """Send every reply and notification on `stream`, from now on."""
+        self._rpc = stream
 
-    def _stream_open(self, stream: Http2Stream) -> None:
-        """Serve one HTTP/2 request of the client."""
-        method, path = stream.headers[":method"], stream.headers[":path"]
-        if (method, path) == ("POST", RPC_PATH) and self._rpc is None:
-            self._rpc = stream
-            stream.respond(200, "application/x-ndjson")
-            self._task_start(self._rpc_run())
-        elif match := _AUDIO_PATH.fullmatch(path):
-            if not self._audio_stream_open(method, *match.groups(), stream):
-                stream.respond(404, is_ended=True)
-        elif method == "GET" and (match := _RECORDING_PATH.fullmatch(path)):
+    def close(self) -> None:
+        """Leave every call, for a client that has gone."""
+        self._subscriptions.close()
+        for task in list(self._tasks):
+            task.cancel()
+        for call in self._joined:
+            call.client_leave(self)
+
+    def stream_serve(self, path: str, stream: Http2Stream) -> bool:
+        """Serve the request of a client for a voice or for a recording.
+        Return false for a path that does not exist."""
+        if match := _AUDIO_PATH.fullmatch(path):
+            session = self._audio_session(match[1])
+            return session is not None \
+                and session.voice_open(match[2], stream)
+        if match := _RECORDING_PATH.fullmatch(path):
             self._task_start(self._recording_send(
                 match[1], int(match[2]), stream))
-        else:
-            stream.respond(404, is_ended=True)
+            return True
+        return False
 
-    def _audio_stream_open(self, method: str, call_id: str, name: str,
-                           stream: Http2Stream) -> bool:
-        """Give a stream to the audio session of the connection on a call.
-        Return false when the connection has no such session, or the session
-        has no such stream to open."""
-        session = next((call.audio_session(self) for call in self._joined
-                        if call.call_id == call_id), None)
-        return session is not None and AUDIO_STREAMS.get(name) == method \
-            and session.stream_open(name, stream)
+    def microphone_open(self, call_id: str, microphone: Microphone) -> bool:
+        """Give a microphone to the audio session of the client on a call.
+        Return false when the client has no such session, or the session has
+        a microphone already."""
+        session = self._audio_session(call_id)
+        return session is not None and session.microphone_open(microphone)
+
+    def _audio_session(self, call_id: str) -> AudioSession | None:
+        return next((call.audio_session(self) for call in self._joined
+                     if call.call_id == call_id), None)
 
     async def _recording_send(self, call_id: str, seq: int,
                               stream: Http2Stream) -> None:
@@ -179,12 +175,6 @@ class ClientConnection:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _rpc_run(self) -> None:
-        async for line in self._rpc.lines():
-            self._request_handle(line)
-        # A client that ends the stream has left.
-        self._http.close()
-
     def _send(self, message: dict) -> None:
         self._rpc.write(json.dumps({"jsonrpc": "2.0", **message}).encode()
                         + b"\n")
@@ -197,7 +187,7 @@ class ClientConnection:
         self._send({"id": request_id,
                     "error": {"code": int(code), "message": message}})
 
-    def _request_handle(self, line: bytes) -> None:
+    def request_take(self, line: bytes) -> None:
         """Check one request, and start the handler of the method."""
         try:
             request = _request_read(line)
@@ -365,10 +355,10 @@ class ClientConnection:
         call = self._registry.running(call_id)
         call.audio_open(self)
         self._join(call)
-        return {name: {"path": audio_path(call_id, name), "rate": rate}
-                for name, rate in (("other", HEARING_RATE),
-                                   ("agent", SPEAKING_RATE),
-                                   ("microphone", HEARING_RATE))}
+        return {name: {"path": path, "rate": rate} for name, path, rate in (
+            ("other", audio_path(call_id, "other"), HEARING_RATE),
+            ("agent", audio_path(call_id, "agent"), SPEAKING_RATE),
+            ("microphone", microphone_path(call_id), HEARING_RATE))}
 
     async def _audio_close(self, params: dict) -> dict:
         for call in self._joined:

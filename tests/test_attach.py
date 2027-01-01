@@ -1,7 +1,6 @@
 """Tests for the terminal interface, driven headless against a test daemon."""
 
 import asyncio
-import functools
 import json
 import tempfile
 import unittest
@@ -29,11 +28,13 @@ from voice_agent.searchscreen import SearchScreen
 from voice_agent.transcript import Transcript, TranscriptLine
 from voice_agent.call import CallResources
 from voice_agent.registry import CallRegistry
+from voice_agent.server import UnixServer
 from voice_agent.deletescreen import DeleteScreen
 from voice_agent.keypadwidget import Keypad
+from voice_agent.transport import UnixTransport
 
 from test_daemon import (ENDED_CALL, ENDED_CALL_ID, VERDICT, FakeCall,
-                         FakeJudge, _serve)
+                         FakeJudge)
 
 
 class FakeHeadset:
@@ -118,9 +119,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.socket_path = folder / "daemon.sock"
         self.judge = FakeJudge()
         self.registry = CallRegistry(CallResources(None, self.judge, folder))
-        self._server = await asyncio.start_unix_server(
-            functools.partial(_serve, self.registry),
-            path=str(self.socket_path))
+        self._server = UnixServer(self.registry, self.socket_path)
+        await self._server.start()
         self.settings_path = folder / "attach.ini"
         FakeHeadset.opened = []
         FakeHeadset.error = None
@@ -135,13 +135,12 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patch.stop)
 
     async def asyncTearDown(self) -> None:
-        self._server.close()
-        await self._server.wait_closed()
+        await self._server.close()
         self._folder.cleanup()
 
     async def test_the_list_shows_the_call_and_enter_opens_the_call(
             self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await pilot.pause()
             await self._screen_wait(pilot, app, CallSelectScreen)
@@ -163,7 +162,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.judge.gate.clear()
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        app = AttachApp(call.call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
@@ -204,7 +203,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         folder.mkdir()
         (folder / "events.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in events))
-        app = AttachApp(call_id, socket_path=self.socket_path)
+        app = AttachApp(call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await pilot.pause()
             await self._screen_workers_wait(app.screen)
@@ -214,7 +213,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("nine four", transcript)
 
     async def test_ctrl_c_twice_quits(self) -> None:
-        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        app = AttachApp(ENDED_CALL_ID, transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await pilot.pause()
             await self._screen_workers_wait(app.screen)
@@ -230,7 +229,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 app_exit.assert_called_once()
 
     async def test_an_ended_call_hides_the_controls(self) -> None:
-        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        app = AttachApp(ENDED_CALL_ID, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await pilot.pause()
             screen = app.screen
@@ -257,7 +256,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        app = AttachApp(call.call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
@@ -308,7 +307,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        app = AttachApp(call.call_id, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
@@ -358,7 +357,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         await call.closed.wait()
 
     async def test_a_new_call_joins_the_list_by_itself(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
@@ -375,7 +374,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
 
     def test_the_audio_keys_switch_by_what_the_user_does(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         screen = CallScreen("20261229T160000Z")
         screen._state = "listening.speech"
         cases = [
@@ -404,7 +403,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                                  [shown])
 
     def test_the_gain_keys_stay_inside_the_range(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         screen = CallScreen("20261229T160000Z")
         screen._state = "listening.speech"
         with unittest.mock.patch.object(CallScreen, "app", app):
@@ -429,7 +428,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                          "sip:alice@example.com")
 
     async def test_the_form_hides_the_value_of_a_private_fact(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(size=(80, 50)) as pilot:
             await pilot.pause()
             await app.push_screen(NewCallScreen({"brief": {"private_fact": {
@@ -461,7 +460,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.screen.query(FactRow)), 3)
 
     async def test_the_form_builds_the_start_request(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await pilot.pause()
             await pilot.press("ctrl+n")
@@ -526,7 +525,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             for seq in range(4, 80)]
         events[9]["text"] = "Your reference number is ready."
         log.write_text("".join(json.dumps(event) + "\n" for event in events))
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(size=(120, 30)) as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             await pilot.press("ctrl+f")
@@ -566,7 +565,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         missing = TranscriptLine(Text("Agent: Bye."), "agent", 17)
         FakePlayer.gate = asyncio.Event()
         self.addCleanup(setattr, FakePlayer, "gate", None)
-        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        app = AttachApp(ENDED_CALL_ID, transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
@@ -600,7 +599,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_backspace_deletes_an_ended_call_once_confirmed(self) -> None:
         folder = Path(self._folder.name) / ENDED_CALL_ID
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
@@ -627,7 +626,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_backspace_refuses_a_running_call(self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             table = app.screen.query_one(DataTable)
@@ -644,29 +643,20 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_attach_waits_for_the_daemon_and_connects_again(
             self) -> None:
         socket_path = Path(self._folder.name) / "later.sock"
-        app = AttachApp(socket_path=socket_path)
+        app = AttachApp(transport=UnixTransport(socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, WaitScreen)
             # 1. A daemon starts, and the list of calls shows.
-            writers: list[asyncio.StreamWriter] = []
-
-            async def serve(reader, writer) -> None:
-                writers.append(writer)
-                await _serve(self.registry, reader, writer)
-
-            server = await asyncio.start_unix_server(serve,
-                                                     path=str(socket_path))
+            server = UnixServer(self.registry, socket_path)
+            await server.start()
             await self._screen_wait(pilot, app, CallSelectScreen)
             # 2. The daemon goes away, closing every connection, and attach
             # waits again.
-            server.close()
-            for writer in writers:
-                writer.close()
-            await server.wait_closed()
+            await server.close()
             await self._screen_wait(pilot, app, WaitScreen)
 
     async def test_a_newer_daemon_restarts_attach(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         with unittest.mock.patch("voice_agent.attach.PROTOCOL_VERSION",
                                  PROTOCOL_VERSION - 1):
             async with app.run_test() as pilot:
@@ -675,7 +665,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app.is_restart)
 
     async def test_an_older_daemon_waits_for_a_restart(self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         with unittest.mock.patch("voice_agent.attach.PROTOCOL_VERSION",
                                  PROTOCOL_VERSION + 1):
             async with app.run_test() as pilot:
@@ -686,7 +676,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_enter_on_an_empty_list_starts_a_new_call(self) -> None:
         (Path(self._folder.name) / ENDED_CALL_ID / "events.jsonl").unlink()
         (Path(self._folder.name) / ENDED_CALL_ID).rmdir()
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             await pilot.pause()
@@ -699,7 +689,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             folder.mkdir()
             (folder / "events.jsonl").write_text(
                 "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(size=(120, 20)) as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             screen = app.screen
@@ -720,7 +710,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         lines = [TranscriptLine(Text(f"Line {seq}"), by, seq)
                  for seq, by in ((16, "other"), (17, "agent"),
                                  (18, "agent"))]
-        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        app = AttachApp(ENDED_CALL_ID, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
@@ -756,7 +746,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                 "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             await pilot.press("ctrl+d")
@@ -776,7 +766,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_ctrl_c_on_the_list_stops_the_selected_call(self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             screen = app.screen
@@ -795,7 +785,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_keys_change_when_the_selected_call_ends(self) -> None:
         call = FakeCall("20261229T160000Z", Path(self._folder.name))
         await self.registry.run(call)
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             screen = app.screen
@@ -817,7 +807,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_ctrl_e_fills_the_form_from_the_selected_call(
             self) -> None:
-        app = AttachApp(socket_path=self.socket_path)
+        app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallSelectScreen)
             await self._rows_wait(pilot, app.screen.query_one(DataTable), 1)
@@ -832,7 +822,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                              brief["assist_request_allowed"])
 
     async def test_a_retry_from_a_call_goes_back_to_the_list(self) -> None:
-        app = AttachApp(ENDED_CALL_ID, socket_path=self.socket_path)
+        app = AttachApp(ENDED_CALL_ID, transport=UnixTransport(self.socket_path))
         async with app.run_test() as pilot:
             await self._screen_wait(pilot, app, CallScreen)
             await pilot.press("ctrl+e")
