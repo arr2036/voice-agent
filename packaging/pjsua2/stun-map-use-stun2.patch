@@ -1,0 +1,57 @@
+Offer the setting stun_map_use_stun2 of pjsua in the UaConfig of pjsua2.
+
+The setting puts the magic cookie of RFC 5389 in the STUN requests for the
+media sockets. stun.l.google.com does not answer a request without the cookie.
+
+--- a/pjsip/include/pjsua2/endpoint.hpp
++++ b/pjsip/include/pjsua2/endpoint.hpp
+@@ -961,6 +961,15 @@ struct UaConfig : public PersistentObject
+      */
+     bool                stunIgnoreFailure;
+ 
++    /**
++     * This specifies whether STUN requests for resolving socket mapped
++     * address should use the new format, i.e: having STUN magic cookie
++     * in its transaction ID.
++     *
++     * Default: FALSE
++     */
++    bool                stunMapUseStun2;
++
+     /**
+      * Support for adding and parsing NAT type in the SDP to assist
+      * troubleshooting. The valid values are:
+--- a/pjsip/src/pjsua2/endpoint.cpp
++++ b/pjsip/src/pjsua2/endpoint.cpp
+@@ -327,6 +327,7 @@ void UaConfig::fromPj(const pjsua_config &ua_cfg)
+ 
+     this->stunTryIpv6 = PJ2BOOL(ua_cfg.stun_try_ipv6);
+     this->stunIgnoreFailure = PJ2BOOL(ua_cfg.stun_ignore_failure);
++    this->stunMapUseStun2 = PJ2BOOL(ua_cfg.stun_map_use_stun2);
+     this->natTypeInSdp = ua_cfg.nat_type_in_sdp;
+     this->mwiUnsolicitedEnabled = PJ2BOOL(ua_cfg.enable_unsolicited_mwi);
+     this->enableUpnp = PJ2BOOL(ua_cfg.enable_upnp);
+@@ -374,6 +375,7 @@ pjsua_config UaConfig::toPj() const
+     pua_cfg.enable_unsolicited_mwi = this->mwiUnsolicitedEnabled;
+     pua_cfg.stun_try_ipv6 = this->stunTryIpv6;
+     pua_cfg.stun_ignore_failure = this->stunIgnoreFailure;
++    pua_cfg.stun_map_use_stun2 = this->stunMapUseStun2;
+     pua_cfg.enable_upnp = this->enableUpnp;
+     pua_cfg.upnp_if_name = str2Pj(this->upnpIfName);
+     pua_cfg.no_refer_sub = this->noRefersub;
+@@ -397,6 +399,7 @@ void UaConfig::readObject(const ContainerNode &node) PJSUA2_THROW(Error)
+     NODE_READ_STRINGV ( this_node, stunServer);
+     NODE_READ_BOOL    ( this_node, stunTryIpv6);
+     NODE_READ_BOOL    ( this_node, stunIgnoreFailure);
++    NODE_READ_BOOL    ( this_node, stunMapUseStun2);
+     NODE_READ_INT     ( this_node, natTypeInSdp);
+     NODE_READ_BOOL    ( this_node, mwiUnsolicitedEnabled);
+     NODE_READ_BOOL    ( this_node, enableUpnp);
+@@ -421,6 +424,7 @@ void UaConfig::writeObject(ContainerNode &node) const PJSUA2_THROW(Error)
+     NODE_WRITE_STRINGV ( this_node, stunServer);
+     NODE_WRITE_BOOL    ( this_node, stunTryIpv6);
+     NODE_WRITE_BOOL    ( this_node, stunIgnoreFailure);
++    NODE_WRITE_BOOL    ( this_node, stunMapUseStun2);
+     NODE_WRITE_INT     ( this_node, natTypeInSdp);
+     NODE_WRITE_BOOL    ( this_node, mwiUnsolicitedEnabled);
+     NODE_WRITE_BOOL    ( this_node, enableUpnp);
