@@ -203,7 +203,7 @@
     {
       "name": "call.search",
       "summary": "Search the transcripts of every call",
-      "description": "Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, and the reason of assist.request and call.stopped. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.",
+      "description": "Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, the reason of assist.request and call.stopped, and the summary, the facts, and the next step of call.verdict. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -264,7 +264,8 @@
                       "line.said",
                       "assist.request",
                       "assist.action",
-                      "call.stopped"
+                      "call.stopped",
+                      "call.verdict"
                     ]
                   },
                   "by": {
@@ -272,7 +273,7 @@
                       "string",
                       "null"
                     ],
-                    "description": "The by of the event. Null for an assist.request, which only the agent makes."
+                    "description": "The by of the event. Null for an assist.request, which only the agent makes, and for a call.verdict."
                   },
                   "text": {
                     "type": "string"
@@ -449,7 +450,7 @@
     {
       "name": "call.wait",
       "summary": "Wait for logged events of a call after seq_pos",
-      "description": "Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. audio.levels events are not logged, so call.wait never returns them.",
+      "description": "Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. The one exception is the call.verdict event, which the daemon adds after the call has ended: with call.verdict in event, and no other matching event, call.wait on an ended call waits for the verdict. The result is empty when the call does not get a verdict, or when timeout_s passes first. audio.levels events are not logged, so call.wait never returns them.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1127,6 +1128,7 @@
           "assist.timeout",
           "audio.modify",
           "call.stopped",
+          "call.verdict",
           "call.error",
           "audio.levels",
           "debug.speech",

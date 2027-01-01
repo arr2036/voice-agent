@@ -418,11 +418,7 @@ class ClientConnection:
         events = _logged_filter(params.get("event"))
         call = self._registry.find(params["call_id"])
         if call is None or call.is_ended:
-            logged = call.events.backlog if call is not None \
-                else self._registry.log_read(params["call_id"])
-            return {"seq_pos": max(seq_pos, len(logged)),
-                    "event": [event for event in logged[seq_pos:]
-                              if events.matches(event)]}
+            return await self._ended_wait(params, events)
         # The same queue that a subscription reads, from the event after
         # seq_pos.
         queue = call.events.subscribe(seq_pos)
@@ -448,6 +444,24 @@ class ClientConnection:
         # call.wait does not read the skipped events again.
         return {"seq_pos": seq_pos, "event": found}
 
+    async def _ended_wait(self, params: dict, events: _EventFilter) -> dict:
+        """Return the matching events of an ended call. Because only the
+        verdict can still join the log, a request that names the verdict, and
+        does not match another event, waits for the verdict."""
+        call_id, seq_pos = params["call_id"], params["seq_pos"]
+        logged = self._registry.events(call_id)
+        found = [event for event in logged[seq_pos:] if events.matches(event)]
+        if not found and events.types is not None \
+                and "call.verdict" in events.types:
+            await self._registry.verdict_wait(call_id,
+                                              params.get("timeout_s", 60))
+            # The user can delete the call during the wait, and the request
+            # then fails with an unknown call.
+            logged = self._registry.events(call_id)
+            found = [event for event in logged[seq_pos:]
+                     if events.matches(event)]
+        return {"seq_pos": max(seq_pos, len(logged)), "event": found}
+
     async def _subscribe(self, params: dict) -> dict:
         events = _EventFilter(params.get("event"))
         if "call_id" not in params:
@@ -469,8 +483,7 @@ class ClientConnection:
         if call is None or call.is_ended:
             # The call has ended: the call log replays, and
             # `subscription.ended` follows once the call has closed.
-            logged = self._registry.log_read(call_id) if call is None \
-                else call.events.backlog
+            logged = self._registry.events(call_id)
             self._subscriptions[call_id] = asyncio.create_task(
                 self._replay(call_id, call, logged[seq_pos:], events))
             return {"seq_pos": len(logged) if has_seq_pos else None}

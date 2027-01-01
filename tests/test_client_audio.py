@@ -24,7 +24,8 @@ from voice_agent.protocol import ControlClient, ControlError
 
 from test_conversation import FakeClient
 from test_conversation import FakeSpeech as ConversationSpeech
-from test_daemon import ENDED_CALL, ENDED_CALL_ID, _serve
+from test_daemon import (ENDED_CALL, ENDED_CALL_ID, VERDICT, _serve,
+                         judged)
 
 LOUD = np.full(HEARING_FRAME_SAMPLES, 0.3, dtype=np.float32)
 
@@ -302,6 +303,10 @@ class _Claude:
         """Answer a request, without the settings of the model."""
         return self._client.stream(**{
             name: request[name] for name in ("system", "messages", "tools")})
+
+    async def create(self, **_request):
+        """Return a verdict on a call that has ended."""
+        return judged(VERDICT)
 
 
 class RecordingTest(unittest.IsolatedAsyncioTestCase):

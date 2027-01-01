@@ -248,6 +248,51 @@ To read a call once, without following the call, send `call.get`. `call.get` ret
 
 A client that cannot hold a subscription, such as an MCP client without the events extension, follows a call with `call.wait`. `call.wait` returns the matching logged events after `seq_pos` as soon as at least one exists, when the call ends, or when `timeout_s` passes. The result holds `seq_pos`, the last event that the daemon read, matching or not. Pass that `seq_pos` in the next `call.wait`, so that the daemon does not read the same events again.
 
+Every subscription to a running call, and every `call.wait` on a running call, ends at the latest at the `call.state` event with `ended`. Only the `call.verdict` event follows `ended` in the call log (see [Read the verdict](#read-the-verdict)).
+
+### Read the verdict
+
+The agent on the call chooses the `goal_result` code of `call.stopped`, and so grades its own work. Once the call has closed, the daemon sends the transcript to Claude in one separate request, with the goal, `may_give_out`, and `principal_name` of the brief. The transcript leaves out the words that the other person never heard. The daemon adds the answer to the call log as a `call.verdict` event. Claude does not see the `goal_result` code, and the verdict can differ from the code.
+
+Claude usually needs a few seconds to judge a call. Because nobody should have to wait for the verdict to see the end of the call, every subscription to the call ends before the verdict. To get the verdict as soon as the verdict exists, send `call.wait` for `call.verdict` after the call has ended:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "call.wait",
+  "params": {"call_id": "20261229T014508Z", "seq_pos": 12, "event": {"call.verdict": {}}}
+}
+```
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    "seq_pos": 13,
+    "event": [
+      {
+        "type": "call.verdict",
+        "time": "2026-12-29T01:47:06.120Z",
+        "seq": 13,
+        "outcome": "partly_met",
+        "summary": "Acme Recovery will stop the texts, but only from January 14.",
+        "fact": [{"description": "reference number", "value": "QX 42"}],
+        "next_step": "Check for new texts after January 14."
+      }
+    ]
+  }
+}
+```
+
+`call.get`, `call.search`, and the replay of an ended call also return the event. On a running call, `call.wait` returns when the call ends, without the verdict. Send the request again to wait for the verdict.
+
+A call gets one of the following results:
+
+- When the other person said something, Claude judges the call. Claude judges a call that the user took over in the same way.
+- When the other person did not say a word, the outcome is `nobody_reached`, and the daemon does not send a request to Claude.
+- When the daemon stops before the verdict arrives, the request to Claude fails, or Claude declines, the call has no `call.verdict` event. `call.wait` then returns an empty `event` before `timeout_s` passes. The daemon log names the reason, and the daemon does not try again.
+
 ### Follow every call
 
 A subscription without a `call_id` follows every call: the new events of each running call, and every event of each call that starts later. When the user deletes a call, the daemon sends `call.deleted`.
@@ -399,7 +444,7 @@ While `audio.save` is true, the daemon records each `line.said` event. `GET /rec
 
 ### Search the transcripts
 
-`call.search` finds the lines of the running and the ended calls that hold every word of `text`:
+`call.search` finds the lines of the running and the ended calls that hold every word of `text`. The summary, each fact, and the next step of a verdict count as lines:
 
 ```json
 {

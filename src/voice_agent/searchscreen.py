@@ -17,7 +17,8 @@ _WRAP_WIDTH = 85
 
 # Who or what holds the text of a match, by the type of the event.
 _LABELS = {"call.started": "Goal", "assist.request": "Request",
-           "assist.action": "Guidance", "call.stopped": "End"}
+           "assist.action": "Guidance", "call.stopped": "End",
+           "call.verdict": "Verdict"}
 _SPEAKERS = {"other": "Them", "agent": "Agent", "user": "You"}
 
 

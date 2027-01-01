@@ -20,6 +20,10 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
+
+import anthropic
+import httpx2
 
 from voice_agent import daemon
 from voice_agent.call import CallResources
@@ -55,6 +59,47 @@ ENDED_CALL = [
     {"type": "call.state", "time": "2026-12-29T01:45:14.001Z", "seq": 7,
      "state": "ended"},
 ]
+
+
+VERDICT = {"outcome": "partly_met",
+           "summary": "Acme stops the texts on January 14, not today.",
+           "fact": [{"description": "reference number", "value": "QX 42"}],
+           "next_step": "Check for texts after January 14."}
+
+VERDICT_FILTER = {"call.verdict": {}}
+
+
+class FakeJudge:
+    """Stands for the client of the Claude API, and answers each request for
+    a verdict with `answer`, once `gate` is open. An exception in `answer` is
+    raised."""
+
+    def __init__(self, answer=None) -> None:
+        self.beta = self
+        self.messages = self
+        self.answer = answer or judged(VERDICT)
+        self.gate = asyncio.Event()
+        self.gate.set()
+        # Set when a request arrives.
+        self.asked = asyncio.Event()
+        self.requests: list[dict] = []
+
+    async def create(self, **request):
+        """Return the answer."""
+        self.requests.append(request)
+        self.asked.set()
+        await self.gate.wait()
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def judged(verdict: dict, stop_reason: str = "end_turn") -> SimpleNamespace:
+    """Return the message of Claude that holds a verdict."""
+    return SimpleNamespace(
+        stop_reason=stop_reason, stop_details=None,
+        content=[SimpleNamespace(type="thinking", thinking=""),
+                 SimpleNamespace(type="text", text=json.dumps(verdict))])
 
 
 class FakeCall:
@@ -185,8 +230,8 @@ def _timeless(message: dict) -> dict:
     return {**message, "params": params}
 
 
-class DaemonTest(unittest.IsolatedAsyncioTestCase):
-    """The control socket, with one ended call on disk."""
+class AbstractDaemonTest(unittest.IsolatedAsyncioTestCase):
+    """A daemon with one ended call on disk."""
 
     async def asyncSetUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
@@ -195,7 +240,8 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         (folder / ENDED_CALL_ID / "events.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         self.socket_path = folder / "daemon.sock"
-        self.registry = CallRegistry(CallResources(None, None, folder))
+        self.judge = FakeJudge()
+        self.registry = CallRegistry(CallResources(None, self.judge, folder))
         registry = self.registry
         self._server = await asyncio.start_unix_server(
             functools.partial(_serve, registry), path=str(self.socket_path))
@@ -203,6 +249,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         self._server.close()
         await self._server.wait_closed()
+        await self.registry.close()
         self._folder.cleanup()
 
     def _client(self, party: str = "claude") -> ControlClient:
@@ -219,6 +266,10 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                                         Path(self._folder.name))
         await self.registry.run(call)
         return call
+
+
+class DaemonTest(AbstractDaemonTest):
+    """The control socket."""
 
     async def test_ping_names_the_protocol(self) -> None:
         async with self._client() as client:
@@ -739,6 +790,143 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VerdictTest(AbstractDaemonTest):
+    """The verdict on a call that has ended."""
+
+    async def _wait(self, client: ControlClient, call_id: str,
+                    **params) -> dict:
+        return await client.request("call.wait", call_id=call_id, **{
+            "seq_pos": 0, "event": VERDICT_FILTER, **params})
+
+    async def test_nobody_waits_for_the_verdict_to_end_a_call(self) -> None:
+        self.judge.gate.clear()
+        call = await self._call_run()
+        async with self._client() as client:
+            followed = client.subscribe(call.call_id)
+            self.assertEqual((await anext(followed))["type"], "call.started")
+            any_event = asyncio.create_task(client.request(
+                "call.wait", call_id=call.call_id, seq_pos=3))
+            await client.request("call.stop", call_id=call.call_id)
+            await self.judge.asked.wait()
+            # 1. Claude has the transcript, and has not answered. The
+            # subscription has ended, with `ended` as the last event, and so
+            # has a wait for any event.
+            events = [event async for event in followed]
+            self.assertEqual((events[-1]["type"], events[-1]["state"]),
+                             ("call.state", "ended"))
+            self.assertTrue((await any_event)["event"])
+            reply = await client.request("call.wait", call_id=call.call_id,
+                                         seq_pos=events[-1]["seq"])
+            self.assertEqual(reply["event"], [])
+            self.assertEqual(self.registry.running_count, 0)
+            # 2. Only a wait that names the verdict waits for the verdict.
+            self.assertEqual((await self._wait(client, call.call_id,
+                                               timeout_s=0))["event"], [])
+            waiting = asyncio.create_task(self._wait(client, call.call_id))
+            await client.request("ping", client="claude")
+            self.assertFalse(waiting.done())
+            self.judge.gate.set()
+            verdict, = (await waiting)["event"]
+            self.assertEqual({name: verdict[name] for name in VERDICT},
+                             VERDICT)
+            # 3. The log numbers the verdict after `ended`, and the state of
+            # the call stays the same.
+            self.assertEqual(verdict["seq"], events[-1]["seq"] + 1)
+            got = await client.request("call.get", call_id=call.call_id)
+            self.assertEqual([event["seq"] for event in got["event"]],
+                             list(range(1, verdict["seq"] + 1)))
+            self.assertEqual(got["event"][-1], verdict)
+            self.assertEqual((got["call"]["state"], got["call"]["end_time"]),
+                             ("ended", events[-1]["time"]))
+            replayed = [event async for event in
+                        client.subscribe(call.call_id)]
+            self.assertEqual(replayed, got["event"])
+
+    async def test_a_search_finds_the_verdict_that_arrives(self) -> None:
+        self.judge.gate.clear()
+        call = await self._call_run()
+        call.stop("user", "client.requested")
+        await self.judge.asked.wait()
+        async with self._client() as client:
+            # The first search reads the log before the verdict is there.
+            reply = await client.request("call.search", text="january")
+            self.assertEqual(reply["match"], [])
+            self.judge.gate.set()
+            await self._wait(client, call.call_id)
+            for text, found in (
+                    ("texts january", 2),
+                    ('"reference number" qx', 1)):
+                with self.subTest(text=text):
+                    reply = await client.request("call.search", text=text)
+                    self.assertEqual(
+                        [(match["call_id"], match["type"], match["by"])
+                         for match in reply["match"]],
+                        [(call.call_id, "call.verdict", None)] * found)
+
+    async def test_a_failed_request_leaves_the_log_as_it_is(self) -> None:
+        request = httpx2.Request("POST", "https://api.invalid")
+        for answer, reason in (
+                (anthropic.APIConnectionError(request=request),
+                 "APIConnectionError"),
+                (judged({}, "refusal"), "Claude stopped with refusal"),
+                (judged({}, "max_tokens"), "Claude stopped with max_tokens"),
+                (TimeoutError(), "TimeoutError")):
+            with self.subTest(reason=reason):
+                self.judge.answer = answer
+                self.judge.requests.clear()
+                with self.assertLogs("voice_agent.daemon", "WARNING") as logs:
+                    call = await self._call_run()
+                    call.stop("user", "client.requested")
+                    await call.closed.wait()
+                    async with self._client("user") as client:
+                        reply = await self._wait(client, call.call_id)
+                        self.assertEqual(reply["event"], [])
+                        got = await client.request("call.get",
+                                                   call_id=call.call_id)
+                        self.assertEqual(got["event"][-1]["type"],
+                                         "call.state")
+                        await client.request("call.delete",
+                                             call_id=call.call_id)
+                self.assertEqual(len(self.judge.requests), 1)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(reason, logs.output[0])
+                self.assertIn(call.call_id, logs.output[0])
+
+    async def test_the_shutdown_does_not_wait_for_the_verdict(self) -> None:
+        self.judge.gate.clear()
+        call = await self._call_run()
+        call.stop("user", "client.requested")
+        await self.judge.asked.wait()
+        running = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(running)
+        with self.assertLogs("voice_agent.daemon", "INFO") as logs:
+            await asyncio.wait_for(self.registry.close(), 5)
+        # A call that the shutdown ends gets no request either.
+        self.assertEqual(len(self.judge.requests), 1)
+        self.assertEqual(len(logs.output), 2)
+        for ended in (call, running):
+            self.assertEqual(self.registry.events(ended.call_id)[-1]["type"],
+                             "call.state")
+
+    async def test_a_deleted_call_gets_no_verdict(self) -> None:
+        self.judge.gate.clear()
+        call = await self._call_run()
+        call.stop("user", "client.requested")
+        await self.judge.asked.wait()
+        async with self._client("user") as client:
+            waiting = asyncio.create_task(self._wait(client, call.call_id))
+            await client.request("ping", client="user")
+            await client.request("call.delete", call_id=call.call_id)
+            self.judge.gate.set()
+            with self.assertRaises(ControlError) as raised:
+                await waiting
+            self.assertEqual(raised.exception.code, -32003)
+            reply = await client.request("call.search", text="hello")
+            self.assertEqual({match["call_id"] for match in reply["match"]},
+                             {ENDED_CALL_ID})
+        self.assertFalse((Path(self._folder.name) / call.call_id).exists())
 
 
 class ClientCheckTest(unittest.IsolatedAsyncioTestCase):

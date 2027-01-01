@@ -31,6 +31,7 @@ import anthropic
 from .call import Call, CallResources, CallStart
 from .config import sip_settings_load
 from .conversation import DEFAULT_MODEL, MODELS
+from .events import EventBus
 from .line import line_scheme_check
 from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
@@ -42,6 +43,7 @@ from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
 from .speech import DEFAULT_VOICE, SpeechEngine
 from .summary import call_summary
 from .validation import summary_check
+from .verdict import VerdictError, verdict_create
 
 LOG = logging.getLogger("voice_agent.daemon")
 
@@ -124,6 +126,9 @@ class CallRegistry:
         self._search = CallSearch(resources.calls_path)
         self._calls: dict[str, Call] = {}
         self._tasks: set[asyncio.Task] = set()
+        # The task that gets the verdict on each call, from the start of the
+        # call until the verdict is in the call log.
+        self._verdicts: dict[str, asyncio.Task] = {}
         # A queue for each connection that follows every call, which gets
         # each call as the call joins the registry.
         self._start_queues: set[asyncio.Queue] = set()
@@ -163,6 +168,41 @@ class CallRegistry:
             watcher = asyncio.create_task(self._assist_notify(call))
             self._tasks.add(watcher)
             watcher.add_done_callback(self._tasks.discard)
+        verdict = asyncio.create_task(
+            self._verdict_add(call.call_id, call.closed, call.events))
+        self._verdicts[call.call_id] = verdict
+        # The callback passes the task as the default of `pop`, for a call
+        # that `delete` has already removed from `_verdicts`.
+        verdict.add_done_callback(
+            functools.partial(self._verdicts.pop, call.call_id))
+
+    async def _verdict_add(self, call_id: str, closed: asyncio.Event,
+                           events: EventBus) -> None:
+        """Add the `call.verdict` event to the log of a call, once the call
+        has closed.
+
+        Because the line, the recordings, and every subscription end before
+        Claude gets the request, nobody waits for Claude. The parameters leave
+        out the call itself, which holds the audio of the whole call in
+        memory.
+        """
+        await closed.wait()
+        try:
+            verdict = await verdict_create(
+                self._resources.client, self._resources.model, events.backlog)
+        except (anthropic.APIError, TimeoutError, VerdictError) as error:
+            LOG.warning("Leaving call %s without a verdict, %r", call_id,
+                        error)
+            return
+        # The call closed the log, and the event opens the log again.
+        with events:
+            events.publish("call.verdict", **verdict)
+
+    async def verdict_wait(self, call_id: str, timeout_s: float) -> None:
+        """Return once the log of an ended call holds the verdict, when the
+        call does not get a verdict, or when `timeout_s` passes."""
+        if call_id in self._verdicts:
+            await asyncio.wait({self._verdicts[call_id]}, timeout=timeout_s)
 
     @staticmethod
     async def _assist_notify(call: Call) -> None:
@@ -243,7 +283,10 @@ class CallRegistry:
         if call_id in self._calls:
             raise RequestError(f'call "{call_id}" is running, stop the call '
                                "first", ErrorCode.CALL_RUNNING)
-        # 2. One rename, relative to the descriptor of the calls folder,
+        # 2. A verdict that arrives later would create the folder again.
+        if call_id in self._verdicts:
+            self._verdicts.pop(call_id).cancel()
+        # 3. One rename, relative to the descriptor of the calls folder,
         # takes the whole folder of the call out of sight. A rename moves the
         # name itself and never follows a symlink, so a symlink in place of
         # the folder moves, and the target of the symlink stays.
@@ -255,7 +298,7 @@ class CallRegistry:
             return None
         finally:
             os.close(folder)
-        # 3. The search and each client that follows every call drop the
+        # 4. The search and each client that follows every call drop the
         # call.
         self._search.forget(call_id)
         for queue in self._start_queues:
@@ -300,6 +343,12 @@ class CallRegistry:
             return None
         raise RequestError(f'unknown call "{call_id}"', ErrorCode.UNKNOWN_CALL)
 
+    def events(self, call_id: str) -> list[dict]:
+        """Return the logged events of a call, or raise for an unknown
+        call."""
+        call = self.find(call_id)
+        return self._log_read(call_id) if call is None else call.events.backlog
+
     def get(self, call_id: str) -> tuple[dict, list[dict]]:
         """Return the `call.list` entry of a call, and the logged events of
         the call."""
@@ -307,14 +356,14 @@ class CallRegistry:
         if call is not None:
             return call_summary(call_id, call.events.backlog), \
                 call.events.backlog
-        events = self.log_read(call_id)
+        events = self._log_read(call_id)
         return _ended_summary(call_id, events), events
 
     def stop(self, call_id: str, by: str, reason: str) -> int:
         """End a call for the party `by`, and return the `seq` of the
         `call.stopped` event, which an ended call already has."""
         call = self.find(call_id)
-        events = self.log_read(call_id) if call is None else None
+        events = self._log_read(call_id) if call is None else None
         if call is not None:
             seq = call.stop(by, "client.requested", reason)
             if seq is not None:
@@ -335,7 +384,7 @@ class CallRegistry:
                                        self._resources.calls_path, call_id,
                                        f"{seq}.flac")
 
-    def log_read(self, call_id: str) -> list[dict]:
+    def _log_read(self, call_id: str) -> list[dict]:
         """Return the events of an ended call, from the log of the call."""
         return [json.loads(line)
                 for line in self.log_path(call_id).read_text().splitlines()]
@@ -369,7 +418,7 @@ class CallRegistry:
             if len(entries) >= limit:
                 return entries, True, total
             try:
-                entry = _ended_summary(call_id, self.log_read(call_id))
+                entry = _ended_summary(call_id, self._log_read(call_id))
                 summary_check(entry)
             except (OSError, ValueError, KeyError, RequestError) as error:
                 # One damaged log, or a log in an older format, must not fail
@@ -383,16 +432,25 @@ class CallRegistry:
     async def search(self, text: str, limit: int) -> tuple[list[dict], bool]:
         """Return the lines of every call that match `text`, newest call
         first, and whether more lines match than `limit`."""
-        return await self._search.find(
-            text, limit, {call_id: call.events.backlog
-                          for call_id, call in self._calls.items()})
+        # The log of a call that waits for the verdict still grows, like the
+        # log of a running call.
+        growing = {call_id: self._log_read(call_id)
+                   for call_id in self._verdicts.keys() - self._calls.keys()}
+        growing |= {call_id: call.events.backlog
+                    for call_id, call in self._calls.items()}
+        return await self._search.find(text, limit, growing)
 
     async def close(self) -> None:
-        """Stop every running call, and wait until every call has closed."""
+        """Stop every running call, and wait until every call has closed. A
+        call that still waits for the verdict does not get a verdict."""
+        for call_id, verdict in self._verdicts.items():
+            LOG.info("Leaving call %s without a verdict, the daemon stops",
+                     call_id)
+            verdict.cancel()
         for call in list(self._calls.values()):
             call.stop("daemon", "daemon.shutdown")
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*self._tasks, *self._verdicts.values(),
+                             return_exceptions=True)
 
 
 def _ended_summary(call_id: str, events: list[dict]) -> dict:
@@ -497,7 +555,8 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
                         help="speech model and voice, such as orpheus:leo or "
                              f"chatterbox (default: {DEFAULT_VOICE})")
     parser.add_argument("--model", choices=MODELS, default=DEFAULT_MODEL,
-                        help="the Claude model that holds the conversation "
+                        help="the Claude model that holds the conversation, and "
+                             "judges each call after the end "
                              f"(default: {DEFAULT_MODEL})")
     parser.add_argument("--no-openers", action="store_true",
                         help="render every piece, with no stored openers")

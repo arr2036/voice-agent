@@ -57,6 +57,11 @@ def _texts(event: dict) -> list[str]:
             return [event["text"] or ""]
         case "assist.request" | "call.stopped":
             return [event["reason"]]
+        case "call.verdict":
+            return [event["summary"],
+                    *(f"{fact['description']}: {fact['value']}"
+                      for fact in event["fact"]),
+                    event["next_step"] or ""]
     return []
 
 

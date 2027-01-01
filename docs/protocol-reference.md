@@ -126,7 +126,7 @@ Result:
 
 Search the transcripts of every call.
 
-Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, and the reason of assist.request and call.stopped. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.
+Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, the reason of assist.request and call.stopped, and the summary, the facts, and the next step of call.verdict. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.
 
 Parameters:
 
@@ -208,7 +208,7 @@ Errors: -32003 (unknown call).
 
 Wait for logged events of a call after seq_pos.
 
-Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. audio.levels events are not logged, so call.wait never returns them.
+Needs no ping. Returns the matching logged events after seq_pos as soon as at least one exists, or when the call ends, or when timeout_s passes, whichever comes first. A client without call.subscribe, such as an MCP client without the events extension, follows a call with call.wait: pass seq_pos 0 the first time, and the seq_pos of the result every time after. For an ended call, the result holds the matching events of the call log at once. The one exception is the call.verdict event, which the daemon adds after the call has ended: with call.verdict in event, and no other matching event, call.wait on an ended call waits for the verdict. The result is empty when the call does not get a verdict, or when timeout_s passes first. audio.levels events are not logged, so call.wait never returns them.
 
 Parameters:
 
@@ -366,7 +366,7 @@ Fields:
 
 The state of the call changed.
 
-ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because the music model scored music, and no window of speech has followed within 60 seconds; the agent replies only when the music model scores a turn as speech, which ends the hold. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event, after call.stopped. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.
+ringing: a SIP call rings, and nobody has answered yet; the first state of a SIP call. listening.speech: the agent waits for the other person to finish a turn; the first state of a call that does not ring. listening.hold: the call is on hold, because the music model scored music, and no window of speech has followed within 60 seconds; the agent replies only when the music model scores a turn as speech, which ends the hold. listening.paused: a client paused the agent (audio.output_mode none). listening.user: the user has taken over (audio.output_mode user). speaking: the agent plays a reply. ended: the call is over; always the last event of the call itself, after call.stopped, and the last logged event that the daemon sends on a subscription to the running call. Only the call.verdict event follows ended in the call log. A hold starts with a change to listening.hold and ends with a change from listening.hold to listening.speech; the agent can speak during a hold, and returns to listening.hold afterwards.
 
 Fields:
 
@@ -531,7 +531,7 @@ Fields:
 
 The call ended: who ended the call, and why.
 
-The only event after call.stopped is call.state with ended. reason is free text, possibly empty; for call.no_answer, call.busy, call.rejected, and call.bad_number, reason holds the SIP status.
+The only events after call.stopped are call.state with ended, and then call.verdict. reason is free text, possibly empty; for call.no_answer, call.busy, call.rejected, and call.bad_number, reason holds the SIP status.
 
 Fields:
 
@@ -543,6 +543,24 @@ Fields:
 | `by` | `agent`, `other`, `daemon`, `user`, `claude` | yes |  |
 | `code` | [StopCode](#stopcode) | yes |  |
 | `reason` | string | yes |  |
+
+### call.verdict
+
+What the call achieved, as Claude judges the transcript.
+
+The daemon adds the event to the call log after call.state with ended, usually some seconds later. Claude first reads the goal and the whole transcript. Claude judges the call in a separate request, without the goal_result code of the agent on the call. The outcome can differ from the code of call.stopped. A subscription to the running call ends without the event, so that nobody waits for the verdict to see the end of the call. To get the event as soon as the event exists, name call.verdict in the event parameter of call.wait, after the call has ended. call.get, call.search, and the replay of an ended call also return the event. A call on which the other person said nothing gets the outcome nobody_reached without a request to Claude. A call has no call.verdict event when the daemon stopped before the verdict arrived, when the request failed, when Claude declined, or when an older daemon ran the call. The daemon log names the reason, and the daemon does not try again.
+
+Fields:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+| `time` | [Time](#time) | yes |  |
+| `seq` | [Seq](#seq) | yes |  |
+| `outcome` | [VerdictOutcome](#verdictoutcome) | yes |  |
+| `summary` | string | yes | One or two sentences on what happened, with every difference between the goal and what happened. |
+| `fact` | array of object | yes | The facts from the call that are worth keeping, such as a reference number, a name, a date, or a price. |
+| `next_step` | string or null | yes | What the user has to do now. Null when the user has nothing to do. |
 
 ### call.error
 
@@ -658,7 +676,7 @@ Fields:
 
 No more events of this call on this connection.
 
-Not logged, so no seq. Sent when a followed call ends, after call.state ended; for each followed call when the client sends call.unsubscribe, before the result; and after the replay of an ended call. On a subscription to every call, sent for each call as the call ends, and the subscription continues for the other calls.
+Not logged, so no seq. Sent when a followed call ends, after call.state ended; for each followed call when the client sends call.unsubscribe, before the result; and after the replay of an ended call. On a subscription to every call, sent for each call as the call ends, and the subscription continues for the other calls. On a subscription to a running call, the call.verdict event comes after subscription.ended, and call.wait returns the event.
 
 Fields:
 
@@ -735,7 +753,7 @@ The state of the call. The part before the dot says whether the agent listens; t
 
 ### EventType
 
-`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `assist.timeout`, `audio.modify`, `call.stopped`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.line`, `debug.detail`.
+`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `assist.timeout`, `audio.modify`, `call.stopped`, `call.verdict`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.line`, `debug.detail`.
 
 ### EventFilter
 
@@ -799,6 +817,12 @@ Who did something on the call: the agent, the user, Claude, the other person, or
 goal_result.*: the agent ended the call with the call_end tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, dropped when the SIP connection was lost, silent when the other side made no sound for 75 seconds after the answer or for 10 minutes later in the call, and too_long when the call lasted 2 hours (by daemon). The daemon does not end a silent or a long call while the user has taken the call over. daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang. client.lost: the connection of the client that had taken over the call closed (by daemon).
 
 `goal_result.completed`, `goal_result.not_completed`, `goal_result.voicemail`, `call.hung_up`, `call.no_answer`, `call.busy`, `call.rejected`, `call.bad_number`, `call.dropped`, `call.silent`, `call.too_long`, `daemon.error`, `daemon.shutdown`, `client.requested`, `client.lost`.
+
+### VerdictOutcome
+
+met: the other side did, confirmed, or told everything that the goal asks for. partly_met: only a part of the goal is done, or the other side agreed to something different, such as another date. not_met: nothing that the goal asks for was achieved. voicemail: a voicemail or an answering machine took the call. When the goal itself is to leave a message, and the agent left the message, the outcome is met. nobody_reached: the call reached nobody who could deal with the request.
+
+`met`, `partly_met`, `not_met`, `voicemail`, `nobody_reached`.
 
 ### ErrorCode
 
