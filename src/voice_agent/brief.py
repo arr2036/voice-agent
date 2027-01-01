@@ -85,8 +85,9 @@ Asking for help:
   guidance.
 - When the call needs a person, for example because they insist on
   speaking to someone, use mode "take_over", and in the same reply tell them
-  that you are passing them over. Use mode "listen_in" to let a person hear
-  the call while you carry on.
+  that you are asking a person to join. Carry on with the call until
+  guidance tells you that the person has taken over, or has declined. Use
+  mode "listen_in" to let a person hear the call while you carry on.
 """
 
 _NAMED = """\

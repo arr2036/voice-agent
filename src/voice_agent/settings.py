@@ -44,23 +44,12 @@ class RequestError(Exception):
 
 @dataclass
 class AudioSettings:
-    """How a call uses audio. The fields are those of `audio` in `start`."""
+    """How a call uses audio. The fields are those of `audio` in
+    `call.start`."""
 
-    input_device: str | None = None
-    output_device: str | None = None
-    separate_streams: bool = False
-    mute_while_speaking: bool = False
     input_mode: str = "agent"
     output_mode: str = "agent"
     save: bool = False
-    # The gain, in dB, on the voice of the other person in the headset of
-    # the user.
-    headset_gain_db: float = 0.0
-
-    @property
-    def is_agent_hearing(self) -> bool:
-        """Whether the agent hears the other person."""
-        return "agent" in self.input_mode
 
     @property
     def is_agent_speaking(self) -> bool:

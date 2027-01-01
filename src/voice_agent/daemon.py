@@ -13,6 +13,7 @@ Run `voice-agent daemon` to start the daemon by hand.
 import argparse
 import asyncio
 import contextlib
+import errno
 import faulthandler
 import functools
 import json
@@ -74,12 +75,44 @@ def _trash_erase(calls_path, name: str) -> None:
         os.close(folder)
 
 
+def _recording_read(calls_path, call_id: str, name: str) -> bytes | None:
+    """Return a file in the folder of a call, or None when the file does not
+    exist.
+
+    Each step opens the next name relative to the descriptor of the folder
+    before, and refuses a symlink, so that no change to the folders during
+    the read can lead to a file outside the folder of the call.
+    """
+    descriptors = []
+    try:
+        descriptors.append(_calls_folder_open(calls_path))
+        descriptors.append(os.open(
+            call_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=descriptors[-1]))
+        # Without O_NONBLOCK, opening a named pipe would wait for a writer.
+        descriptors.append(os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=descriptors[-1]))
+        if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
+            return None
+        with os.fdopen(descriptors.pop(), "rb") as file:
+            return file.read()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            LOG.warning("Refusing the recording %s of call %s, %s", name,
+                        call_id, error)
+        return None
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
 class CallRegistry:
     """Every call of the daemon: the running calls, and the logs of ended
     calls.
 
-    The registry checks a `call.start` request, runs each call as a task, and
-    lets only one call at a time use the audio of this computer.
+    The registry checks a `call.start` request, and runs each call as a
+    task.
     """
 
     def __init__(self, resources: CallResources,
@@ -99,24 +132,22 @@ class CallRegistry:
         line_scheme_check(to, self._resources.sip)
         settings = CallSettings(audio=AudioSettings(**request.get("audio", {})),
                                 debug=request.get("debug", False))
-        if to.startswith("local:") and settings.audio.input_mode != "agent":
-            raise RequestError("a local: call takes audio.input_mode agent, "
-                               "because the user is the other person")
+        if settings.audio.input_mode != "agent":
+            raise RequestError("audio.input_mode must be agent at the start "
+                               "of a call, listen in with audio.open")
         if not settings.audio.is_agent_speaking:
             raise RequestError("audio.output_mode must be agent at the start "
                                "of a call")
-        call = Call(self._call_id_create(),
-                    CallStart(to, brief_create(request["brief"]), settings, by),
+        return Call(self._call_id_create(),
+                    CallStart(to, brief_create(request["brief"]), settings,
+                              by),
                     self._resources)
-        self.local_audio_check(call)
-        return call
 
     async def run(self, call: Call) -> None:
         """Open the call, and run the call in a task of the registry.
 
         A line that cannot open raises before the call joins the registry.
         """
-        call.local_audio_check = self.local_audio_check
         stack = contextlib.AsyncExitStack()
         await stack.enter_async_context(call)
         self._calls[call.call_id] = call
@@ -172,25 +203,6 @@ class CallRegistry:
             count += 1
             call_id = f"{base}-{count}"
         return call_id
-
-    def local_audio_check(self, call: Call,
-                          modes: tuple[str, str] | None = None) -> None:
-        """Refuse a call that needs the audio of this computer while another
-        call holds the audio.
-
-        `modes`, the input and output modes that an `assist` would set,
-        replace the modes of the call in the check.
-        """
-        audio = call.start.settings.audio
-        input_mode, output_mode = modes or (audio.input_mode,
-                                            audio.output_mode)
-        if not (call.start.to.startswith("local:") or "user" in input_mode
-                or "user" in output_mode):
-            return
-        for other in self._calls.values():
-            if other is not call and other.is_local_audio_used:
-                raise RequestError(f"the local audio is in use by call "
-                                   f"{other.call_id}", ErrorCode.AUDIO_BUSY)
 
     def starts_subscribe(self) -> tuple[asyncio.Queue, list[Call]]:
         """Return a queue of the changes to the calls from now on, and the
@@ -308,6 +320,15 @@ class CallRegistry:
         stopped = [event["seq"] for event in events
                    if event["type"] == "call.stopped"]
         return stopped[-1] if stopped else len(events)
+
+    async def recording_read(self, call_id: str, seq: int) -> bytes | None:
+        """Return the FLAC file of the event `seq` of a call, or None when no
+        such recording exists."""
+        if not CALL_ID.fullmatch(call_id):
+            return None
+        return await asyncio.to_thread(_recording_read,
+                                       self._resources.calls_path, call_id,
+                                       f"{seq}.flac")
 
     def log_read(self, call_id: str) -> list[dict]:
         """Return the events of an ended call, from the log of the call."""

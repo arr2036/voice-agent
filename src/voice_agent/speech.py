@@ -22,11 +22,10 @@ from .executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
                        PRIORITY_SPEECH, PRIORITY_TURN, PriorityExecutor)
 from .joiner import ChunkJoiner
 from .music import HoldTracker, MusicDetector
+from .pcm import HEARING_FRAME_SAMPLES, HEARING_RATE, SPEAKING_RATE
 from .turn import SpeechGate
 
-HEARING_RATE = 16000
-SPEAKING_RATE = 24000
-VAD_FRAME_SAMPLES = 512
+VAD_FRAME_SAMPLES = HEARING_FRAME_SAMPLES
 
 PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
 WHISPER = "mlx-community/whisper-large-v3-turbo"

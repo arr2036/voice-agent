@@ -69,9 +69,12 @@ def _latency_text(latency_ms: dict) -> str:
     return f"  {outcome}: {steps}"
 
 
-def audio_text(audio: dict) -> str:
-    """Return who has the call under the audio settings `audio`, in words,
-    with the gain on the other person while the user hears the call."""
+def audio_text(audio: dict, gain_db: float | None = None) -> str:
+    """Return who has the call under the audio settings `audio`, in words.
+
+    `gain_db` is the gain on the other person in the headset of this client,
+    or None while this client does not hear the call.
+    """
     is_user_hearing = "user" in audio["input_mode"]
     match audio["output_mode"]:
         case "none":
@@ -82,8 +85,7 @@ def audio_text(audio: dict) -> str:
         case _:
             text = "you are listening in" if is_user_hearing \
                 else "the agent is running the call"
-    gain_db = audio.get("headset_gain_db")
-    if is_user_hearing and gain_db is not None:
+    if gain_db is not None:
         text += f", level {gain_db:+g} dB"
     return text
 
@@ -111,8 +113,10 @@ _AUDIO_CHANGES = {
 def _audio_setting_text(before: dict, after: dict) -> str:
     """Return the line for a change of a setting that leaves the same party
     with the call."""
-    if after.get("headset_gain_db") != before.get("headset_gain_db"):
-        return f"Changed the level to {after['headset_gain_db']:+g} dB"
+    if after["input_mode"] != before["input_mode"]:
+        # The listening changed during a take-over or a pause.
+        return "User began listening" if "user" in after["input_mode"] \
+            else "User stopped listening"
     if after.get("save") != before.get("save"):
         return "Started recording" if after["save"] else "Stopped recording"
     return "Changed audio"
@@ -192,15 +196,18 @@ def event_text(event: dict, audio_before: dict | None = None,
     return line
 
 
-def audio_path_of(event: dict) -> str | None:
-    """Return the path of the recording that an event names, or None.
+def recorded_by(event: dict) -> str | None:
+    """Return the party whose voice the recording of an event holds, or None
+    for an event without a recording.
 
     A `line.said` event names the recording in `audio_path`, and a
-    `music.dropped` debug event names the recording in `detail`.
+    `music.dropped` debug event names the recording in `detail`. The path is
+    a path of the computer that runs the daemon, so a client reads the
+    recording from the daemon by the `seq` of the event.
     """
     if event["type"] == "debug.detail":
-        return event["detail"].get("audio_path")
-    return event.get("audio_path")
+        return "other" if event["detail"].get("audio_path") else None
+    return event["by"] if event.get("audio_path") else None
 
 
 def elapsed_text(seconds: float) -> Text:
@@ -238,13 +245,14 @@ class TranscriptLine(Horizontal):
     TranscriptLine.-playing { background: $accent 30%; }
     """
 
-    def __init__(self, text: Text, audio_path: str | None = None,
+    def __init__(self, text: Text, recorded: str | None = None,
                  seq: int | None = None) -> None:
-        self.audio_path = audio_path
+        # The party whose voice the recording of the line holds, or None.
+        self.recorded = recorded
         # The `seq` of the event that the line shows.
         self.seq = seq
         self._text = text
-        super().__init__(classes="-has-audio" if audio_path else "")
+        super().__init__(classes="-has-audio" if recorded else "")
 
     def compose(self) -> ComposeResult:
         """Lays out the text and the stop sign."""
@@ -258,5 +266,5 @@ class TranscriptLine(Horizontal):
 
     def on_click(self) -> None:
         """Plays the recording of the line, or stops the recording."""
-        if self.audio_path is not None:
+        if self.recorded is not None:
             self.screen.playback_toggle(self)

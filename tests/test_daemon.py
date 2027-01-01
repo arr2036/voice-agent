@@ -31,10 +31,7 @@ ENDED_CALL = [
      "brief": {"goal": "Ask them to stop texting this number",
                "may_give_out": {}, "principal_name": None,
                "assist_request_allowed": True},
-     "audio": {"input_device": None, "output_device": None,
-               "separate_streams": False, "input_mode": "agent",
-               "output_mode": "agent", "headset_gain_db": 0.0,
-               "mute_while_speaking": False, "save": True},
+     "audio": {"input_mode": "agent", "output_mode": "agent", "save": True},
      "debug": False},
     {"type": "call.state", "time": "2026-12-29T01:45:08.100Z", "seq": 2,
      "state": "listening.speech"},
@@ -60,7 +57,6 @@ class FakeCall:
         self.call_id = call_id
         self.events = EventBus(folder / call_id / "events.jsonl")
         self.closed = asyncio.Event()
-        self.local_audio_check = None
         self._end = asyncio.Event()
 
     async def __aenter__(self) -> "FakeCall":
@@ -619,17 +615,21 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         call.end()
         await call.closed.wait()
 
-    async def test_the_local_audio_devices_cannot_change(self) -> None:
+    async def test_the_settings_of_a_headset_belong_to_the_client(
+            self) -> None:
         call = await self._call_run()
         async with self._client() as client:
-            for name in ("input_device", "output_device", "separate_streams"):
+            for name in ("input_device", "output_device", "separate_streams",
+                         "mute_while_speaking", "headset_gain_db"):
                 with self.subTest(name=name):
-                    with self.assertRaisesRegex(
-                            ControlError,
-                            f"audio.{name} cannot change during a call"):
-                        await client.request("call.assist",
-                                             call_id=call.call_id,
-                                             audio={name: None})
+                    for method, fields in (
+                            ("call.assist", {"call_id": call.call_id}),
+                            ("call.start", {"to": "local:",
+                                            "brief": {"goal": "x"}})):
+                        with self.assertRaisesRegex(
+                                ControlError, f'unknown field "audio.{name}"'):
+                            await client.request(method, **fields,
+                                                 audio={name: None})
         call.end()
         await call.closed.wait()
 
@@ -696,7 +696,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                      "audio.output_mode must be one of"),
                     ({"to": "local:", "brief": {"goal": "x"},
                       "audio": {"input_mode": "agent+user"}},
-                     "a local: call takes audio.input_mode agent")):
+                     "audio.input_mode must be agent at the start")):
                 with self.subTest(error=error):
                     with self.assertRaisesRegex(ControlError, error):
                         await client.request("call.start", **fields)

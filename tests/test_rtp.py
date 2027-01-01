@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from voice_agent.audio import LevelMeter
+from voice_agent.meter import LevelMeter
 from voice_agent.rtp import (PAYLOAD_PCMA, MediaAddress, RtpSession,
                              rtp_payload,
                              sdp_answer_parse, sdp_offer, stun_request,

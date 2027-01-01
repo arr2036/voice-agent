@@ -20,7 +20,7 @@ describes the connection, the parties, and how the methods work together.
 | -32003 | UnknownCall | unknown call |
 | -32004 | CallRunning | the call is running |
 | -32005 | CallEnded | the call has ended |
-| -32006 | AudioBusy | the local audio is in use by another call |
+| -32006 | AudioBusy | another client has taken over the call |
 | -32007 | NotPermitted | the party may not send this request |
 | -32008 | LineUnavailable | the line is unavailable |
 | -32009 | AlreadySubscribed | the connection already holds that subscription, or holds the other kind |
@@ -60,7 +60,7 @@ object.
 
 Declare the party of the connection, and check that the daemon answers.
 
-A connection can send ping at any time. A later ping must name the same client. call.start, call.assist, call.stop, and call.delete need a ping first, because each needs the party.
+A connection can send ping at any time. A later ping must name the same client. call.start, call.assist, call.stop, call.delete, audio.open, and audio.close need a ping first, because each needs the party.
 
 Parameters:
 
@@ -81,7 +81,7 @@ Errors: -32002 (client is already set).
 
 Start a call.
 
-Needs a ping first. The scheme of `to` selects the line: tel: dials a phone number in E.164 form through the SIP trunk, sip: dials a SIP address, local: uses the microphone and the speaker of the computer that runs the daemon, and simulated: plays a scripted test caller. On a local: call the user is the other person, so audio.input_mode must be agent.
+Needs a ping first. The scheme of `to` selects the line: tel: dials a phone number in E.164 form through the SIP trunk, sip: dials a SIP address, local: calls the user of a client, and simulated: plays a scripted test caller. A local: call rings until a client answers with audio.open, and the user of that client is the other person. The call ends with call.no_answer when no client answers within 60 seconds. audio.input_mode and audio.output_mode must be agent: a client listens in with audio.open, and takes over with call.assist.
 
 Parameters:
 
@@ -98,7 +98,7 @@ Result:
 |---|---|---|---|
 | `call_id` | [CallId](#callid) | yes |  |
 
-Errors: -32001 (ping required), -32006 (the local audio is in use by another call), -32008 (the line is unavailable).
+Errors: -32001 (ping required), -32008 (the line is unavailable).
 
 ### call.list
 
@@ -212,7 +212,7 @@ Errors: -32003 (unknown call).
 
 Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off.
 
-Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.
+Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.
 
 Parameters:
 
@@ -232,7 +232,7 @@ Result:
 |---|---|---|---|
 | `seq` | integer | yes | The seq of the assist.action event that records the request. At least 1. |
 
-Errors: -32001 (ping required), -32003 (unknown call), -32005 (the call has ended), -32011 (unknown assist request, or the request already has an answer), -32006 (the local audio is in use by another call).
+Errors: -32001 (ping required), -32003 (unknown call), -32005 (the call has ended), -32011 (unknown assist request, or the request already has an answer), -32006 (another client has taken over the call).
 
 ### call.stop
 
@@ -275,6 +275,52 @@ Result:
 
 Errors: -32001 (ping required), -32007 (the party may not send this request), -32004 (the call is running).
 
+### audio.open
+
+Start the audio session of the connection on a call.
+
+Needs a ping first, from the user. The result names three HTTP/2 streams, which the client opens on the same connection: GET for other and agent, and POST for microphone. Each stream holds signed 16-bit little-endian PCM samples of one channel; a DATA frame can end in the middle of a sample. The daemon starts to send when the client has opened both other and agent, and the two streams then cover the same time: 2 samples of other for every 3 samples of agent, with silence for a voice that is silent. The daemon drops audio for a client that falls more than 0.5 seconds behind, from both streams at once. The first session of a call sets audio.input_mode to agent+user. Any number of connections can have a session on one call, and a connection has one session for each call; opening the session again succeeds. The other person hears the microphone only while the connection holds the take-over, so a client can open the microphone stream before or after call.assist. On a local: call that rings, the first client to open a session answers: the call starts when the client opens the microphone stream, the microphone sets the pace of the two streams, and the call ends with call.hung_up when the microphone stream ends.
+
+Parameters:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+
+Result:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `other` | object | yes | The voice of the other person, to the client. Silence on a local: call that the client answered. |
+| `other.path` | string | yes | The path of the HTTP/2 stream. |
+| `other.rate` | integer | yes | Samples a second. |
+| `agent` | object | yes | The voice of the agent, to the client. |
+| `agent.path` | string | yes | The path of the HTTP/2 stream. |
+| `agent.rate` | integer | yes | Samples a second. |
+| `microphone` | object | yes | The voice of the user, from the client. |
+| `microphone.path` | string | yes | The path of the HTTP/2 stream. |
+| `microphone.rate` | integer | yes | Samples a second. |
+
+Errors: -32001 (ping required), -32007 (the party may not send this request), -32003 (unknown call), -32005 (the call has ended).
+
+### audio.close
+
+End the audio session of the connection on a call.
+
+Needs a ping first. The daemon ends the streams of the session. When the last session of a call ends, the daemon sets audio.input_mode to agent. A take-over stays with the connection, and the agent stays muted, until call.assist hands the call back. Closing a session that does not exist succeeds.
+
+Parameters:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+
+Result:
+
+object.
+
+Errors: -32001 (ping required).
+
 ## Notifications
 
 ### call.started
@@ -315,7 +361,7 @@ Fields:
 
 A party said something.
 
-by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the local microphone. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false.
+by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the microphone of the client. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon, and GET /recording/<call_id>/<seq> returns the file: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false.
 
 Fields:
 
@@ -347,9 +393,9 @@ Fields:
 
 ### line.interrupted
 
-The other person cut the agent off.
+The other person, or a user who took over, cut the agent off.
 
-said_seq names the line.said event of the piece that played when the other person cut in, and played_ms how much of the piece played. The speaker queues the later pieces of a reply, and each queued piece already has a line.said event; unplayed_said_seq names the line.said events of the queued pieces that never played, so that a transcript can drop the words that nobody heard.
+said_seq names the line.said event of the piece that played at the cut, and played_ms how much of the piece played. The speaker queues the later pieces of a reply, and each queued piece already has a line.said event; unplayed_said_seq names the line.said events of the queued pieces that never played, so that a transcript can drop the words that nobody heard.
 
 Fields:
 
@@ -390,7 +436,7 @@ Fields:
 
 The agent asked for help with the assist_request tool.
 
-The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the daemon switches to input_mode agent+user at once, and the switch answers the request. take_over: the agent says a handover line, then the daemon switches to input_mode agent+user and output_mode user, and the switch answers the request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. A listen_in or take_over request fails when another call holds the local audio: the daemon publishes no assist.request, and tells the agent to ask in text mode. A request that has no answer when the call ends stays unanswered in the call log.
+The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the agent asks the user to listen, and a client of the user joins with audio.open. take_over: the agent tells the other person that the agent asks a person to join, then carries on with the call. A client of the user shows the request, and the user either takes over, with a call.assist that sets audio.output_mode user, or declines, with a call.assist that holds text; both answer the request with the assist_id. The daemon changes no mode for a request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. A request that has no answer when the call ends stays unanswered in the call log.
 
 Fields:
 
@@ -429,7 +475,7 @@ Fields:
 
 A live audio setting changed, and the change took effect.
 
-audio holds every live audio setting as it now stands, even when only one changed. by agent: a listen_in or take_over assist.request asked for the change, and assist_seq is null; by user or claude: the assist.action that assist_seq names asked. A change that moves the output of the agent to none or user waits for the sentence that plays; every other change takes effect at once. When the call ends before that sentence finishes, the daemon publishes no audio.modify and does not apply the modes; a change of any other setting in the same call.assist has already taken effect. When a second change of the modes arrives before the daemon applies the first, the daemon applies only the second, and publishes one audio.modify with the assist_seq of the second. When a change of another setting arrives while a change of the modes waits, the other setting takes effect at once, and the one audio.modify, published when the modes take effect, holds the new value.
+audio holds every audio setting of the call as it now stands, even when only one changed. by user or claude with assist_seq: the assist.action that assist_seq names asked for the change. by user without assist_seq: the first client started to listen, or the last client stopped. by daemon: the connection of the last client that listened closed. A change of audio.output_mode to none waits for the sentence that plays; every other change takes effect at once. When the call ends before that sentence finishes, the daemon publishes no audio.modify. When a second change of the modes arrives before the daemon applies the first, the daemon applies only the second, and publishes one audio.modify with the assist_seq of the second. When a change of save arrives while a change of the modes waits, save takes effect at once, and the one audio.modify, published when the modes take effect, holds the new value.
 
 Fields:
 
@@ -438,13 +484,11 @@ Fields:
 | `call_id` | [CallId](#callid) | yes |  |
 | `time` | [Time](#time) | yes |  |
 | `seq` | [Seq](#seq) | yes |  |
-| `by` | `agent`, `user`, `claude` | yes |  |
+| `by` | `daemon`, `user`, `claude` | yes |  |
 | `assist_seq` | integer or null | yes | At least 1. |
 | `audio` | object | yes |  |
 | `audio.input_mode` | `agent`, `user`, `agent+user` | yes |  |
 | `audio.output_mode` | `agent`, `user`, `none` | yes |  |
-| `audio.headset_gain_db` | number | yes | From -20 to 30. |
-| `audio.mute_while_speaking` | boolean | yes |  |
 | `audio.save` | boolean | yes |  |
 
 ### call.stopped
@@ -619,14 +663,9 @@ string, a call ID.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `input_device` | string or null | no | Part of the name of the local microphone. Null selects the system default. Default `None`. |
-| `output_device` | string or null | no | Part of the name of the local speaker. Null selects the system default. Default `None`. |
-| `separate_streams` | boolean | no | Open the local microphone and speaker as two streams. Do not set with a Bluetooth headset. Default `False`. |
-| `mute_while_speaking` | boolean | no | Stop listening while the agent speaks, when the microphone hears the speaker. Default `False`. |
-| `input_mode` | `agent`, `user`, `agent+user` | no | Who hears the other person. Default `agent`. |
+| `input_mode` | `agent`, `user`, `agent+user` | no | Who hears the other person. A call starts with agent, and audio.open adds the user. Default `agent`. |
 | `output_mode` | `agent`, `user`, `none` | no | Whose voice the other person hears. A call starts with agent. Default `agent`. |
 | `save` | boolean | no | Save a recording of each said event, and each side of the whole call as FLAC. Default `False`. |
-| `headset_gain_db` | number | no | The gain on the voice of the other person in the headset of the user. From -20 to 30; default `0`. |
 
 ### CallState
 
@@ -655,7 +694,7 @@ The state of the call. The part before the dot says whether the agent listens; t
 | `audio` | object | yes |  |
 | `audio.input_mode` | string | yes |  |
 | `audio.output_mode` | string | yes |  |
-| `assist_open` | array of object | yes | The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until the handover line has played. A listen_in request is answered as the daemon publishes the request. Empty for an ended call. |
+| `assist_open` | array of object | yes | The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. A listen_in request needs no answer. Empty for an ended call. |
 | `last_said` | null or object | yes | The latest said event of the call, or null before any party speaks. |
 
 ### EventType
@@ -693,15 +732,13 @@ One event in call log form; events.json describes the fields of each type.
 
 ### AudioUpdate
 
-The daemon refuses input_device, output_device, and separate_streams before it checks this schema, with the error 'audio.<field> cannot change during a call'.
+A change of the audio modes of the call, or of save. call.assist describes who can set a mode that includes the user.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `input_mode` | `agent`, `user`, `agent+user` | no |  |
 | `output_mode` | `agent`, `user`, `none` | no |  |
-| `mute_while_speaking` | boolean | no |  |
 | `save` | boolean | no |  |
-| `headset_gain_db` | number | no | From -20 to 30. |
 
 ### Time
 
@@ -723,9 +760,9 @@ Who did something on the call: the agent, the user, Claude, the other person, or
 
 ### StopCode
 
-goal_result.*: the agent ended the call with the call_end tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection or a local audio device was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang.
+goal_result.*: the agent ended the call with the call_end tool (by agent): completed with the goal met, not_completed without it, voicemail on reaching voicemail or an answering machine. call.*: the phone line: hung_up, no_answer before the ring time ran out, busy, rejected when the other person declined (by other); bad_number when the number or address does not exist or cannot be dialled, and dropped when the SIP connection was lost (by daemon). daemon.error: the daemon failed during the call, with the error in reason. daemon.shutdown: the daemon stopped. client.requested: a client sent call.stop (by user or claude), including a cancel while the line rang. client.lost: the connection of the client that had taken over the call closed (by daemon).
 
-`goal_result.completed`, `goal_result.not_completed`, `goal_result.voicemail`, `call.hung_up`, `call.no_answer`, `call.busy`, `call.rejected`, `call.bad_number`, `call.dropped`, `daemon.error`, `daemon.shutdown`, `client.requested`.
+`goal_result.completed`, `goal_result.not_completed`, `goal_result.voicemail`, `call.hung_up`, `call.no_answer`, `call.busy`, `call.rejected`, `call.bad_number`, `call.dropped`, `daemon.error`, `daemon.shutdown`, `client.requested`, `client.lost`.
 
 ### ErrorCode
 

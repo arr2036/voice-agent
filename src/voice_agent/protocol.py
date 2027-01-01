@@ -18,6 +18,7 @@ import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from .callaudio import CallAudio
 from .http2 import Http2Connection, Http2Stream
 from .paths import SOCKET_PATH
 from .settings import RequestError
@@ -33,6 +34,17 @@ PROTOCOL_VERSION = 3
 
 # The path of the HTTP/2 stream that carries the JSON-RPC messages.
 RPC_PATH = "/rpc"
+
+
+def audio_path(call_id: str, name: str) -> str:
+    """Return the path of an audio stream of a call: `other`, `agent`, or
+    `microphone`."""
+    return f"/audio/{call_id}/{name}"
+
+
+def recording_path(call_id: str, seq: int) -> str:
+    """Return the path of the recording of the event `seq` of a call."""
+    return f"/recording/{call_id}/{seq}"
 
 
 class ControlError(Exception):
@@ -192,6 +204,36 @@ class ControlClient:
         except RequestError as error:
             raise ControlError(str(error)) from error
         return reply["result"]
+
+    async def audio_open(self, call_id: str) -> CallAudio:
+        """Start an audio session on a call, and open the streams of the
+        session."""
+        reply = await self.request("audio.open", call_id=call_id)
+        streams = [
+            self._http.request("GET", reply["other"]["path"], is_ended=True),
+            self._http.request("GET", reply["agent"]["path"], is_ended=True),
+            self._http.request("POST", reply["microphone"]["path"])]
+        for stream in streams:
+            if await self._status_wait(stream) != 200:
+                raise ControlError("the daemon ended the audio of the call")
+        return CallAudio(*streams)
+
+    async def recording_read(self, call_id: str, seq: int) -> bytes | None:
+        """Return the FLAC file of the event `seq` of a call, or None when no
+        such recording exists."""
+        if self.closed.is_set():
+            raise ControlError(self._close_reason)
+        stream = self._http.request("GET", recording_path(call_id, seq),
+                                    is_ended=True)
+        if await self._status_wait(stream) != 200:
+            return None
+        return b"".join([chunk async for chunk in stream.chunks()])
+
+    async def _status_wait(self, stream: Http2Stream) -> int:
+        try:
+            return int((await stream.response_wait())[":status"])
+        except ConnectionError as error:
+            raise ControlError(self._close_reason) from error
 
     @contextlib.asynccontextmanager
     async def calls_follow(self, types: list[str] | None = None) \

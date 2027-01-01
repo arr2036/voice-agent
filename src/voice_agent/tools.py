@@ -21,8 +21,9 @@ ASSIST_TOOL = {
     "description": ("Ask a person for help during the call. text: ask for "
                     "facts or a decision, and keep the other person on the "
                     "line. listen_in: a person listens while you carry on. "
-                    "take_over: a person speaks instead of you, after you "
-                    "tell the other person in the same reply."),
+                    "take_over: a person speaks instead of you, once that "
+                    "person accepts. Tell the other person in the same reply "
+                    "that you are asking a person to join."),
     "input_schema": {
         "type": "object",
         "properties": {

@@ -228,10 +228,20 @@ class Conversation:
             self._commit(Reply(self, None, list(self._instructions),
                                is_menu=self._is_menu))
 
-    async def playback_wait(self) -> None:
-        """Return when no reply plays."""
-        if self._playback is not None:
-            await asyncio.wait({self._playback})
+    async def agent_silence(self, want_cut: bool) -> None:
+        """Return once the agent, which the settings have muted, is silent.
+
+        With `want_cut`, the speech stops at once, for a user who takes the
+        call over. Without `want_cut`, the sentence that plays finishes.
+        """
+        if not want_cut:
+            if self._playback is not None:
+                await asyncio.wait({self._playback})
+        elif self._playing is not None and self._spoken:
+            # A reply that has not reached the speaker yet needs no cut,
+            # because a muted agent does not start to speak.
+            self._playback_cut(want_keys=False)
+            self._turn_reset()
 
     @property
     def is_speech(self) -> bool:
@@ -337,11 +347,6 @@ class Conversation:
             await self._frame_handle(frame)
 
     async def _frame_handle(self, frame: np.ndarray) -> None:
-        # Without headphones the microphone hears the agent, so the agent
-        # stops listening while the agent talks.
-        if self._settings.audio.mute_while_speaking \
-                and self.speaker.is_playing:
-            return
         detector = self._speech_detector
         await detector.push(frame)
         # Turn-taking reads the gated decision of the detector, so that
@@ -397,7 +402,7 @@ class Conversation:
             self._turn_reset()
             # Noise that cuts off a reply leaves the other person waiting for
             # a reply that the other person did not hear.
-            if self._is_last_reply_cut:
+            if self._is_last_reply_cut and self.is_agent_speaking:
                 self.notice("Noise on the line cut off your last reply, and "
                             "the other person did not hear the reply. Say "
                             "the reply again, briefly.")
@@ -498,13 +503,19 @@ class Conversation:
             for request in reply.assist_requests:
                 self.on_assist_request(request)
         if reply.call_end is not None and not is_cut:
-            code, reason = reply.call_end
-            self._drained.clear()
-            self.speaker.write(np.zeros(int(HANG_UP_PAD_S * SPEAKING_RATE),
-                                        dtype=np.float32))
-            await self._drained.wait()
-            self.stop("agent", code, reason)
+            await self._hang_up(*reply.call_end)
         self._prompted_reply_check()
+
+    async def _hang_up(self, code: str, reason: str) -> None:
+        """End the call for the agent, once the other person has heard the
+        goodbye."""
+        self._drained.clear()
+        self.speaker.write(np.zeros(int(HANG_UP_PAD_S * SPEAKING_RATE),
+                                    dtype=np.float32))
+        await self._drained.wait()
+        # A user who takes over during the goodbye keeps the call.
+        if self._settings.audio.output_mode != "user":
+            self.stop("agent", code, reason)
 
     def _reply_error(self, reply: Reply) -> None:
         error = reply.task.exception()
@@ -712,6 +723,17 @@ class Conversation:
             "keys": step_ms(None, "keys")})
 
     def _interrupt(self) -> None:
+        self._playback_cut(want_keys=True)
+        # The interruption is speech, and the turn starts with the preroll.
+        preroll = self._interruption.preroll
+        self._turn_reset()
+        self._frames = preroll
+        self._pause_detector.push(1.0)
+
+    def _playback_cut(self, want_keys: bool) -> None:
+        """Stop the reply that plays, and keep only what the other person
+        heard. With `want_keys`, the keys of a finished reply still go
+        out."""
         reply = self._playing
         is_finished = reply.task.done()
         cut = self.recordings.agent.interrupt(
@@ -732,7 +754,7 @@ class Conversation:
         # menu waits for, so the keys of a finished reply still go out. The
         # keys go out after the speech is cleared, which would clear keys
         # that a line plays as tones.
-        if reply.keys is not None and is_finished:
+        if reply.keys is not None and is_finished and want_keys:
             self._reply_keys_press(reply)
         # The playback publishes the words of the turn once the reply has
         # confirmed the words, which an interruption can come before. Words
@@ -744,11 +766,6 @@ class Conversation:
                 and not reply.is_prompted and not is_music_pending:
             self.said_publish("other", reply.heard, reply.audio)
         self._finish(reply, interrupted=True)
-        # The interruption is speech, and the turn starts with the preroll.
-        preroll = self._interruption.preroll
-        self._turn_reset()
-        self._frames = preroll
-        self._pause_detector.push(1.0)
 
     def instruct(self, text: str, by: str) -> None:
         """Add guidance that the agent follows in the next reply.

@@ -2,9 +2,9 @@
 
 import unittest
 
-from voice_agent.audio import LevelMeter
+from voice_agent.meter import LevelMeter
 from voice_agent.transcript import (FLOOR_DB, METER_WIDTH,
-                                    audio_change_text, audio_path_of,
+                                    audio_change_text, recorded_by,
                                     audio_text,
                                     elapsed_text, event_text, log_text,
                                     meter_text)
@@ -104,10 +104,10 @@ class EventTextTest(unittest.TestCase):
         event = {"type": "debug.detail", "code": "music.dropped",
                  "detail": {"heard": "Oh.", "audio_path": "/calls/x/7.flac"}}
         self.assertEqual(event_text(event).plain, "Dropped as music: Oh.")
-        self.assertEqual(audio_path_of(event), "/calls/x/7.flac")
-        self.assertEqual(audio_path_of({"type": "line.said",
-                                        "audio_path": "/calls/x/8.flac"}),
-                         "/calls/x/8.flac")
+        self.assertEqual(recorded_by(event), "other")
+        self.assertEqual(recorded_by({"type": "line.said", "by": "agent",
+                                      "audio_path": "/calls/x/8.flac"}),
+                         "agent")
 
 
 class ElapsedTextTest(unittest.TestCase):
@@ -166,19 +166,23 @@ class AudioTextTest(unittest.TestCase):
                 (("agent+user", "none"),
                  "the call is paused, you are listening in, level +6 dB")):
             with self.subTest(modes=(input_mode, output_mode)):
-                self.assertEqual(audio_text({
-                    "input_mode": input_mode, "output_mode": output_mode,
-                    "headset_gain_db": 6.0}), text)
+                self.assertEqual(audio_text(
+                    {"input_mode": input_mode, "output_mode": output_mode},
+                    6.0 if "user" in input_mode else None), text)
+
+    def test_a_listener_elsewhere_has_no_level_here(self) -> None:
+        self.assertEqual(audio_text({"input_mode": "agent+user",
+                                     "output_mode": "agent"}),
+                         "you are listening in")
 
 
 class AudioChangeTextTest(unittest.TestCase):
     """The line of an audio.modify event names the change."""
 
     @staticmethod
-    def _audio(input_mode: str, output_mode: str, gain_db: float = 0.0,
+    def _audio(input_mode: str, output_mode: str,
                save: bool = False) -> dict:
         return {"input_mode": input_mode, "output_mode": output_mode,
-                "headset_gain_db": gain_db, "mute_while_speaking": False,
                 "save": save}
 
     def test_each_change_of_who_has_the_call(self) -> None:
@@ -202,8 +206,8 @@ class AudioChangeTextTest(unittest.TestCase):
     def test_a_change_within_a_mode_names_the_setting(self) -> None:
         listening = self._audio("agent+user", "agent")
         self.assertEqual(audio_change_text(
-            listening, self._audio("agent+user", "agent", gain_db=6.0)),
-            "Changed the level to +6 dB")
+            self._audio("agent", "user"), self._audio("agent+user", "user")),
+            "User began listening")
         self.assertEqual(audio_change_text(
             listening, self._audio("agent+user", "agent", save=True)),
             "Started recording")

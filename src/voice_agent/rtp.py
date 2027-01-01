@@ -39,7 +39,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import g711
-from .audio import LevelMeter
+from .meter import LevelMeter
 from .keypad import KEYS
 from .resample import StreamResampler
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES

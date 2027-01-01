@@ -6,13 +6,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import soundfile
 
 from voice_agent.brief import CallBrief
 from voice_agent.chunker import pause_after
-from voice_agent.conversation import (END_MS, FALLBACK_MS, FRAME_MS,
+from voice_agent.conversation import (CUT_MARK, END_MS, FALLBACK_MS, FRAME_MS,
                                       HANG_UP_PAD_S, HOLD_NOTICE,
                                       INTERRUPT_FRAMES,
                                       PAUSE_FRAMES,
@@ -282,7 +283,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.instruct("The table is booked.", "user")
         self.conversation.reply_request()
         self.assertIs(self.conversation.state, CallState.SPEAKING)
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         messages = self.client.requests[0]
         self.assertEqual(messages[0], {"role": "user",
                                        "content": NOTHING_SAID})
@@ -320,7 +321,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             input={"code": "goal_result.completed", "reason": "Done."})
         self.conversation.instruct("Say goodbye.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         pad = speaker.chunks[-1]
         self.assertEqual(len(pad), int(HANG_UP_PAD_S * SPEAKING_RATE))
         self.assertFalse(pad.any())
@@ -353,7 +354,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*asyncio.all_tasks()
                              - {asyncio.current_task(), run})
         await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
 
     def _said(self) -> list[tuple[str, str]]:
         return [(event["by"], event["text"]) for event in self.events.backlog
@@ -403,7 +404,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*asyncio.all_tasks()
                              - {asyncio.current_task(), run})
         await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertEqual(len(self.client.requests), 1)
         self.assertEqual(self._said(), [])
         music, = [event for event in self.events.backlog
@@ -497,7 +498,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         # agent says the reply again.
         self.speech.later_pieces_gate.set()
         await feed.feed([(False, math.ceil(END_MS / FRAME_MS))])
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.conversation.stop("user", "client.requested")
         feed.end()
         await run
@@ -571,7 +572,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first_chunk[:pause].any())
         self.assertTrue(first_chunk[pause:].all())
         self.speech.second_chunk_gate.set()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
 
     async def _turn_answer(self, text: str) -> tuple[FrameFeed, asyncio.Task]:
         """Start a call whose other person asks a question and goes quiet
@@ -604,11 +605,64 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(latencies), 1)
         self.assertIsNotNone(latencies[0]["speech"])
         self.speech.second_chunk_gate.set()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertEqual(len(self._latencies()), 1)
         self.conversation.stop("user", "client.requested")
         feed.end()
         await run
+
+    async def test_a_take_over_cuts_the_agent_off_in_the_sentence(
+            self) -> None:
+        # The voice still renders the sentence, and the first chunk plays.
+        self.speech.second_chunk_gate = asyncio.Event()
+        feed, run = await self._turn_answer("Okay, that sounds fine.")
+        await self._said_wait("that sounds fine.")
+        self.settings.audio.output_mode = "user"
+        with mock.patch.object(self.conversation.speaker, "clear") as clear:
+            await self.conversation.agent_silence(want_cut=True)
+        clear.assert_called_once_with()
+        cut, = [event for event in self.events.backlog
+                if event["type"] == "line.interrupted"]
+        said = [event["seq"] for event in self.events.backlog
+                if event["type"] == "line.said" and event["by"] == "agent"]
+        self.assertIn(cut["said_seq"], said)
+        # The history marks the reply as cut, and the agent listens.
+        content = self.conversation.request_for("Hi", [])["messages"][1]
+        self.assertTrue(content["content"][0]["text"].endswith(CUT_MARK))
+        self.assertEqual([event["state"] for event in self.events.backlog
+                          if event["type"] == "call.state"][-1],
+                         "listening.user")
+        self.conversation.stop("user", "client.requested")
+        feed.end()
+        await run
+
+    async def test_a_pause_lets_the_sentence_finish(self) -> None:
+        self.speech.second_chunk_gate = asyncio.Event()
+        feed, run = await self._turn_answer("Okay, that sounds fine.")
+        await self._said_wait("that sounds fine.")
+        self.settings.audio.output_mode = "none"
+        silence = asyncio.create_task(
+            self.conversation.agent_silence(want_cut=False))
+        self.speech.second_chunk_gate.set()
+        await asyncio.wait_for(silence, 5)
+        self.assertNotIn("line.interrupted", self._types())
+        self.conversation.stop("user", "client.requested")
+        feed.end()
+        await run
+
+    async def test_a_take_over_during_the_goodbye_keeps_the_call(
+            self) -> None:
+        self.conversation.speaker = DrainingSpeaker(
+            self.conversation.on_speaker_drained)
+        self.client.tool_use = SimpleNamespace(
+            type="tool_use", id="toolu_1", name="call_end",
+            input={"code": "goal_result.completed", "reason": "Done."})
+        self.conversation.instruct("Say goodbye.", "user")
+        self.conversation.reply_request()
+        await self._said_wait("Thanks for waiting.")
+        self.settings.audio.output_mode = "user"
+        await self.conversation.agent_silence(want_cut=True)
+        self.assertNotIn("call.stopped", self._types())
 
     async def test_a_reply_that_only_presses_keys_has_a_latency(
             self) -> None:
@@ -625,7 +679,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         await feed.feed([(False, 1), (True, 10), (False, PAUSE_FRAMES)])
         await asyncio.wait_for(self.client.asked.wait(), timeout=5)
         await feed.feed([(False, 30)])
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         latency = [event for event in self.events.backlog
                    if event["type"] == "reply.latency"]
         self.assertEqual(len(latency), 1)
@@ -641,7 +695,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             self) -> None:
         feed, run = await self._turn_answer("Okay,")
         await self._said_wait("Okay,")
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         latencies = self._latencies()
         self.assertEqual(len(latencies), 1)
         self.assertIsNone(latencies[0]["speech"])
@@ -660,7 +714,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("line.said", self._types())
         self.speech.second_chunk_gate.set()
         await self._said_wait("That sounds fine.")
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
 
 
     async def test_a_first_chunk_long_enough_plays_before_the_second(
@@ -680,7 +734,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(speaker.chunks), 1)
         # The second chunk, fetched while the first waited, still plays.
         self.speech.second_chunk_gate.set()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertEqual(len(speaker.chunks), 2)
 
     async def test_each_said_event_names_a_recording_of_the_event(
@@ -699,7 +753,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
                              - {asyncio.current_task(), run})
         while self.conversation.state is CallState.LISTENING:
             await feed.feed([(False, 1)])
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.conversation.stop("user", "client.requested")
         feed.end()
         await run
@@ -746,7 +800,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_call_without_recordings_names_no_recording(self) -> None:
         self.conversation.instruct("Say hello.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         said = [event for event in self.events.backlog
                 if event["type"] == "line.said"]
         self.assertTrue(said)
@@ -763,7 +817,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("Choose English.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertEqual(speaker.keys, ["1"])
         keys = [event for event in self.events.backlog
                 if event["type"] == "line.keys"]
@@ -792,7 +846,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             input={"keys": "1x", "reason": "English"})
         self.conversation.instruct("Choose English.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertEqual(speaker.keys, [])
         # The tool result tells Claude why, so that Claude can press keys
         # that the daemon accepts.
@@ -850,7 +904,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("A recording plays.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
 
     async def test_in_a_menu_a_reply_that_presses_keys_says_nothing(
             self) -> None:
@@ -863,7 +917,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
             input={"keys": "4", "reason": "Anything else"})
         self.conversation.instruct("For anything else, press 4.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertNotIn("line.said", self._types())
         self.assertEqual(speaker.keys, ["4"])
 
@@ -874,7 +928,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.client.tool_use = None
         self.conversation.instruct("A person says hello.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         said = [event["text"] for event in self.events.backlog
                 if event["type"] == "line.said" and event["by"] == "agent"]
         self.assertEqual(" ".join(said), "Hi, I'm calling about an order.")
@@ -887,7 +941,7 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.conversation.claude_stream = self.client.stream
         self.conversation.instruct("Hold music plays.", "user")
         self.conversation.reply_request()
-        await self.conversation.playback_wait()
+        await self.conversation.agent_silence(want_cut=False)
         self.assertNotIn("line.said", self._types())
         # The silence is a tool call, never text that the agent could copy
         # and speak.

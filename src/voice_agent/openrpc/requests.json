@@ -2,7 +2,7 @@
   "openrpc": "1.4.0",
   "info": {
     "title": "voice-agent daemon: requests",
-    "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. The messages travel on the HTTP/2 stream POST /rpc, each message one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends.",
+    "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. The messages travel on the HTTP/2 stream POST /rpc, each message one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends. GET /recording/<call_id>/<seq> returns the FLAC recording of a line.said or music.dropped event, or the status 404 when no such recording exists.",
     "version": "3"
   },
   "methods": [
@@ -35,7 +35,7 @@
     {
       "name": "ping",
       "summary": "Declare the party of the connection, and check that the daemon answers",
-      "description": "A connection can send ping at any time. A later ping must name the same client. call.start, call.assist, call.stop, and call.delete need a ping first, because each needs the party.",
+      "description": "A connection can send ping at any time. A later ping must name the same client. call.start, call.assist, call.stop, call.delete, audio.open, and audio.close need a ping first, because each needs the party.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -79,7 +79,7 @@
     {
       "name": "call.start",
       "summary": "Start a call",
-      "description": "Needs a ping first. The scheme of `to` selects the line: tel: dials a phone number in E.164 form through the SIP trunk, sip: dials a SIP address, local: uses the microphone and the speaker of the computer that runs the daemon, and simulated: plays a scripted test caller. On a local: call the user is the other person, so audio.input_mode must be agent.",
+      "description": "Needs a ping first. The scheme of `to` selects the line: tel: dials a phone number in E.164 form through the SIP trunk, sip: dials a SIP address, local: calls the user of a client, and simulated: plays a scripted test caller. A local: call rings until a client answers with audio.open, and the user of that client is the other person. The call ends with call.no_answer when no client answers within 60 seconds. audio.input_mode and audio.output_mode must be agent: a client listens in with audio.open, and takes over with call.assist.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -132,9 +132,6 @@
       "errors": [
         {
           "$ref": "#/components/errors/PingRequired"
-        },
-        {
-          "$ref": "#/components/errors/AudioBusy"
         },
         {
           "$ref": "#/components/errors/LineUnavailable"
@@ -421,7 +418,7 @@
     {
       "name": "call.assist",
       "summary": "Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off",
-      "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. A change of audio.output_mode from the agent to none or user waits for the sentence that plays; any other change applies at once. audio.input_device, audio.output_device, and audio.separate_streams cannot change during a call.",
+      "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -605,6 +602,133 @@
           "$ref": "#/components/errors/CallRunning"
         }
       ]
+    },
+    {
+      "name": "audio.open",
+      "summary": "Start the audio session of the connection on a call",
+      "description": "Needs a ping first, from the user. The result names three HTTP/2 streams, which the client opens on the same connection: GET for other and agent, and POST for microphone. Each stream holds signed 16-bit little-endian PCM samples of one channel; a DATA frame can end in the middle of a sample. The daemon starts to send when the client has opened both other and agent, and the two streams then cover the same time: 2 samples of other for every 3 samples of agent, with silence for a voice that is silent. The daemon drops audio for a client that falls more than 0.5 seconds behind, from both streams at once. The first session of a call sets audio.input_mode to agent+user. Any number of connections can have a session on one call, and a connection has one session for each call; opening the session again succeeds. The other person hears the microphone only while the connection holds the take-over, so a client can open the microphone stream before or after call.assist. On a local: call that rings, the first client to open a session answers: the call starts when the client opens the microphone stream, the microphone sets the pace of the two streams, and the call ends with call.hung_up when the microphone stream ends.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        }
+      ],
+      "result": {
+        "name": "audio_open_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "other",
+            "agent",
+            "microphone"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "type": "object",
+              "required": [
+                "path",
+                "rate"
+              ],
+              "additionalProperties": false,
+              "description": "The voice of the other person, to the client. Silence on a local: call that the client answered.",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The path of the HTTP/2 stream."
+                },
+                "rate": {
+                  "type": "integer",
+                  "description": "Samples a second."
+                }
+              }
+            },
+            "agent": {
+              "type": "object",
+              "required": [
+                "path",
+                "rate"
+              ],
+              "additionalProperties": false,
+              "description": "The voice of the agent, to the client.",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The path of the HTTP/2 stream."
+                },
+                "rate": {
+                  "type": "integer",
+                  "description": "Samples a second."
+                }
+              }
+            },
+            "microphone": {
+              "type": "object",
+              "required": [
+                "path",
+                "rate"
+              ],
+              "additionalProperties": false,
+              "description": "The voice of the user, from the client.",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The path of the HTTP/2 stream."
+                },
+                "rate": {
+                  "type": "integer",
+                  "description": "Samples a second."
+                }
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        },
+        {
+          "$ref": "#/components/errors/NotPermitted"
+        },
+        {
+          "$ref": "#/components/errors/UnknownCall"
+        },
+        {
+          "$ref": "#/components/errors/CallEnded"
+        }
+      ]
+    },
+    {
+      "name": "audio.close",
+      "summary": "End the audio session of the connection on a call",
+      "description": "Needs a ping first. The daemon ends the streams of the session. When the last session of a call ends, the daemon sets audio.input_mode to agent. A take-over stays with the connection, and the agent stays muted, until call.assist hands the call back. Closing a session that does not exist succeeds.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        }
+      ],
+      "result": {
+        "name": "audio_close_result",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/PingRequired"
+        }
+      ]
     }
   ],
   "components": {
@@ -651,7 +775,7 @@
       },
       "AudioBusy": {
         "code": -32006,
-        "message": "the local audio is in use by another call"
+        "message": "another client has taken over the call"
       },
       "NotPermitted": {
         "code": -32007,
@@ -718,32 +842,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "input_device": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null,
-            "description": "Part of the name of the local microphone. Null selects the system default."
-          },
-          "output_device": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null,
-            "description": "Part of the name of the local speaker. Null selects the system default."
-          },
-          "separate_streams": {
-            "type": "boolean",
-            "default": false,
-            "description": "Open the local microphone and speaker as two streams. Do not set with a Bluetooth headset."
-          },
-          "mute_while_speaking": {
-            "type": "boolean",
-            "default": false,
-            "description": "Stop listening while the agent speaks, when the microphone hears the speaker."
-          },
           "input_mode": {
             "enum": [
               "agent",
@@ -751,7 +849,7 @@
               "agent+user"
             ],
             "default": "agent",
-            "description": "Who hears the other person."
+            "description": "Who hears the other person. A call starts with agent, and audio.open adds the user."
           },
           "output_mode": {
             "enum": [
@@ -766,13 +864,6 @@
             "type": "boolean",
             "default": false,
             "description": "Save a recording of each said event, and each side of the whole call as FLAC."
-          },
-          "headset_gain_db": {
-            "type": "number",
-            "minimum": -20,
-            "maximum": 30,
-            "default": 0,
-            "description": "The gain on the voice of the other person in the headset of the user."
           }
         }
       },
@@ -867,7 +958,7 @@
           },
           "assist_open": {
             "type": "array",
-            "description": "The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until the handover line has played. A listen_in request is answered as the daemon publishes the request. Empty for an ended call.",
+            "description": "The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. A listen_in request needs no answer. Empty for an ended call.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -1027,7 +1118,7 @@
       "AudioUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "description": "The daemon refuses input_device, output_device, and separate_streams before it checks this schema, with the error 'audio.<field> cannot change during a call'.",
+        "description": "A change of the audio modes of the call, or of save. call.assist describes who can set a mode that includes the user.",
         "properties": {
           "input_mode": {
             "enum": [
@@ -1043,16 +1134,8 @@
               "none"
             ]
           },
-          "mute_while_speaking": {
-            "type": "boolean"
-          },
           "save": {
             "type": "boolean"
-          },
-          "headset_gain_db": {
-            "type": "number",
-            "minimum": -20,
-            "maximum": 30
           }
         }
       }

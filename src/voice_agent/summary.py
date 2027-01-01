@@ -48,7 +48,13 @@ class CallSummary:
             case "audio.modify":
                 entry["audio"] = {name: event["audio"][name]
                                   for name in ("input_mode", "output_mode")}
-            case "assist.request" if event["mode"] == "text":
+                if entry["audio"]["output_mode"] == "user":
+                    # The take-over answers every request for a take-over.
+                    self._assist_open = {
+                        assist_id: request for assist_id, request
+                        in self._assist_open.items()
+                        if request["mode"] != "take_over"}
+            case "assist.request" if event["mode"] != "listen_in":
                 self._assist_open[event["assist_id"]] = {
                     name: event[name]
                     for name in ("assist_id", "mode", "reason", "needed")}
