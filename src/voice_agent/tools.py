@@ -18,12 +18,15 @@ ASSIST_MODES = tuple(document("requests.json")["components"]["schemas"]
 # The tool needs no result: an answer arrives as guidance.
 ASSIST_TOOL = {
     "name": "assist_request",
-    "description": ("Ask a person for help during the call. text: ask for "
-                    "facts or a decision, and keep the other person on the "
-                    "line. listen_in: a person listens while you carry on. "
+    "description": ("Ask a person for help during the call. Write what you "
+                    "say to the other person first, in the same reply, "
+                    "because the other person hears nothing of this tool and "
+                    "waits for an answer, for example: \"Sure, one moment, "
+                    "I'm getting them on the line.\" text: ask for facts or "
+                    "a decision, and keep the other person on the line. "
+                    "listen_in: a person listens while you carry on. "
                     "take_over: a person speaks instead of you, once that "
-                    "person accepts. Tell the other person in the same reply "
-                    "that you are asking a person to join."),
+                    "person accepts."),
     "input_schema": {
         "type": "object",
         "properties": {
