@@ -313,8 +313,8 @@ async def start(to: str, brief: dict, audio: dict | None = None,
     """Start a call, and return the call_id.
 
     to: who to call, as a URI: tel:+15555550134, sip:sam@example.com,
-    local: (the user at this computer is the other person), or simulated:
-    (a scripted test caller).
+    local: (the user is the other person, and answers the call in
+    voice-agent attach), or simulated: (a scripted test caller).
     brief: what the agent calls for, with these fields:
       goal (required): what the agent calls to achieve.
       may_give_out: facts the agent may tell the other person, each key
@@ -391,7 +391,9 @@ async def assist(call_id: str, assist_id: int | None = None,
     brief: a partial brief update, such as
     {"may_give_out": {"callback number": "555 0134"}}.
     audio: new audio modes, such as {"output_mode": "none"} to pause the
-    agent and {"output_mode": "agent"} to resume.
+    agent and {"output_mode": "agent"} to resume. {"output_mode": "user"}
+    asks the user to take the call over, and the agent carries on until the
+    user accepts.
     debug: turn the diagnostic events on or off.
     keys: keys to press on the phone keypad for the agent, such as "1" for an
     automated menu: digits, *, #, and A to D.
