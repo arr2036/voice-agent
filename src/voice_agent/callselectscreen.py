@@ -13,6 +13,7 @@ from .callscreen import CallScreen
 from .deletescreen import DeleteScreen
 from .newcall import NewCallScreen
 from .protocol import ControlClient, ControlError
+from .searchscreen import SearchScreen
 from .summary import CallSummary
 
 # The width at which the goal and the last words of a call wrap in the list
@@ -46,6 +47,7 @@ class CallSelectScreen(Screen):
                 Binding("ctrl+e", "call_retry", "Retry"),
                 Binding("ctrl+y", "call_redial", "Redial"),
                 Binding("ctrl+c", "call_stop", "Stop call", priority=True),
+                Binding("ctrl+f", "search", "Search"),
                 Binding("ctrl+o", "app.headset_choose", "Headset"),
                 Binding("ctrl+q", "app.quit", "Quit"),
                 # The table takes Enter to open a call, and an empty table
@@ -236,6 +238,10 @@ class CallSelectScreen(Screen):
     def action_call_new(self) -> None:
         """Opens the form for a new call."""
         self.app.push_screen(NewCallScreen(), self.app.call_open)
+
+    def action_search(self) -> None:
+        """Opens the search of every transcript."""
+        self.app.push_screen(SearchScreen())
 
     def action_call_delete(self) -> None:
         """Asks before the selected call, its transcript, and its recordings

@@ -122,6 +122,26 @@ Result:
 | `more` | boolean | yes | True when older calls follow the last entry. |
 | `total` | integer | yes | Every running and ended call, or only the running calls when include_ended is false. At least 0. |
 
+### call.search
+
+Search the transcripts of every call.
+
+Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, and the reason of assist.request and call.stopped. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.
+
+Parameters:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `text` | string | yes | Not empty. |
+| `limit` | integer | no | From 1 to 100; default `20`. |
+
+Result:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `match` | array of object | yes |  |
+| `more` | boolean | yes | True when more lines match than limit. |
+
 ### call.subscribe
 
 Follow the events of one call, or of every call.

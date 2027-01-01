@@ -342,6 +342,19 @@ async def list_calls(include_ended: bool = True, limit: int = 20) -> dict:
 
 
 @server.tool()
+async def search(text: str, limit: int = 20) -> dict:
+    """Search the transcripts of every call, running and ended, newest call
+    first. A search covers what every party said, the goal, the number or
+    address called, the guidance, and why the call ended.
+
+    text: words that must all occur in the same line, in any order, such as
+    "refund account". Double quotes keep words together, such as
+    "\"reference number\"".
+    """
+    return await _request("call.search", text=text, limit=limit)
+
+
+@server.tool()
 async def get(call_id: str, seq_pos: int = 0,
               event: list[str] | None = None) -> dict:
     """Return the summary of a call, and the logged events of the call after

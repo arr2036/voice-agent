@@ -201,6 +201,107 @@
       }
     },
     {
+      "name": "call.search",
+      "summary": "Search the transcripts of every call",
+      "description": "Needs no ping. Searches the running and the ended calls, and returns one match for each line that holds every term of text, newest call first, in the order of the call. A search covers the goal and the to URI of call.started, the text of line.said and assist.action, and the reason of assist.request and call.stopped. A line that the other person never heard is left out. Case, accents, and the endings of English words do not matter: refund finds refunded. Double quotes keep the words of a phrase together. The last term also finds longer words that start with the term, unless the term is in quotes. Text without a letter or a digit finds nothing.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      ],
+      "result": {
+        "name": "search_result",
+        "schema": {
+          "type": "object",
+          "required": [
+            "match",
+            "more"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "match": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "call_id",
+                  "seq",
+                  "type",
+                  "by",
+                  "text",
+                  "highlight"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "call_id": {
+                    "$ref": "#/components/schemas/CallId"
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The seq of the event that holds the text."
+                  },
+                  "type": {
+                    "enum": [
+                      "call.started",
+                      "line.said",
+                      "assist.request",
+                      "assist.action",
+                      "call.stopped"
+                    ]
+                  },
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The by of the event. Null for an assist.request, which only the agent makes."
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "highlight": {
+                    "type": "array",
+                    "description": "The parts of text that match, each as the start and the end, counted in Unicode characters. The end is the first character after the part.",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  }
+                }
+              }
+            },
+            "more": {
+              "type": "boolean",
+              "description": "True when more lines match than limit."
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "call.subscribe",
       "summary": "Follow the events of one call, or of every call",
       "description": "Needs no ping. With call_id, the daemon sends the events of that call: the logged events after seq_pos, when seq_pos is given, then each new event. For an ended call, the daemon replays the call log, then sends subscription.ended. Without call_id, the daemon sends each new event of every running call, and every event of each call that starts later. Each event arrives as a notification that events.json describes, carrying call_id. A connection follows either every call, or single calls, one subscription for each call; use another connection to follow both. audio.levels events: the daemon sends one when is_speech changes, or from_line or to_line changes by at least resolution_db, and at least 1 / max_refresh_hz seconds have passed since the last one; a change that arrives sooner waits for the interval, and the event then carries the peak levels of the interval. When from_line and to_line both fall below -60 dB, the daemon sends one audio.levels event with the low values, then none until the levels change. A client that reads slowly loses audio.levels events, never a logged event. To build a list of calls, subscribe to every call first, then send call.list, then apply each event to the list entry of the call.",

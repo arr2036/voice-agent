@@ -36,6 +36,7 @@ from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
                     call_log_path)
 from .connection import ClientConnection
 from .pjsip_endpoint import PjsipEndpoint
+from .search import CallSearch
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
@@ -120,6 +121,7 @@ class CallRegistry:
                  is_notified: bool = False) -> None:
         self._resources = resources
         self._is_notified = is_notified
+        self._search = CallSearch(resources.calls_path)
         self._calls: dict[str, Call] = {}
         self._tasks: set[asyncio.Task] = set()
         # A queue for each connection that follows every call, which gets
@@ -253,7 +255,9 @@ class CallRegistry:
             return None
         finally:
             os.close(folder)
-        # 3. A client that follows every call drops the call.
+        # 3. The search and each client that follows every call drop the
+        # call.
+        self._search.forget(call_id)
         for queue in self._start_queues:
             queue.put_nowait(("deleted", call_id))
         return trash
@@ -375,6 +379,13 @@ class CallRegistry:
                 continue
             entries.append(entry)
         return entries, False, total
+
+    async def search(self, text: str, limit: int) -> tuple[list[dict], bool]:
+        """Return the lines of every call that match `text`, newest call
+        first, and whether more lines match than `limit`."""
+        return await self._search.find(
+            text, limit, {call_id: call.events.backlog
+                          for call_id, call in self._calls.items()})
 
     async def close(self) -> None:
         """Stop every running call, and wait until every call has closed."""

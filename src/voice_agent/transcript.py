@@ -274,6 +274,7 @@ class TranscriptLine(Horizontal):
                            text-style: bold; }
     TranscriptLine.-playing .stop { display: block; }
     TranscriptLine.-playing { background: $accent 30%; }
+    TranscriptLine.-found { background: $warning 25%; }
     """
 
     def __init__(self, text: Text, recorded: str | None = None,
@@ -358,7 +359,15 @@ class RequestLine(TranscriptLine):
 
 
 class Transcript(VerticalScroll):
-    """The lines of a call, oldest first."""
+    """The lines of a call, oldest first.
+
+    With `is_at_line`, the transcript stays where it is as lines join, until
+    `line_show()` scrolls to the line that the user opened the call for.
+    """
+
+    def __init__(self, is_at_line: bool) -> None:
+        self._is_at_line = is_at_line
+        super().__init__(id="transcript")
 
     @property
     def lines(self) -> list[TranscriptLine]:
@@ -369,10 +378,28 @@ class Transcript(VerticalScroll):
         """Adds a line at the end."""
         # A reader who has scrolled up keeps the place, and a reader at the
         # end follows the new lines.
-        is_at_end = self.scroll_y >= self.max_scroll_y
+        is_at_end = self.scroll_y >= self.max_scroll_y \
+            and not self._is_at_line
         self.mount(line)
         if is_at_end:
             self.call_after_refresh(self.scroll_end, animate=False)
+
+    def line_show(self, seq: int) -> None:
+        """Scrolls to the line of the event `seq`, or to the end when the
+        event has no line, and marks the line."""
+        found = [line for line in self.lines if line.seq == seq]
+        for line in found:
+            line.add_class("-found")
+        # Before the lines are laid out, the top counts as the end, so the
+        # transcript stays at the line until the scroll has happened.
+        self.call_after_refresh(self._line_scroll, found)
+
+    def _line_scroll(self, found: list[TranscriptLine]) -> None:
+        self._is_at_line = False
+        if found:
+            found[0].scroll_visible(animate=False, immediate=True)
+        else:
+            self.scroll_end(animate=False)
 
     def lines_remove(self, seqs: list[int]) -> None:
         """Removes the lines of the events `seqs`."""

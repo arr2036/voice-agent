@@ -240,7 +240,8 @@ class ClientConnection:
             "rpc.discover": self._rpc_discover,
             "events.discover": self._events_discover,
             "ping": self._ping, "call.start": self._start,
-            "call.list": self._list, "call.subscribe": self._subscribe,
+            "call.list": self._list, "call.search": self._search,
+            "call.subscribe": self._subscribe,
             "call.unsubscribe": self._unsubscribe, "call.get": self._get,
             "call.wait": self._wait,
             "call.assist": self._assist, "call.stop": self._stop,
@@ -395,6 +396,11 @@ class ClientConnection:
             params.get("include_ended", True), params.get("limit", 20),
             params.get("before"))
         return {"call": entries, "more": is_more, "total": total}
+
+    async def _search(self, params: dict) -> dict:
+        matches, is_more = await self._registry.search(
+            params["text"], params.get("limit", 20))
+        return {"match": matches, "more": is_more}
 
     async def _get(self, params: dict) -> dict:
         call_id = params["call_id"]

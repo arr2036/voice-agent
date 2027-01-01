@@ -25,7 +25,8 @@ from voice_agent.headsetsettings import HeadsetSettings
 from voice_agent.newcall import (FactRow, NewCallScreen, start_request,
                                  to_address)
 from voice_agent.protocol import PROTOCOL_VERSION
-from voice_agent.transcript import TranscriptLine
+from voice_agent.searchscreen import SearchScreen
+from voice_agent.transcript import Transcript, TranscriptLine
 from voice_agent.call import CallResources
 from voice_agent.daemon import CallRegistry
 from voice_agent.deletescreen import DeleteScreen
@@ -454,6 +455,48 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             (Path(self._folder.name) / ENDED_CALL_ID / f"{seq}.flac") \
                 .write_bytes(str(seq).encode())
 
+    async def test_a_search_opens_the_call_at_the_line(self) -> None:
+        log = Path(self._folder.name) / ENDED_CALL_ID / "events.jsonl"
+        # Enough lines that the match starts out of sight.
+        events = ENDED_CALL[:3] + [
+            {**ENDED_CALL[2], "seq": seq, "text": f"Line {seq}."}
+            for seq in range(4, 80)]
+        events[9]["text"] = "Your reference number is ready."
+        log.write_text("".join(json.dumps(event) + "\n" for event in events))
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await self._screen_wait(pilot, app, CallSelectScreen)
+            await pilot.press("ctrl+f")
+            await self._screen_wait(pilot, app, SearchScreen)
+            search = app.screen
+            table = search.query_one(DataTable)
+            await pilot.press(*"line")
+            await self._until(pilot, lambda: table.row_count == 75)
+            # A newer text replaces the matches.
+            search.query_one(Input).value = "refer"
+            await self._until(pilot, lambda: table.row_count == 1)
+            call_id, who, text = table.get_row_at(0)
+            self.assertEqual((call_id, who, text.plain),
+                             (ENDED_CALL_ID, "Them",
+                              "Your reference number is ready."))
+            self.assertEqual([(span.start, span.end) for span in text.spans],
+                             [(5, 14)])
+            self.assertIn("1 match in 1 call",
+                          str(search.query_one("#count").content))
+            await pilot.press("enter")
+            await self._screen_wait(pilot, app, CallScreen)
+            transcript = app.screen.query_one(Transcript)
+            await self._until(pilot, lambda: transcript.query(".-found"))
+            line = transcript.query_one(".-found", TranscriptLine)
+            self.assertIn("reference number", line.text)
+            await self._until(pilot, lambda: transcript.region.contains_region(
+                line.region))
+            # Escape goes back to the matches, and then to the list.
+            await pilot.press("escape")
+            self.assertIs(app.screen, search)
+            await pilot.press("escape")
+            self.assertIsInstance(app.screen, CallSelectScreen)
+
     async def test_a_line_plays_the_recording_and_stops(self) -> None:
         self._recordings_write(16)
         line = TranscriptLine(Text("Agent: Hi."), "agent", 16)
@@ -739,6 +782,13 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
                              [CallSelectScreen, CallScreen])
             await pilot.press("escape")
             await self._screen_wait(pilot, app, CallSelectScreen)
+
+    @staticmethod
+    async def _until(pilot, check) -> None:
+        """Let the app handle events until `check()` is true."""
+        async with asyncio.timeout(5):
+            while not check():
+                await pilot.pause()
 
     @staticmethod
     async def _screen_wait(pilot, app, screen_class) -> None:

@@ -70,9 +70,12 @@ class CallScreen(KeyRoutingScreen):
         Binding("ctrl+y", "redial", "Redial", priority=True),
         Binding("escape", "back", "Calls")]
 
-    def __init__(self, call_id: str, want_listen: bool = False) -> None:
+    def __init__(self, call_id: str, want_listen: bool = False,
+                 show_seq: int | None = None) -> None:
         self.call_id = call_id
         self._want_listen = want_listen
+        # The event whose line the screen scrolls to, for a search.
+        self._show_seq = show_seq
 
         # The newest `seq` of the call when the screen opened.
         self._replay_end = 0
@@ -92,7 +95,7 @@ class CallScreen(KeyRoutingScreen):
         """Lays out the call details, the transcript, the meters, and the
         guidance box."""
         yield Static(id="header")
-        yield Transcript(id="transcript")
+        yield Transcript(is_at_line=self._show_seq is not None)
         # The keypad sits in the bottom right, beside the meters.
         with Horizontal(id="bottom"):
             yield Static(id="meters")
@@ -117,6 +120,9 @@ class CallScreen(KeyRoutingScreen):
             self._event_show(event)
             if event.get("seq", 0) >= self._replay_end:
                 self._answer_check()
+                if self._show_seq is not None:
+                    self._transcript.line_show(self._show_seq)
+                    self._show_seq = None
         self._transcript.line_add(TranscriptLine(Text("The stream ended.", "dim")))
 
     def _replay_end_set(self, seq: int) -> None:

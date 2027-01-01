@@ -108,6 +108,8 @@ To start a new call, press Ctrl-N on the list, or Enter while the list is empty.
 
 To call again, select a call. Then press Ctrl-E to open the form filled from the call, or Ctrl-Y to redial the call at once with the same details. If you were listening on your last call, a redial starts with you listening in, at the headset gain that you set last. Otherwise, a redial starts with the agent alone. When you quit `attach`, `attach` does not save whether you were listening, or the headset gain. Ctrl-E and Ctrl-Y work on a call too.
 
+Press Ctrl-F on the list to search every call. The matches show while you type: what each party said, the goals, the numbers, your guidance, and why each call ended. Every word must be in the same line, and double quotes keep words together, such as `"reference number"`. Use the arrow keys to select a match, and press Enter to open the call at that line. Escape goes back to the matches.
+
 Press Backspace or Delete to delete the selected ended call, the transcript of the call, and every recording of the call. Because you cannot restore a deleted call, `attach` asks for confirmation before `attach` deletes the call. Press Enter to delete the call, or Escape to keep the call.
 
 On a call, press:
@@ -155,7 +157,7 @@ Register the MCP server once:
 claude mcp add --scope user voice-agent -- voice-agent mcp
 ```
 
-Claude Code then has the tools `start`, `list`, `get`, `wait`, `assist`, and `stop`. Ask Claude Code to make a call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
+Claude Code then has the tools `start`, `list`, `search`, `get`, `wait`, `assist`, and `stop`. Ask Claude Code to make a call, or to find something in an earlier call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
 
 To let Claude follow a call as the call happens, the server offers the MCP event `call.event`, through the MCP events extension. The extension is a beta of Claude Code 2.1.345 and later, and Claude Code offers the extension only when Claude Code starts with the variable set:
 

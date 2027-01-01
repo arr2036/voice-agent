@@ -397,6 +397,42 @@ The call ends with `call.no_answer` when no client answers within 60 seconds.
 
 While `audio.save` is true, the daemon records each `line.said` event. `GET /recording/<call_id>/<seq>` returns the recording of the event with that `seq`, as a file in the Free Lossless Audio Codec (FLAC). The daemon returns the status 404 until the recording exists. The recording of a turn exists shortly after the event. The recording of agent speech exists once the speech of the event has played. `audio_path` in an event is a path on the computer that runs the daemon. A client uses `audio_path` only to see that the event has a recording.
 
+### Search the transcripts
+
+`call.search` finds the lines of the running and the ended calls that hold every word of `text`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "call.search",
+  "params": {"text": "callback number", "limit": 20}
+}
+```
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "result": {
+    "match": [
+      {
+        "call_id": "20261229T014508Z",
+        "seq": 4,
+        "type": "assist.request",
+        "by": null,
+        "text": "They ask for the callback number.",
+        "highlight": [[17, 25], [26, 32]]
+      }
+    ],
+    "more": false
+  }
+}
+```
+
+The newest call comes first. `seq` names the event that holds the text, so a client can open the transcript at the line. `highlight` holds the start and the end of each part of `text` that matches.
+
+The daemon keeps the index in memory only. Because each search adds the new events first, a search also finds the words that a party has just said.
+
 ### End and delete a call
 
 `call.stop` ends a call at once, and returns the `seq` of the `call.stopped` event. `call.stop` on a SIP call that still rings cancels the call. Stopping an ended call succeeds, and returns the `seq` of the `call.stopped` event in the call log.

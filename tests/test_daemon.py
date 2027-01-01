@@ -421,6 +421,30 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
                 "".join(json.dumps(event) + "\n" for event in events))
         return sorted(call_ids, reverse=True)
 
+    async def test_search_finds_lines_until_the_call_is_deleted(
+            self) -> None:
+        call = await self._call_run()
+        call.events.publish("line.said", by="agent", text="Hello there.",
+                            audio_path=None)
+        async with self._client("user") as client:
+            # Claude can search too, and a search needs no ping.
+            reply = await client.request("call.search", text="hell")
+            self.assertCountEqual(
+                [(match["call_id"], match["by"], match["text"])
+                 for match in reply["match"]],
+                [(call.call_id, "other", "Hello?"),
+                 (call.call_id, "agent", "Hello there."),
+                 (ENDED_CALL_ID, "other", "Hello?")])
+            reply = await client.request("call.search", text="hell", limit=2)
+            self.assertTrue(reply["more"])
+            await client.request("call.delete", call_id=ENDED_CALL_ID)
+            reply = await client.request("call.search", text="hell")
+            self.assertEqual({match["call_id"] for match in reply["match"]},
+                             {call.call_id})
+            for text in ("", "x" * 201):
+                with self.assertRaises(ControlError):
+                    await client.request("call.search", text=text)
+
     async def test_list_pages_through_every_call_with_before(self) -> None:
         call_ids = [ENDED_CALL_ID] + self._ended_calls_add(5)
         seen: list[str] = []

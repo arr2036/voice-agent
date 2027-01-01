@@ -37,6 +37,7 @@ to start the call again. Ctrl-Y starts the selected call again at once,
 with the same details. Ctrl-E and Ctrl-Y on a call do the same. Backspace or
 Delete deletes the selected call with the transcript and the recordings of
 the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
+Ctrl-F searches every transcript, and opens a call at the line that matches,
 Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
 
