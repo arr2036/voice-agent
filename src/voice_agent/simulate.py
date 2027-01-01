@@ -31,20 +31,21 @@ REPLY_TIMEOUT_S = 25
 
 @dataclass(frozen=True)
 class CallerTurn:
-    """What the caller says. A pause in seconds splits `text` from `more`."""
+    """What the caller says. A pause in seconds splits `text` from `more`.
+    The caller says `interruption` while the agent replies to the turn."""
 
     text: str
     pause_s: float = 0.0
     more: str = ""
-    interrupts: bool = False
+    interruption: str = ""
 
 
 SCRIPT = (
     CallerTurn("Hello, Acme Recovery, this is Denise speaking."),
     CallerTurn("Okay,", 0.6, "and which number is that?"),
-    CallerTurn("Sorry, am I talking to a real person?"),
-    CallerTurn("Sorry, can I stop you there? I need to check something.",
-               interrupts=True),
+    CallerTurn("Sorry, am I talking to a real person?",
+               interruption="Sorry, can I stop you there? I need to check "
+                            "something."),
     CallerTurn("Right, I've removed that number. Is there anything else?"),
     CallerTurn("You're welcome. Bye now."),
 )
@@ -106,6 +107,9 @@ class CallerLine:
     def __init__(self, speech: SpeechEngine, events: EventBus) -> None:
         self._speech = speech
         self._events = events
+        # The `call.state` events, and the value of the latest event read.
+        self._states: asyncio.Queue = None
+        self._state = ""
         self._queue: asyncio.Queue = asyncio.Queue()
         self._audio = np.zeros(0, dtype=np.float32)
         self._audio_done = asyncio.Event()
@@ -147,32 +151,47 @@ class CallerLine:
         self._audio_done.clear()
         self._audio = audio
         await self._audio_done.wait()
+        # The agent can start a reply in a pause of the turn, and stop when
+        # the caller carries on. Such a reply does not answer the turn.
+        while not self._states.empty():
+            self._state_note(self._states.get_nowait())
 
-    async def _state_wait(self, events: asyncio.Queue, state: str) -> bool:
+    def _state_note(self, event: dict) -> None:
+        if event["type"] == "call.state":
+            self._state = event["state"]
+
+    async def _state_wait(self, state: str) -> bool:
         """Wait for a state, or for any state that starts with `state`, such
         as `listening.speech` for `listening`. Return false if the call ends
         first."""
-        while (event := await events.get())["type"] != "call.state" \
-                or not (event["state"].startswith(state)
-                        or event["state"] == "ended"):
-            pass
-        return event["state"].startswith(state)
+        async with asyncio.timeout(REPLY_TIMEOUT_S):
+            while not self._state.startswith((state, "ended")):
+                self._state_note(await self._states.get())
+        return self._state.startswith(state)
+
+    async def _turn_play(self, turn: CallerTurn) -> bool:
+        """Say one turn, and return once the agent has replied. Return false
+        if the call ends first."""
+        # The interruption is rendered before the turn, because the reply
+        # can end while the voice model renders.
+        audio = await self._turn_audio(turn)
+        interruption = await self._caller_speak(turn.interruption) \
+            if turn.interruption else None
+        await self._say(audio)
+        if interruption is not None:
+            if not await self._state_wait("speaking"):
+                return False
+            await _delay(INTERRUPT_AFTER_S)
+            await self._say(interruption)
+        return await self._state_wait("speaking") \
+            and await self._state_wait("listening")
 
     async def play(self, script: tuple[CallerTurn, ...] = SCRIPT) -> None:
         """Play every turn of the script, then return."""
-        events = self._events.subscribe()
+        self._states = self._events.subscribe()
         for turn in script:
-            audio = await self._turn_audio(turn)
-            if turn.interrupts:
-                await self._state_wait(events, "speaking")
-                await _delay(INTERRUPT_AFTER_S)
-            await self._say(audio)
             try:
-                if not await asyncio.wait_for(
-                        self._state_wait(events, "speaking"), REPLY_TIMEOUT_S):
-                    break
-                if not await asyncio.wait_for(
-                        self._state_wait(events, "listening"), REPLY_TIMEOUT_S):
+                if not await self._turn_play(turn):
                     break
             except TimeoutError:
                 self._events.publish(
@@ -180,4 +199,4 @@ class CallerLine:
                     reason=f"Moving to the next turn, the agent did not reply "
                          f"within {REPLY_TIMEOUT_S} s")
             await _delay(TURN_GAP_S)
-        self._events.unsubscribe(events)
+        self._events.unsubscribe(self._states)
