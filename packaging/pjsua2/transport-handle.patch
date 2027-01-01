@@ -1,0 +1,21 @@
+Accept the handle of a connection from Python.
+
+pjsua2 gives the handle of a connection to onTransportState() as an integer,
+and transportShutdown() refuses an integer. Without the patch, Python cannot
+close a connection.
+
+--- a/pjsip-apps/src/swig/pjsua2.i
++++ b/pjsip-apps/src/swig/pjsua2.i
+@@ -87,6 +87,12 @@ static void pjsua2_throw_java_runtime(JNIEnv *jenv, const char *msg)
+ 
+   %apply void* { pj_oshandle_t };
+ 
++  // The typemap above gives a handle to Python as an integer.
++  %typemap(in) pj::TransportHandle {
++    $1 = PyLong_AsVoidPtr($input);
++    if (PyErr_Occurred()) SWIG_fail;
++  }
++
+   %extend std::vector<unsigned char> {
+     void assign_from_bytes(PyObject* obj) {
+       Py_buffer view;

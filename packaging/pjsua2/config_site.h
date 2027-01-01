@@ -20,3 +20,6 @@
 
 /* Each call takes two UDP sockets out of the 64 that an ioqueue holds. */
 #define PJSUA_MAX_CALLS 16
+
+/* The RTP payload type that the offer gives to keypad events. */
+#define PJMEDIA_RTP_PT_TELEPHONE_EVENTS 101
