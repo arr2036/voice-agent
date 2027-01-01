@@ -227,6 +227,13 @@ class HeadsetTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(FakeDevice.opened.is_open)
 
 
+    async def test_a_damaged_recording_says_so(self) -> None:
+        async with RecordingPlayer(HeadsetSettings(),
+                                   lambda _level: None) as player:
+            with self.assertRaisesRegex(HeadsetError, "is damaged"):
+                await player.play(b"fLaC and nothing else")
+
+
 class DevicesRefreshTest(unittest.IsolatedAsyncioTestCase):
     """The headset starts from the devices of the moment."""
 

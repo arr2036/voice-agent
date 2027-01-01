@@ -45,8 +45,8 @@ _MUTE_TAIL_S = 0.3
 
 
 class HeadsetError(Exception):
-    """A microphone or a speaker that does not open. The message is the
-    cause."""
+    """A microphone or a speaker that does not open, or a recording that does
+    not play. The message is the cause."""
 
 
 @contextlib.contextmanager
@@ -185,8 +185,12 @@ class RecordingPlayer:
 
     async def play(self, recording: bytes) -> None:
         """Play a FLAC file, and return once the file has played."""
-        samples, rate = soundfile.read(io.BytesIO(recording),
-                                       dtype="float32")
+        try:
+            samples, rate = soundfile.read(io.BytesIO(recording),
+                                           dtype="float32")
+        except soundfile.LibsndfileError as error:
+            raise HeadsetError(f"the recording is damaged: {error}") \
+                from error
         if rate == HEARING_RATE:
             samples = StreamResampler(3, 2).push(samples)
         self._drained.clear()

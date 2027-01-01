@@ -22,10 +22,17 @@ from .speech import SPEAKING_RATE
 
 
 def flac_write(path: Path, audio: np.ndarray, rate: int) -> None:
-    """Write `audio` to `path` as 16-bit FLAC, readable by the user only."""
+    """Write `audio` to `path` as 16-bit FLAC, readable by the user only.
+
+    A client can ask for the recording at any time, so `path` appears only
+    once the file is whole.
+    """
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    soundfile.write(path, np.clip(audio, -1.0, 1.0), rate, subtype="PCM_16")
-    path.chmod(0o600)
+    part = path.with_name(f".{path.name}.part")
+    soundfile.write(part, np.clip(audio, -1.0, 1.0), rate, format="FLAC",
+                    subtype="PCM_16")
+    part.chmod(0o600)
+    part.replace(path)
 
 
 class AgentRecording:
