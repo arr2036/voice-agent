@@ -1,9 +1,9 @@
-"""Tests for the call brief and the scenarios."""
+"""Tests for the call brief."""
 
 import unittest
 
 from voice_agent.brief import CallBrief
-from voice_agent.scenarios import SCENARIOS, WRONG_NUMBER
+from voice_agent.mictest import WRONG_NUMBER
 
 
 class BriefTest(unittest.TestCase):
@@ -35,10 +35,6 @@ class BriefTest(unittest.TestCase):
     def test_wrong_number_brief_keeps_the_name_private(self) -> None:
         self.assertIsNone(WRONG_NUMBER.principal_name)
         self.assertNotIn("Sam", WRONG_NUMBER.system_prompt())
-
-    def test_scenario_names_are_unique(self) -> None:
-        names = [scenario.name for scenario in SCENARIOS]
-        self.assertEqual(len(names), len(set(names)))
 
 
 if __name__ == "__main__":

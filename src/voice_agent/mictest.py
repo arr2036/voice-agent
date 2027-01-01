@@ -4,7 +4,7 @@
 person: the terminal interface answers the call with the microphone and
 speaker of this computer. `--simulate`
 starts a call with the scripted caller instead. The agent follows the
-wrong-number brief from `scenarios.py`. The terminal interface then shows
+wrong-number brief, `WRONG_NUMBER`. The terminal interface then shows
 the call, and leaving the interface stops the call.
 
 The daemon must run: start the daemon with `voice-agent daemon`.
@@ -23,10 +23,20 @@ import dataclasses
 import sys
 
 from .attach import AttachApp
+from .brief import CallBrief
 from .headsetsettings import ATTACH_SETTINGS_PATH, headset_settings_load
 from .paths import CALLS_PATH, call_log_path
 from .protocol import ControlClient, ControlError
-from .scenarios import WRONG_NUMBER
+
+# The name stays private: a debt collector must not link a name to the number.
+WRONG_NUMBER = CallBrief(
+    goal=("Get the phone number 555 0134 removed from their records, because "
+          "their texts are meant for somebody else."),
+    may_give_out={
+        "the number that gets the texts": "555 0134",
+        "why the texts should stop": "the texts are meant for somebody else",
+    },
+)
 
 
 async def _start(request: dict) -> str:
