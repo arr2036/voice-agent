@@ -351,8 +351,13 @@ class PjsipLineTest(unittest.IsolatedAsyncioTestCase):
                              ("tel:+18005550199", "SIP via 127.0.0.1"))
             line.write(tone(SPEAKING_RATE // 2, SPEAKING_RATE))
             self.assertTrue(line.is_playing)
-            sent = [ulaw_decode((await rtp.take()).payload)
-                    for _ in range(60)]
+            # PJSIP sends silence from the answer until the line connects the
+            # audio, so the count starts at the first packet of the tone.
+            packet = ulaw_decode((await rtp.take()).payload)
+            while np.abs(packet).max() < 0.1:
+                packet = ulaw_decode((await rtp.take()).payload)
+            sent = [packet] + [ulaw_decode((await rtp.take()).payload)
+                               for _ in range(59)]
             async with asyncio.timeout(LIMIT_S):
                 await self.drained.wait()
                 peaks = []
@@ -580,7 +585,9 @@ class PjsipLineTest(unittest.IsolatedAsyncioTestCase):
                 await registry.run(call)
                 invite = await self.peer.invite_take()
                 await self.peer.answer(invite, sdp(rtp.port))
-                for _ in range(30):
+                # PJSIP sends silence from the answer until the line connects
+                # the audio, so not every packet counts.
+                while len(call.line.sent[1]) < 30:
                     await rtp.take()
                 answering = asyncio.create_task(self._bye_take())
                 await registry.close()
