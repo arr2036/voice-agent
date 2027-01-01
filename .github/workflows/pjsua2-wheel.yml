@@ -15,7 +15,7 @@ on:
 
 env:
   PJSIP_VERSION: "2.18"
-  WHEEL_BUILD: "2"
+  WHEEL_BUILD: "3"
 
 jobs:
   wheel:
