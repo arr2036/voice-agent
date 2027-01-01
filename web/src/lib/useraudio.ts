@@ -140,7 +140,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
   async function handBack(): Promise<void> {
     const id = taken;
     taken = null;
-    audio?.microphoneClose();
+    audio?.microphoneStop();
     await session?.request("call.assist", {
       call_id: id,
       audio: { output_mode: "agent" },
@@ -271,7 +271,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
         (event.type === "call.state" && event.state === "ended");
       if (!isOver) return;
       taken = null;
-      audio?.microphoneClose();
+      audio?.microphoneStop();
       show();
     },
 

@@ -129,6 +129,7 @@ export class CallAudio {
   private gain = 1;
   private player?: AudioWorkletNode;
   private microphone?: { stop: () => void };
+  private isSending = false;
   private microphonePath = "";
   private piecesSent = 0;
   private piecesWaiting = 0;
@@ -179,11 +180,23 @@ export class CallAudio {
 
   /** Starts to send the microphone to the other person. */
   async microphoneOpen(): Promise<void> {
+    await this.captureOpen();
+    this.isSending = true;
+  }
+
+  /** Stops sending the microphone. A phone moves the sound to another speaker
+   * when a page closes the microphone, so on a phone the microphone stays open
+   * until the audio of the call closes, and the page drops what it hears. */
+  microphoneStop(): void {
+    this.isSending = false;
+    this.spoken = 0;
+    if (!matchMedia("(pointer: coarse)").matches) this.captureClose();
+  }
+
+  private async captureOpen(): Promise<void> {
     if (this.microphone) return;
     const { audio } = await contextReady(this.options.devices);
     const { input } = this.options.devices;
-    // The type stays until the audio of the call closes, so the sound goes on
-    // in the same place after a hand back.
     audioTypeSet("play-and-record");
     let stream: MediaStream;
     try {
@@ -216,6 +229,7 @@ export class CallAudio {
     let piece = new Float32Array(PIECE_SAMPLES);
     let filled = 0;
     recorder.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+      if (!this.isSending) return;
       for (const sample of resampler.push(data)) {
         piece[filled++] = sample;
         if (filled < PIECE_SAMPLES) continue;
@@ -239,14 +253,13 @@ export class CallAudio {
     const wasOpen = this.microphone !== undefined;
     this.options = { ...this.options, devices };
     if (!wasOpen) return;
-    this.microphoneClose();
-    await this.microphoneOpen();
+    this.captureClose();
+    await this.captureOpen();
   }
 
-  microphoneClose(): void {
+  private captureClose(): void {
     this.microphone?.stop();
     this.microphone = undefined;
-    this.spoken = 0;
   }
 
   muteSet(isMuted: boolean): void {
@@ -259,7 +272,7 @@ export class CallAudio {
 
   close(): void {
     this.isClosed = true;
-    this.microphoneClose();
+    this.captureClose();
     this.player?.disconnect();
     audioTypeSet("playback");
   }
@@ -334,7 +347,7 @@ export class CallAudio {
   private levelsReport(): void {
     const [other, agent] = this.played;
     if (this.isCallee) this.options.onLevels([this.spoken, agent]);
-    else if (this.microphone) this.options.onLevels([other, this.spoken]);
+    else if (this.isSending) this.options.onLevels([other, this.spoken]);
     else this.options.onLevels([other, agent]);
   }
 }
