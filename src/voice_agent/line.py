@@ -288,11 +288,13 @@ def sip_target(to: str, domain: str) -> str:
 class LineContext:
     """What a line takes from the call that the line belongs to.
 
-    `on_drained` runs when the queued speech has all played. With
-    `is_audio_kept`, the line keeps the audio of the other person.
+    `on_drained` runs when the queued speech has all played.
+    `debug_publish` publishes a debug event while the call has `debug` on.
+    With `is_audio_kept`, the line keeps the audio of the other person.
     """
 
     on_drained: Callable[[], None]
+    debug_publish: Callable[..., int | None]
     meter: LevelMeter
     speech: SpeechEngine
     events: EventBus

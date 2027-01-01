@@ -125,7 +125,8 @@ class Call:
             self.conversation.recordings = self._recordings
             self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
-                self.conversation.on_speaker_drained, self.meter,
+                self.conversation.on_speaker_drained,
+                self.conversation.debug_publish, self.meter,
                 self._resources.speech, self.events, start.settings.audio,
                 start.settings.audio.save, start.to, self._resources.sip))
             await self._stack.enter_async_context(self.line)
