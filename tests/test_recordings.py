@@ -38,6 +38,15 @@ class AgentRecordingTest(unittest.TestCase):
         self.assertEqual(len(self.recording.audio()),
                          SPEAKING_RATE * 3 // 4 + 1)
 
+    def test_the_same_words_twice_are_two_pieces(self) -> None:
+        recording = AgentRecording()
+        words = "One moment."
+        for said_seq in (1, 2):
+            recording.add(np.ones(SPEAKING_RATE, np.float32), said_seq,
+                          words, said_seq)
+        self.assertEqual([len(recording.piece_audio(said_seq))
+                          for said_seq in (1, 2)], [SPEAKING_RATE] * 2)
+
     def test_nothing_is_cut_after_the_last_chunk_played(self) -> None:
         self.recording.add(chunk(1.0), 10.0, "Goodbye.", 1)
         self.assertIsNone(self.recording.interrupt(11.5))

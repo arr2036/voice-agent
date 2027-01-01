@@ -58,7 +58,7 @@ class AgentRecording:
         start = max(now, self._end)
         self._chunks.append((start, chunk))
         self._end = start + len(chunk) / SPEAKING_RATE
-        if not self._pieces or self._pieces[-1]["piece"] is not piece:
+        if not self._pieces or self._pieces[-1]["said_seq"] != said_seq:
             self._pieces.append({"piece": piece, "said_seq": said_seq,
                                  "start": start, "end": 0.0,
                                  "interrupted": False})
