@@ -7,11 +7,15 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import numpy as np
+
 from voice_agent.brief import CallBrief
 from voice_agent.call import Call, CallResources, CallStart, mode_message
 from voice_agent.conversation import Conversation
+from voice_agent.limits import FIRST_SOUND_S, GOODBYE_S, LENGTH_S
 from voice_agent.settings import (AudioSettings, CallSettings, ErrorCode,
                                   RequestError)
+from voice_agent.speech import HEARING_RATE
 
 from test_conversation import FakeClient, FakeSpeaker, FakeSpeech
 
@@ -275,6 +279,41 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.call._assist_expire(2)
         self.assertEqual(self._timeouts(), [])
         await self.call.conversation.agent_silence(want_cut=False)
+
+    def _seconds_push(self, seconds: float, level: float) -> None:
+        for _ in range(round(seconds)):
+            self.call._limits_check(np.full(HEARING_RATE, level, np.float32))
+
+    async def test_a_dead_line_ends_the_call(self) -> None:
+        self._seconds_push(FIRST_SOUND_S - 1, 0.0)
+        self.assertFalse(self.call.is_ended)
+        self._seconds_push(1, 0.0)
+        stop = next(event for event in self.call.events.backlog
+                    if event["type"] == "call.stopped")
+        self.assertEqual((stop["by"], stop["code"]),
+                         ("daemon", "call.silent"))
+
+    async def test_the_agent_says_goodbye_before_a_call_is_too_long(
+            self) -> None:
+        # A user on the call keeps the call, and gets no goodbye.
+        self.call.assist("user", {"audio": {"output_mode": "user"}},
+                         self.user)
+        await self._audio_wait()
+        self._seconds_push(LENGTH_S, 0.05)
+        self.assertEqual(self.call.conversation._instructions[1:], [])
+        self.call.assist("user", {"audio": {"output_mode": "agent"}},
+                         self.user)
+        await self._audio_wait()
+        await self.call.conversation.agent_silence(want_cut=False)
+        with unittest.mock.patch.object(self.call.conversation,
+                                        "reply_request") as reply_request:
+            self._seconds_push(1, 0.05)
+        reply_request.assert_called_once()
+        self.assertIn("Say a short goodbye now",
+                      self.call.conversation._instructions[-1])
+        self.assertFalse(self.call.is_ended)
+        self._seconds_push(GOODBYE_S, 0.05)
+        self.assertTrue(self.call.is_ended)
 
     async def test_keys_from_a_client_name_the_assist_action(self) -> None:
         seq = self.call.assist("claude", {"keys": "12"})

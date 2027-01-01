@@ -437,6 +437,8 @@ The daemon keeps the index in memory only. Because each search adds the new even
 
 `call.stop` ends a call at once, and returns the `seq` of the `call.stopped` event. `call.stop` on a SIP call that still rings cancels the call. Stopping an ended call succeeds, and returns the `seq` of the `call.stopped` event in the call log.
 
+The daemon ends a call that is stuck. A line that stays silent for 75 seconds after the answer, or for 10 minutes later in the call, ends with `call.silent`. Hold music is not silence. A call that lasts 2 hours ends with `call.too_long`, and the agent gets one minute before that to say goodbye. While the user has taken the call over, no limit ends the call.
+
 `call.delete` deletes the call folder of an ended call, with the call log and every recording. Only the user can delete a call. Claude can read every call log, and cannot delete a call. Deleting a call that does not exist succeeds.
 
 ## Events

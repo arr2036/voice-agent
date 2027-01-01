@@ -145,6 +145,8 @@ More than one `attach` can listen to a call, and each `attach` has a separate he
 
 If the headset does not open when you take over, the agent still stops. You can press keys on the keypad, choose another device with Ctrl-O, or hand the call back with Ctrl-T.
 
+The daemon hangs up when a call is stuck: when the line stays silent for 75 seconds after the answer, or for 10 minutes later in the call, and when a call has lasted 2 hours. Hold music does not count as silence. A call that you have taken over has no limits.
+
 **If you quit `attach`, or `attach` loses the connection to the daemon, while you have taken a call over, the daemon ends the call.** Without you on the call, the other person would not hear anybody.
 
 When the agent or Claude asks you to take a call over, the transcript of the call shows the request with the reason and two buttons. Click a button, or press Ctrl-T to take the call over or Ctrl-F to decline. On any other screen, `attach` shows a notification, and the request waits in the transcript. The agent can set a time limit for a request, such as 30 seconds when the other person does not want to wait. After that time, the agent carries on without you. The agent continues to run the call until you answer, and `attach` does not open the microphone before you accept.

@@ -29,6 +29,7 @@ from .audio_session import AudioSession
 from .brief import CallBrief
 from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
 from .events import EventBus
+from .limits import CallLimits
 from .line import (AbstractLine, LineContext, LineFailure, LocalLine,
                    line_create)
 from .meter import LevelMeter
@@ -99,6 +100,7 @@ class Call:
         self._audio_task: asyncio.Task | None = None
         # The timers of the assist requests that have a time limit.
         self._assist_timers: list[asyncio.TimerHandle] = []
+        self._limits = CallLimits()
         self.operator = OperatorAudio(resources.speech, self._user_speak,
                                       self._user_said)
         # The client that has taken the call over, and the client that is
@@ -201,7 +203,23 @@ class Call:
         listens also hears."""
         async for frame in self.line.frames():
             self.operator.other_hear(frame)
+            self._limits_check(frame)
             yield frame
+
+    def _limits_check(self, frame: np.ndarray) -> None:
+        """End a call that is stuck, and let the agent say goodbye before a
+        call gets too long."""
+        is_user_talking = self.start.settings.audio.output_mode == "user"
+        stop = self._limits.push(frame, is_user_talking)
+        if stop is not None:
+            self.stop("daemon", stop.code, stop.reason)
+        elif not is_user_talking and self._limits.goodbye_take():
+            self.conversation.notice(
+                "The call is almost at the longest time that a call can last, "
+                "and ends in one minute. Say a short goodbye now, say that "
+                "someone will call back if the goal is not done, and end the "
+                "call.")
+            self.conversation.reply_request()
 
     def _user_speak(self, chunk: np.ndarray) -> None:
         self.line.write(chunk)
