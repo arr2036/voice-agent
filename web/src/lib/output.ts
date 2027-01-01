@@ -13,6 +13,13 @@ const has = (type: unknown) =>
 export const canChooseOutput =
   has(globalThis.AudioContext) || has(globalThis.HTMLAudioElement);
 
+const isAndroid = () => /Android/.test(navigator.userAgent);
+
+export const isPhone = () => matchMedia("(pointer: coarse)").matches;
+
+/** Whether this is a phone on which the page can move the sound. */
+export const canMoveSound = () => isPhone() && (isAndroid() || canChooseOutput);
+
 /** The output of an audio context. Everything that plays connects to
  * `input`. */
 export class Output {
@@ -88,10 +95,10 @@ const ANDROID_PAIRS = [
  * Safari names the outputs once the page may use the microphone. */
 export async function outputsRead(): Promise<OutputDevice[]> {
   const devices = (await navigator.mediaDevices?.enumerateDevices()) ?? [];
-  const isAndroid = /Android/.test(navigator.userAgent);
+  const hasPairs = isAndroid();
   return devices
     .filter((device) =>
-      isAndroid
+      hasPairs
         ? device.kind === "audioinput" && ANDROID_PAIRS.includes(device.label)
         : canChooseOutput &&
           device.kind === "audiooutput" &&
@@ -101,6 +108,6 @@ export async function outputsRead(): Promise<OutputDevice[]> {
     .map((device) => ({
       id: device.deviceId,
       label: device.label,
-      isMicrophone: isAndroid,
+      isMicrophone: hasPairs,
     }));
 }

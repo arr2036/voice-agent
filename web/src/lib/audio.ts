@@ -1,6 +1,6 @@
 // The microphone and the speaker of the browser on a call, and the player of
 // recordings.
-import { Output } from "./output";
+import { isPhone, Output } from "./output";
 import { limit, PcmFramer, pcmFrom, peakOf, Resampler } from "./resample";
 import { DaemonError, type Session } from "./session";
 import type { PlayerOptions } from "./worklet";
@@ -29,6 +29,8 @@ const START_LIMIT_MS = 3000;
 export interface AudioDevices {
   input: string;
   output: string;
+  /** The name of the chosen output of a phone, or "" for the default. */
+  outputLabel: string;
   /** Mutes the microphone while the speaker plays a voice. */
   isMuteOn: boolean;
 }
@@ -38,11 +40,13 @@ export type Levels = [fromLine: number, toLine: number];
 let context: AudioContext | undefined;
 let output: Output | undefined;
 let worklet: Promise<void> | undefined;
+let audioType: "playback" | "play-and-record" = "playback";
 
 /** Tells an iPhone what the page does with audio. A page that says nothing
  * goes silent with the Silent switch as soon as the microphone closes:
  * https://github.com/WebKit/WebKit/blob/86b56ec50b12315889a7b8594dde13fba683647a/Source/WebCore/platform/audio/cocoa/MediaSessionManagerCocoa.mm#L188-L204 */
-function audioTypeSet(type: "playback" | "play-and-record"): void {
+function audioTypeSet(type: typeof audioType): void {
+  audioType = type;
   const { audioSession } = navigator as Navigator & {
     audioSession?: { type: string };
   };
@@ -69,9 +73,17 @@ function contextCreate(): AudioContext {
   return created;
 }
 
-/** Plays on another device from now on. */
-export async function outputChoose(deviceId: string): Promise<void> {
-  audioUnlock();
+/** Plays on the chosen output, or on the default output when the chosen
+ * output is gone. An iPhone has the earpiece only while the page has the
+ * microphone. */
+async function outputApply(devices: AudioDevices): Promise<void> {
+  const isDefault = isPhone() && audioType === "playback";
+  // Safari takes the id of an output only after the page has read the list.
+  const all = (await navigator.mediaDevices?.enumerateDevices()) ?? [];
+  const deviceId =
+    !isDefault && all.some((one) => one.deviceId === devices.output)
+      ? devices.output
+      : "";
   try {
     await output?.choose(deviceId);
   } catch {
@@ -79,14 +91,14 @@ export async function outputChoose(deviceId: string): Promise<void> {
   }
 }
 
-async function contextReady(
-  devices: AudioDevices,
-): Promise<{ audio: AudioContext; speaker: AudioNode }> {
+async function contextReady(): Promise<{
+  audio: AudioContext;
+  speaker: AudioNode;
+}> {
   audioUnlock();
   if (!context || !output) throw new DaemonError("this browser has no audio");
   await worklet;
   await started(context);
-  await outputChoose(devices.output);
   return { audio: context, speaker: output.input };
 }
 
@@ -118,6 +130,8 @@ export interface CallAudioOptions {
   devices: AudioDevices;
   gainDb: number;
   onLevels: (levels: Levels) => void;
+  /** Runs when the audio goes on, but not on the chosen output. */
+  onProblem: (error: unknown) => void;
   /** Runs when the daemon ends the audio. */
   onEnded: () => void;
 }
@@ -146,9 +160,13 @@ export class CallAudio {
   }
 
   async open(): Promise<void> {
-    const { audio, speaker } = await contextReady(this.options.devices);
+    const { audio, speaker } = await contextReady();
     // Ask for the microphone before the call hears that the user answers.
     if (this.isCallee) await this.microphoneOpen();
+    else if (isPhone() && this.options.devices.outputLabel) {
+      await this.captureOpen().catch(this.options.onProblem);
+    }
+    await outputApply(this.options.devices);
     const { session, callId } = this.options;
     const paths = await session.request<
       Record<"other" | "agent" | "microphone", { path: string }>
@@ -190,12 +208,13 @@ export class CallAudio {
   microphoneStop(): void {
     this.isSending = false;
     this.spoken = 0;
-    if (!matchMedia("(pointer: coarse)").matches) this.captureClose();
+    if (!isPhone()) this.captureClose();
   }
 
-  private async captureOpen(): Promise<void> {
+  /** Opens the microphone, and sends nothing yet. */
+  async captureOpen(): Promise<void> {
     if (this.microphone) return;
-    const { audio } = await contextReady(this.options.devices);
+    const { audio } = await contextReady();
     const { input } = this.options.devices;
     audioTypeSet("play-and-record");
     let stream: MediaStream;
@@ -209,6 +228,7 @@ export class CallAudio {
         },
       });
     } catch (error) {
+      audioTypeSet("playback");
       const isRefused =
         error instanceof DOMException && error.name === "NotAllowedError";
       throw new DaemonError(
@@ -246,15 +266,18 @@ export class CallAudio {
         for (const track of stream.getTracks()) track.stop();
       },
     };
+    await outputApply(this.options.devices);
   }
 
-  /** Goes on with another microphone, if the microphone is open. */
-  async microphoneChange(devices: AudioDevices): Promise<void> {
-    const wasOpen = this.microphone !== undefined;
+  /** Moves the sound of a phone to the output of `devices`. */
+  async outputMove(devices: AudioDevices): Promise<void> {
+    const isOtherMicrophone = devices.input !== this.options.devices.input;
+    // The speaker of a phone plays without the microphone.
+    const isNeeded = devices.outputLabel !== "" || this.microphone;
     this.options = { ...this.options, devices };
-    if (!wasOpen) return;
-    this.captureClose();
-    await this.captureOpen();
+    if (isOtherMicrophone) this.captureClose();
+    if (isNeeded) await this.captureOpen();
+    await outputApply(devices);
   }
 
   private captureClose(): void {
@@ -387,7 +410,8 @@ export async function recordingPlay(
   onLevel: (level: number) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const { audio, speaker } = await contextReady(devices);
+  const { audio, speaker } = await contextReady();
+  await outputApply(devices);
   const buffer = await audio.decodeAudioData(recording);
   if (signal.aborted) return;
   const source = audio.createBufferSource();

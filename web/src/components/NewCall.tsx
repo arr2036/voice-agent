@@ -9,6 +9,7 @@ import {
   calleeKind,
   toAddress,
 } from "../lib/words";
+import { OutputButton } from "./OutputButton";
 
 interface Fact {
   name: string;
@@ -130,6 +131,7 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
           <ArrowLeft size={20} />
         </button>
         <h1 class="mr-auto text-lg font-semibold">New call</h1>
+        <OutputButton />
         <button
           type="submit"
           class="button button-primary"

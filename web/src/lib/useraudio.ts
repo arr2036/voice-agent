@@ -1,12 +1,7 @@
 // What the user of this page does on the calls: listen in, take over, or
 // answer a `local:` call. One call at a time has the audio of the page.
 import { createSignal } from "solid-js";
-import {
-  type AudioDevices,
-  CallAudio,
-  type Levels,
-  outputChoose,
-} from "./audio";
+import { type AudioDevices, CallAudio, type Levels } from "./audio";
 import { type OutputDevice, outputsRead } from "./output";
 import type { CallEvent } from "./protocol";
 import { DaemonError, type Session } from "./session";
@@ -18,9 +13,25 @@ export const GAIN_MIN_DB = -20;
 export const GAIN_MAX_DB = 30;
 
 const DEVICES_KEY = "voice-agent.devices";
+const OUTPUTS_KEY = "voice-agent.outputs";
+
+/** The outputs that the browser named last, the default output first. A page
+ * that remembers the outputs can move the sound without the microphone. */
+function outputsLoad(): OutputDevice[] {
+  try {
+    return JSON.parse(localStorage.getItem(OUTPUTS_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+}
 
 function devicesLoad(): AudioDevices {
-  const defaults: AudioDevices = { input: "", output: "", isMuteOn: false };
+  const defaults: AudioDevices = {
+    input: "",
+    output: "",
+    outputLabel: "",
+    isMuteOn: false,
+  };
   try {
     return {
       ...defaults,
@@ -31,16 +42,28 @@ function devicesLoad(): AudioDevices {
   }
 }
 
-/** The output in use. The browser lists the output that it uses by default
- * first. */
-function outputOf(
-  all: OutputDevice[],
-  devices: AudioDevices,
-): OutputDevice | undefined {
+/** Asks for the microphone, because the browser names the outputs only to a
+ * page that may use the microphone. */
+async function microphoneAllow(audio: CallAudio | null): Promise<void> {
+  if (audio !== null) return audio.captureOpen();
+  const stream = await navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .catch(() => {
+      throw new DaemonError(
+        "allow the microphone for this page, to move the sound",
+      );
+    });
+  for (const track of stream.getTracks()) track.stop();
+}
+
+/** The output in use, which is the first output until the user chooses. */
+function outputOf(all: OutputDevice[], devices: AudioDevices): OutputDevice {
+  const { input, output, outputLabel } = devices;
+  if (!outputLabel) return all[0];
   return (
-    all.find(
-      (one) => one.id === (one.isMicrophone ? devices.input : devices.output),
-    ) ?? all[0]
+    all.find((one) => one.id === (one.isMicrophone ? input : output)) ??
+    all.find((one) => one.label === outputLabel) ??
+    all[0]
   );
 }
 
@@ -54,7 +77,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
   // Whether the other person hears the user, and whether the user is muted.
   const [isTalking, setIsTalking] = createSignal(false);
   const [isMuted, setIsMuted] = createSignal(false);
-  const [outputs, setOutputs] = createSignal<OutputDevice[]>([]);
+  const [outputs, setOutputs] = createSignal(outputsLoad());
 
   // A signal changes only after the current step, so the steps below read
   // these.
@@ -64,6 +87,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
   let takenSeq = 0;
   let gain = 0;
   let chosen = devicesLoad();
+  let known = outputsLoad();
   let wantsListen = false;
   let wakeLock: WakeLockSentinel | null = null;
   // One change at a time opens or closes the audio.
@@ -74,11 +98,25 @@ export function createUserAudio(fail: (error: unknown) => void) {
     setIsMuted(isOn);
   }
 
-  /** Reads the outputs, which the browser names once the microphone opens. */
-  async function outputsShow(): Promise<void> {
-    setOutputs(await outputsRead().catch(() => []));
+  /** Reads the outputs, if the browser names the outputs now. */
+  async function outputsUpdate(): Promise<void> {
+    const named = await outputsRead().catch(() => []);
+    if (named.length === 0) return;
+    // The browser can list the output in use first, in place of the default.
+    const standard = named.find((one) => one.label === known[0]?.label);
+    known = standard
+      ? [standard, ...named.filter((one) => one !== standard)]
+      : named;
+    setOutputs(known);
+    localStorage.setItem(OUTPUTS_KEY, JSON.stringify(known));
   }
-  navigator.mediaDevices?.addEventListener("devicechange", outputsShow);
+  navigator.mediaDevices?.addEventListener("devicechange", outputsUpdate);
+
+  function chosenSet(next: AudioDevices): void {
+    chosen = next;
+    setDevices(next);
+    localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
+  }
 
   function show(): void {
     setCallId(audio?.callId ?? null);
@@ -123,6 +161,12 @@ export function createUserAudio(fail: (error: unknown) => void) {
       devices: chosen,
       gainDb: gain,
       onLevels: setLevels,
+      onProblem: (error) =>
+        fail(
+          new DaemonError(
+            `the sound plays on the speaker, because ${error instanceof Error ? error.message : error}`,
+          ),
+        ),
       onEnded: () => {
         if (audio !== opened) return;
         void change(close);
@@ -158,7 +202,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
         show();
         setIsChanging(false);
         await screenHold();
-        await outputsShow();
+        await outputsUpdate();
       }
     });
     queue = next;
@@ -179,7 +223,6 @@ export function createUserAudio(fail: (error: unknown) => void) {
     isChanging,
     isTalking,
     isMuted,
-    outputs,
     mode,
     wantsListen: () => wantsListen,
 
@@ -217,25 +260,30 @@ export function createUserAudio(fail: (error: unknown) => void) {
       mute(!isMuted());
     },
 
-    output: () => outputOf(outputs(), devices()),
+    /** The name of the output in use. */
+    outputName: () =>
+      devices().outputLabel || (outputs()[0]?.label ?? "Speaker"),
 
     /** Moves the sound to the next output, such as from the speaker of a phone
-     * to the earpiece. */
+     * to the earpiece. The page remembers the choice for later calls. */
     outputNext(): Promise<void> {
-      const all = outputs();
-      const current = outputOf(all, chosen);
-      const next =
-        all[(all.findIndex((one) => one === current) + 1) % all.length];
-      if (!next) return Promise.resolve();
       return change(async () => {
-        const moved = next.isMicrophone
-          ? { ...chosen, input: next.id }
-          : { ...chosen, output: next.id };
-        if (next.isMicrophone) await audio?.microphoneChange(moved);
-        else await outputChoose(next.id);
-        chosen = moved;
-        setDevices(moved);
-        localStorage.setItem(DEVICES_KEY, JSON.stringify(moved));
+        if (known.length < 2) {
+          await microphoneAllow(audio);
+          await outputsUpdate();
+        }
+        if (known.length < 2) {
+          throw new DaemonError("the browser offers no other speaker");
+        }
+        const index = known.indexOf(outputOf(known, chosen)) + 1;
+        const next = known[index % known.length];
+        const moved = {
+          ...chosen,
+          [next.isMicrophone ? "input" : "output"]: next.id,
+          outputLabel: next === known[0] ? "" : next.label,
+        };
+        await audio?.outputMove(moved);
+        chosenSet(moved);
       });
     },
 
@@ -245,11 +293,16 @@ export function createUserAudio(fail: (error: unknown) => void) {
       setGainDb(gain);
     },
 
-    devicesSet(next: AudioDevices): Promise<void> {
-      chosen = next;
-      setDevices(next);
-      localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
+    devicesSet(wanted: Omit<AudioDevices, "outputLabel">): Promise<void> {
       return change(async () => {
+        await outputsUpdate();
+        const index = known.findIndex(
+          (one) => one.id === (one.isMicrophone ? wanted.input : wanted.output),
+        );
+        chosenSet({
+          ...wanted,
+          outputLabel: index > 0 ? known[index].label : "",
+        });
         const open_ = audio;
         // Another client would become the other person of a `local:` call that
         // the page leaves, so the devices of such a call stay.

@@ -15,7 +15,6 @@ import {
   Square,
   Trash2,
   Undo2,
-  Volume2,
 } from "@lucide/solid";
 import {
   createEffect,
@@ -37,6 +36,7 @@ import {
 import { addressText, statusText, type Tone } from "../lib/words";
 import { Confirm } from "./Dialog";
 import { Keypad } from "./Keypad";
+import { OutputButton } from "./OutputButton";
 
 const TONES: Record<Tone, string> = {
   other: "text-other",
@@ -163,6 +163,7 @@ export function CallView(props: { callId: string; seq?: number }) {
               >
                 Edit and call
               </button>
+              <OutputButton />
             </div>
           </Show>
           <Show when={feed.state() && !isEnded()}>
@@ -509,9 +510,7 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
             {isPaused() ? "Resume agent" : "Pause agent"}
           </button>
         </Show>
-        <Show when={app.audio.callId() === callId()}>
-          <OutputButton />
-        </Show>
+        <OutputButton class="tile" />
         <button
           type="button"
           class={["button tile", { "bg-raised": isKeypadOpen() }]}
@@ -594,26 +593,5 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
         </button>
       </form>
     </>
-  );
-}
-
-/** Moves the sound of a phone between the speaker, the earpiece, and a
- * headset. A computer chooses the speaker with the headphones button. */
-function OutputButton() {
-  const app = useContext(AppContext);
-  const isPhone = matchMedia("(pointer: coarse)").matches;
-  const label = () => app.audio.output()?.label ?? "Sound";
-  return (
-    <Show when={isPhone && app.audio.outputs().length > 1}>
-      <button
-        type="button"
-        class="button tile"
-        aria-label={`Sound plays on ${label()}, change`}
-        onClick={() => app.audio.outputNext()}
-      >
-        <Volume2 size={18} />
-        <span class="max-w-full truncate">{label()}</span>
-      </button>
-    </Show>
   );
 }
