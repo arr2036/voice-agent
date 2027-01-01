@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@theme {
+  --color-page: light-dark(hsl(220 20% 97%), hsl(224 18% 8%));
+  --color-card: light-dark(#fff, hsl(224 16% 12%));
+  --color-raised: light-dark(hsl(220 20% 94%), hsl(224 14% 18%));
+  --color-line: light-dark(hsl(220 15% 87%), hsl(224 12% 24%));
+  --color-ink: light-dark(hsl(224 25% 12%), hsl(220 20% 94%));
+  --color-dim: light-dark(hsl(220 10% 40%), hsl(220 10% 65%));
+  --color-primary: light-dark(hsl(221 83% 48%), hsl(217 91% 66%));
+  --color-on-primary: light-dark(#fff, hsl(224 40% 10%));
+  --color-danger: light-dark(hsl(0 72% 45%), hsl(0 85% 70%));
+  --color-on-danger: light-dark(#fff, hsl(0 60% 10%));
+  --color-good: light-dark(hsl(152 75% 27%), hsl(150 60% 58%));
+  --color-ask: light-dark(hsl(32 90% 34%), hsl(40 90% 64%));
+  --color-ask-soft: light-dark(hsl(42 95% 92%), hsl(38 45% 16%));
+  --color-hold: light-dark(hsl(292 55% 42%), hsl(292 70% 76%));
+  --color-other: light-dark(hsl(195 85% 27%), hsl(190 70% 62%));
+  --color-agent: light-dark(hsl(262 60% 48%), hsl(258 85% 78%));
+  --color-you: light-dark(hsl(152 75% 27%), hsl(150 60% 58%));
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-page text-ink;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  dialog::backdrop {
+    background: rgb(0 0 0 / 45%);
+  }
+}
+
+@layer components {
+  .field {
+    /* Safari on a phone zooms in on a box with smaller text. */
+    @apply w-full rounded-lg border border-line bg-card px-3 py-2 text-base placeholder:text-dim;
+  }
+
+  .button {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-card px-3 text-sm font-medium disabled:cursor-default disabled:opacity-45;
+  }
+
+  @media (hover: hover) {
+    .button:not(:disabled):hover {
+      @apply border-dim;
+    }
+  }
+
+  .button-primary {
+    @apply border-transparent bg-primary text-on-primary;
+  }
+
+  .button-danger {
+    @apply border-transparent bg-danger text-on-danger;
+  }
+
+  .button-quiet {
+    @apply border-transparent bg-transparent;
+  }
+}

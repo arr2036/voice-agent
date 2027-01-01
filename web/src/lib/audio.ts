@@ -1,0 +1,340 @@
+// The microphone and the speaker of the browser on a call, and the player of
+// recordings.
+import { limit, PcmFramer, pcmFrom, peakOf, Resampler } from "./resample";
+import { DaemonError, type Session } from "./session";
+import type { PlayerOptions } from "./worklet";
+import workletUrl from "./worklet.ts?worker&url";
+
+// One frame of a voice is 32 ms at either rate.
+const OTHER_FRAME = 512;
+const AGENT_FRAME = 768;
+const MICROPHONE_RATE = 16000;
+// Each piece of the microphone is one request, so a piece is longer than a
+// frame.
+const PIECE_SAMPLES = 1024;
+// Pieces that wait for the network. A network that stalls for longer loses
+// audio, because late words would reach the other person far too late.
+const PIECES_WAITING_MAX = 12;
+// A phone network delivers audio less evenly than a cable.
+const PREBUFFER_S = 0.13;
+const LIMIT_S = 0.6;
+// A voice louder than about -40 dB mutes the microphone of a user without
+// headphones, until this long after the voice.
+const MUTE_LEVEL = 0.01;
+const MUTE_TAIL_MS = 300;
+
+export interface AudioDevices {
+  input: string;
+  output: string;
+  /** Mutes the microphone while the speaker plays a voice. */
+  isMuteOn: boolean;
+}
+
+export type Levels = [fromLine: number, toLine: number];
+
+interface SinkContext extends AudioContext {
+  setSinkId?: (id: string) => Promise<void>;
+}
+
+let context: SinkContext | undefined;
+let worklet: Promise<void> | undefined;
+
+/** Whether the browser lets a page choose the speaker. */
+export const canChooseSpeaker =
+  typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+
+/** Starts the audio of the page. A browser plays audio only after a tap, so
+ * each button that can lead to audio calls the function at once. */
+export function audioUnlock(): void {
+  context ??= new AudioContext({ latencyHint: "interactive" });
+  worklet ??= context.audioWorklet.addModule(workletUrl);
+  worklet.catch(() => undefined);
+  if (context.state !== "running") context.resume().catch(() => undefined);
+}
+
+async function contextReady(devices: AudioDevices): Promise<SinkContext> {
+  audioUnlock();
+  if (!context) throw new DaemonError("this browser has no audio");
+  await worklet;
+  if (context.setSinkId) {
+    await context.setSinkId(devices.output).catch(() => {
+      throw new DaemonError("the speaker did not open, choose another");
+    });
+  }
+  if (context.state !== "running") {
+    throw new DaemonError("the browser blocks the audio, tap Listen in");
+  }
+  return context;
+}
+
+export interface CallAudioOptions {
+  session: Session;
+  callId: string;
+  /** The user is the other person of a `local:` call. */
+  isCallee: boolean;
+  devices: AudioDevices;
+  gainDb: number;
+  onLevels: (levels: Levels) => void;
+  /** Runs when the daemon ends the audio. */
+  onEnded: () => void;
+}
+
+/** The audio of the user on one call. */
+export class CallAudio {
+  readonly callId: string;
+  readonly isCallee: boolean;
+  private gain = 1;
+  private player?: AudioWorkletNode;
+  private microphone?: { stop: () => void };
+  private microphonePath = "";
+  private piecesSent = 0;
+  private piecesWaiting = 0;
+  private played: Levels = [0, 0];
+  private spoken = 0;
+  private mutedUntil = 0;
+  private isClosed = false;
+
+  constructor(private readonly options: CallAudioOptions) {
+    this.callId = options.callId;
+    this.isCallee = options.isCallee;
+    this.gainSet(options.gainDb);
+  }
+
+  async open(): Promise<void> {
+    const audio = await contextReady(this.options.devices);
+    // Ask for the microphone before the call hears that the user answers.
+    if (this.isCallee) await this.microphoneOpen();
+    const { session, callId } = this.options;
+    const paths = await session.request<
+      Record<"other" | "agent" | "microphone", { path: string }>
+    >("audio.open", { call_id: callId });
+    this.microphonePath = paths.microphone.path;
+    const voices = await Promise.all([
+      session.get(paths.other.path),
+      session.get(paths.agent.path),
+    ]);
+    if (voices.some((voice) => !voice.ok || !voice.body)) {
+      throw new DaemonError("the daemon ended the audio of the call");
+    }
+    const options: PlayerOptions = {
+      prebufferSamples: PREBUFFER_S * audio.sampleRate,
+      limitSamples: LIMIT_S * audio.sampleRate,
+    };
+    this.player = new AudioWorkletNode(audio, "player", {
+      numberOfInputs: 0,
+      processorOptions: options,
+    });
+    this.player.port.onmessage = ({ data }: MessageEvent<Levels>) => {
+      this.played = data;
+      if (Math.max(...data) > MUTE_LEVEL) {
+        this.mutedUntil = performance.now() + MUTE_TAIL_MS;
+      }
+      this.levelsReport();
+    };
+    this.player.connect(audio.destination);
+    void this.voicesPlay(
+      voices.map((voice) => voice.body as ReadableStream<Uint8Array>),
+      audio.sampleRate,
+    );
+  }
+
+  /** Starts to send the microphone to the other person. */
+  async microphoneOpen(): Promise<void> {
+    if (this.microphone) return;
+    const audio = await contextReady(this.options.devices);
+    const { input } = this.options.devices;
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: input ? { exact: input } : undefined,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (error) {
+      const isRefused =
+        error instanceof DOMException && error.name === "NotAllowedError";
+      throw new DaemonError(
+        isRefused
+          ? "the browser may not use the microphone, allow the microphone for this page"
+          : "the microphone did not open, choose another",
+      );
+    }
+    if (this.isClosed) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    const source = audio.createMediaStreamSource(stream);
+    const recorder = new AudioWorkletNode(audio, "recorder", {
+      numberOfOutputs: 0,
+    });
+    const resampler = new Resampler(audio.sampleRate, MICROPHONE_RATE);
+    let piece = new Float32Array(PIECE_SAMPLES);
+    let filled = 0;
+    recorder.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+      for (const sample of resampler.push(data)) {
+        piece[filled++] = sample;
+        if (filled < PIECE_SAMPLES) continue;
+        this.pieceSend(piece);
+        piece = new Float32Array(PIECE_SAMPLES);
+        filled = 0;
+      }
+    };
+    source.connect(recorder);
+    this.microphone = {
+      stop: () => {
+        recorder.port.onmessage = null;
+        source.disconnect();
+        for (const track of stream.getTracks()) track.stop();
+      },
+    };
+  }
+
+  microphoneClose(): void {
+    this.microphone?.stop();
+    this.microphone = undefined;
+    this.spoken = 0;
+  }
+
+  gainSet(gainDb: number): void {
+    this.gain = 10 ** (gainDb / 20);
+  }
+
+  close(): void {
+    this.isClosed = true;
+    this.microphoneClose();
+    this.player?.disconnect();
+  }
+
+  private pieceSend(piece: Float32Array): void {
+    // The daemon numbers the microphone from the start of the audio session.
+    if (!this.microphonePath || this.piecesWaiting >= PIECES_WAITING_MAX) {
+      return;
+    }
+    const isMuted =
+      this.options.devices.isMuteOn && performance.now() < this.mutedUntil;
+    if (isMuted) piece.fill(0);
+    this.spoken = peakOf(piece);
+    this.levelsReport();
+    this.piecesWaiting++;
+    this.options.session
+      .microphoneSend(
+        `${this.microphonePath}/${this.piecesSent++}`,
+        pcmFrom(piece),
+      )
+      .catch(() => undefined)
+      .finally(() => this.piecesWaiting--);
+  }
+
+  private async voicesPlay(
+    [other, agent]: ReadableStream<Uint8Array>[],
+    rate: number,
+  ): Promise<void> {
+    const upOther = new Resampler(16000, rate);
+    const upAgent = new Resampler(24000, rate);
+    const others = framesRead(other, OTHER_FRAME);
+    const agents = framesRead(agent, AGENT_FRAME);
+    // The two resamplers can end a frame a sample apart.
+    let otherRest = new Float32Array(0);
+    let agentRest = new Float32Array(0);
+    try {
+      // The two voices cover the same time, frame by frame.
+      for await (const otherFrame of others) {
+        const { done, value: agentFrame } = await agents.next();
+        if (done) break;
+        otherRest = joined(otherRest, upOther.push(otherFrame));
+        agentRest = joined(agentRest, upAgent.push(agentFrame));
+        const count = Math.min(otherRest.length, agentRest.length);
+        if (count === 0) continue;
+        const samples = new Float32Array(count);
+        for (let index = 0; index < count; index++) {
+          samples[index] = Math.max(
+            -1,
+            Math.min(1, limit(otherRest[index] * this.gain) + agentRest[index]),
+          );
+        }
+        otherRest = otherRest.slice(count);
+        agentRest = agentRest.slice(count);
+        this.player?.port.postMessage(
+          { samples, levels: [peakOf(otherFrame), peakOf(agentFrame)] },
+          [samples.buffer],
+        );
+      }
+    } catch {
+      // The session has ended.
+    }
+    if (!this.isClosed) this.options.onEnded();
+  }
+
+  private levelsReport(): void {
+    const [other, agent] = this.played;
+    if (this.isCallee) this.options.onLevels([this.spoken, agent]);
+    else if (this.microphone) this.options.onLevels([other, this.spoken]);
+    else this.options.onLevels([other, agent]);
+  }
+}
+
+function joined(
+  first: Float32Array,
+  second: Float32Array,
+): Float32Array<ArrayBuffer> {
+  const both = new Float32Array(first.length + second.length);
+  both.set(first);
+  both.set(second, first.length);
+  return both;
+}
+
+async function* framesRead(
+  stream: ReadableStream<Uint8Array>,
+  frameSamples: number,
+): AsyncGenerator<Float32Array> {
+  const framer = new PcmFramer(frameSamples);
+  const reader = stream.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield* framer.push(value);
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+}
+
+/** Plays a recording, and returns once the recording has played, or once
+ * `signal` stops the recording. */
+export async function recordingPlay(
+  recording: ArrayBuffer,
+  devices: AudioDevices,
+  onLevel: (level: number) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const audio = await contextReady(devices);
+  const buffer = await audio.decodeAudioData(recording);
+  if (signal.aborted) return;
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  const meter = audio.createAnalyser();
+  meter.fftSize = 1024;
+  source.connect(meter);
+  meter.connect(audio.destination);
+  const samples = new Float32Array(meter.fftSize);
+  let frame = 0;
+  const measure = () => {
+    meter.getFloatTimeDomainData(samples);
+    onLevel(peakOf(samples));
+    frame = requestAnimationFrame(measure);
+  };
+  await new Promise<void>((resolve) => {
+    source.onended = () => resolve();
+    signal.addEventListener("abort", () => source.stop(), { once: true });
+    source.start();
+    measure();
+  });
+  cancelAnimationFrame(frame);
+  onLevel(0);
+  source.disconnect();
+  meter.disconnect();
+}

@@ -55,6 +55,8 @@ git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--mat
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voice_agent"]
+# The build of the web page, which git ignores.
+artifacts = ["src/voice_agent/webpage/"]
 
 [tool.pylint.design]
 # The call engine and the speech engine hold the state of a live call.
