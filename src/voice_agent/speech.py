@@ -30,7 +30,6 @@ from .turn import SpeechGate
 VAD_FRAME_SAMPLES = HEARING_FRAME_SAMPLES
 
 PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
-WHISPER = "mlx-community/whisper-large-v3-turbo"
 CHATTERBOX = "mlx-community/chatterbox-turbo-4bit"
 ORPHEUS = "mlx-community/orpheus-3b-0.1-ft-4bit"
 # A voice is a speech model and, for a model with named voices, the name.
@@ -140,10 +139,8 @@ def models_source_set(is_update: bool) -> None:
 class SpeechEngine:
     """Loads the models, and runs the models off the event loop."""
 
-    def __init__(self, stt_model: str = PARAKEET,
-                 voice: str = DEFAULT_VOICE, openers: bool = True,
+    def __init__(self, voice: str = DEFAULT_VOICE, openers: bool = True,
                  speaks: bool = True) -> None:
-        self._stt_model = stt_model
         # Without speech, the engine only hears, which is all a check of a
         # recording needs.
         self._speaks = speaks
@@ -261,7 +258,7 @@ class SpeechEngine:
         from mlx_audio.tts.utils import load_model as tts_load
         from mlx_audio.vad.utils import load_model as vad_load
 
-        self._stt = stt_load(self._stt_model)
+        self._stt = stt_load(PARAKEET)
         self._turn = vad_load(SMART_TURN)
         silence = np.zeros(HEARING_RATE, dtype=np.float32)
         self._transcribe(silence)
@@ -314,14 +311,8 @@ class SpeechEngine:
         return np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
     def _transcribe(self, audio: np.ndarray) -> str:
-        if self._stt_model == WHISPER:
-            result = self._stt.generate(audio, language="en", temperature=0.0,
-                                        condition_on_previous_text=False,
-                                        return_timestamps=False)
-        else:
-            import mlx.core as mx  # pylint: disable=import-outside-toplevel
-            result = self._stt.generate(mx.array(audio))
-        return result.text.strip()
+        import mlx.core as mx  # pylint: disable=import-outside-toplevel
+        return self._stt.generate(mx.array(audio)).text.strip()
 
     def _turn_probability(self, audio: np.ndarray) -> float:
         result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)

@@ -26,10 +26,6 @@ class ListLine(AbstractLine):
             yield frame
 
     @property
-    def names(self) -> tuple[str, str]:
-        return ("list", "nowhere")
-
-    @property
     def is_playing(self) -> bool:
         return False
 

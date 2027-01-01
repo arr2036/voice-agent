@@ -347,8 +347,6 @@ class PjsipLineTest(unittest.IsolatedAsyncioTestCase):
     async def test_audio_goes_both_ways(self) -> None:
         async with RtpPeer() as rtp, self._answered(rtp) as (line, _):
             self.assertTrue(line.rings)
-            self.assertEqual(line.names,
-                             ("tel:+18005550199", "SIP via 127.0.0.1"))
             line.write(tone(SPEAKING_RATE // 2, SPEAKING_RATE))
             self.assertTrue(line.is_playing)
             # PJSIP sends silence from the answer until the line connects the

@@ -126,12 +126,6 @@ class AbstractLine(ABC):
 
     @property
     @abstractmethod
-    def names(self) -> tuple[str, str]:
-        """Names of the input and of the output, for display."""
-        raise NotImplementedError()
-
-    @property
-    @abstractmethod
     def is_playing(self) -> bool:
         """Whether speech is queued or playing."""
         raise NotImplementedError()

@@ -60,11 +60,6 @@ class PauseDetector:
         """Whether the current turn has speech."""
         return self._has_speech
 
-    @property
-    def quiet_frames(self) -> int:
-        """Number of quiet frames since the last speech."""
-        return self._quiet_frames
-
     def reset(self) -> None:
         """Start a new turn: wait for speech again."""
         self._has_speech = False

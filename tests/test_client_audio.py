@@ -69,10 +69,6 @@ class OpenLine(AbstractLine):
         return self._spoken_read()
 
     @property
-    def names(self) -> tuple[str, str]:
-        return ("test", "test")
-
-    @property
     def is_playing(self) -> bool:
         return False
 

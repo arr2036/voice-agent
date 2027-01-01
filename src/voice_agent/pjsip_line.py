@@ -184,10 +184,6 @@ class PjsipLine(AbstractLine):
         return self._media.frames()
 
     @property
-    def names(self) -> tuple[str, str]:
-        return (self._to, f"SIP via {self._endpoint.settings.proxy}")
-
-    @property
     def is_playing(self) -> bool:
         return self._media.is_playing
 

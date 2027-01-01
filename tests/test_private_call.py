@@ -91,10 +91,6 @@ class ScriptLine(AbstractLine):
         await self._queue.join()
 
     @property
-    def names(self) -> tuple[str, str]:
-        return ("test", "test")
-
-    @property
     def is_playing(self) -> bool:
         return self._playing > 0
 

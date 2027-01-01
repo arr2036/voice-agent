@@ -128,10 +128,6 @@ class LocalLine(AbstractLine):
         return self._frames_read()
 
     @property
-    def names(self) -> tuple[str, str]:
-        return ("microphone of a client", "speaker of a client")
-
-    @property
     def is_playing(self) -> bool:
         return bool(self._speech)
 
@@ -168,10 +164,6 @@ class SimulatedLine(AbstractLine):
 
     def _frames(self) -> AsyncIterator[np.ndarray]:
         return self._caller.frames()
-
-    @property
-    def names(self) -> tuple[str, str]:
-        return ("simulated caller", "simulated speaker")
 
     async def hang_up_wait(self) -> None:
         """Play every turn of the caller's script, then return."""
