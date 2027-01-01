@@ -9,13 +9,12 @@ import numpy as np
 from textual.widgets import Checkbox, Input
 
 from voice_agent import attach, callheadset, headsetscreen
-from voice_agent.assistprompt import AssistPrompt
 from voice_agent.attach import AttachApp
 from voice_agent.callscreen import CallScreen
 from voice_agent.callselectscreen import CallSelectScreen
 from voice_agent.headsetscreen import HeadsetScreen
 from voice_agent.headsetsettings import HeadsetSettings, headset_settings_load
-from voice_agent.newcall import NewCallScreen
+from voice_agent.transcript import RequestLine
 
 from test_attach import FakeHeadset
 from test_client_audio import LOUD, AbstractCallsTest, OpenLine
@@ -219,99 +218,146 @@ class AttachAudioTest(AbstractCallsTest):
             "mode": "take_over", "reason": "They insist on a person.",
             "needed": []})
 
-    async def _prompt_wait(self, pilot, app) -> AssistPrompt:
-        await self._until(pilot, lambda: app.screen.query(AssistPrompt))
-        return app.screen.query_one(AssistPrompt)
+    async def _request_wait(self, pilot, app) -> RequestLine:
+        """Wait for a request whose buttons show."""
+        await self._until(pilot, lambda: self._open_requests(app.screen))
+        return self._open_requests(app.screen)[-1]
+
+    @staticmethod
+    def _open_requests(screen) -> list[RequestLine]:
+        return [line for line in screen.query(RequestLine)
+                if line.query(".answers")
+                and line.query_one(".answers").display]
+
+    async def _answered_wait(self, pilot, app) -> None:
+        """Wait until no buttons show. The text of the request stays."""
+        await self._until(pilot,
+                          lambda: not self._open_requests(app.screen))
+        self.assertTrue(app.screen.query(RequestLine))
 
     async def test_a_request_asks_and_typing_does_not_answer(self) -> None:
         call_id = await self._start(self.client)
         app = AttachApp(call_id, socket_path=self.socket_path)
         async with app.run_test() as pilot:
             screen = await self._call_screen(pilot, app)
-            await self._until(pilot, lambda: app.screen_stack[1]._client)
+            self.assertFalse(screen.check_action("request_decline", ()))
             box = screen.query_one(Input)
             box.focus()
             await pilot.press("a", "b")
             self._request_take_over()
-            await self._prompt_wait(pilot, app)
-            # The typing goes on, and no typed key answers the prompt.
-            await pilot.press("y", "n", "space", "tab", "shift+tab")
-            self.assertEqual(box.value, "aby" + "n ")
-            self.assertTrue(app.screen.query(AssistPrompt))
+            line = await self._request_wait(pilot, app)
+            self.assertIn("Agent asks you to take over: They insist on a "
+                          "person.", line.text)
+            self.assertIn("ASKS YOU TO TAKE OVER",
+                          str(screen.query_one("#header").content))
+            # The typing goes on, and no typed key answers the request.
+            await pilot.press("y", "n", "space", "enter")
+            action = await self._events_until(self.client, call_id,
+                                              "assist.action")
+            self.assertEqual((action["text"], action["assist_id"]),
+                             ("abyn", None))
+            self.assertTrue(self._open_requests(screen))
             self.assertEqual(FakeHeadset.opened, [])
             self.assertTrue(self._call().start.settings.audio
                             .is_agent_speaking)
             # Ctrl-F declines, and the agent learns why.
             await pilot.press("ctrl+f")
-            action = await self._events_until(self.client, call_id,
-                                              "assist.action")
+            await self._answered_wait(pilot, app)
+            action = [event for event in self._call().events.backlog
+                      if event["type"] == "assist.action"][-1]
             self.assertEqual(action["assist_id"], 1)
             self.assertIn("cannot take over", action["text"])
-            await self._until(pilot,
-                              lambda: not app.screen.query(AssistPrompt))
-            self.assertEqual(box.value, "abyn ")
+            self.assertNotIn("ASKS YOU",
+                             str(screen.query_one("#header").content))
+            self.assertFalse(screen.check_action("request_decline", ()))
 
-    async def test_accepting_on_another_screen_takes_over(self) -> None:
-        call_id = await self._start(self.client)
-        app = AttachApp(socket_path=self.socket_path)
-        async with app.run_test() as pilot:
-            await self._until(pilot, lambda: isinstance(
-                app.screen, CallSelectScreen) and app.screen._client)
-            self._request_take_over()
-            await self._prompt_wait(pilot, app)
-            # The prompt moves to the screen that opens.
-            await pilot.press("ctrl+n")
-            await self._until(pilot, lambda: isinstance(app.screen,
-                                                        NewCallScreen))
-            await self._prompt_wait(pilot, app)
-            await pilot.press("escape")
-            await self._until(pilot, lambda: isinstance(app.screen,
-                                                        CallSelectScreen))
-            await self._prompt_wait(pilot, app)
-            await pilot.press("ctrl+g")
-            await self._until(pilot, lambda: app.audio.mode(call_id)
-                              == "take_over" and app.audio.call_id)
-            await self._call_screen(pilot, app)
-            self.assertFalse(app.screen.query(AssistPrompt))
+    async def test_each_way_to_accept_takes_over(self) -> None:
+        for answer in ("button", "key"):
+            with self.subTest(answer=answer):
+                call_id = await self._start(self.client)
+                app = AttachApp(call_id, socket_path=self.socket_path)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await self._call_screen(pilot, app)
+                    self.registry._calls[call_id]._assist_request({
+                        "mode": "take_over", "reason": "Please.",
+                        "needed": []})
+                    await self._request_wait(pilot, app)
+                    await pilot.pause()
+                    if answer == "button":
+                        await pilot.click("RequestLine .accept")
+                    else:
+                        await pilot.press("ctrl+t")
+                    await self._until(pilot, lambda: app.audio.mode(call_id)
+                                      == "take_over")
+                    await self._answered_wait(pilot, app)
+                    action = [event for event in self.registry._calls[
+                        call_id].events.backlog
+                        if event["type"] == "assist.action"][-1]
+                    self.assertEqual(action["assist_id"], 1)
 
-    async def test_a_click_on_take_over_accepts(self) -> None:
+    async def test_a_click_on_decline_declines(self) -> None:
         call_id = await self._start(self.client)
         app = AttachApp(call_id, socket_path=self.socket_path)
         async with app.run_test(size=(120, 40)) as pilot:
             await self._call_screen(pilot, app)
-            await self._until(pilot, lambda: app.screen_stack[1]._client)
             self._request_take_over()
-            await self._prompt_wait(pilot, app)
+            await self._request_wait(pilot, app)
             await pilot.pause()
-            await pilot.click("#assist-accept")
-            await self._until(pilot, lambda: app.audio.mode(call_id)
-                              == "take_over")
+            await pilot.click("RequestLine .decline")
+            await self._answered_wait(pilot, app)
+            self.assertEqual(app.audio.mode(call_id), "agent")
 
-    async def test_the_prompt_closes_by_itself(self) -> None:
+    async def test_another_screen_notifies_and_the_call_shows_the_request(
+            self) -> None:
+        call_id = await self._start(self.client)
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(notifications=True) as pilot:
+            await self._until(pilot, lambda: isinstance(
+                app.screen, CallSelectScreen) and app.screen._client)
+            self._request_take_over()
+            await self._until(pilot, lambda: app._notifications)
+            notice, = app._notifications
+            self.assertIn(call_id, notice.title)
+            self.assertIn("They insist on a person.", notice.message)
+            # The request still waits when the user opens the call.
+            app.call_open(call_id)
+            await self._call_screen(pilot, app)
+            await self._request_wait(pilot, app)
+
+    async def test_the_buttons_go_once_the_request_is_over(self) -> None:
         call_id = await self._start(self.client)
         app = AttachApp(call_id, socket_path=self.socket_path)
         async with app.run_test() as pilot:
-            await self._call_screen(pilot, app)
-            await self._until(pilot, lambda: app.screen_stack[1]._client)
-            # 1. Another client takes over.
+            screen = await self._call_screen(pilot, app)
+            # 1. A newer request takes the place of an older one.
             self._request_take_over()
-            await self._prompt_wait(pilot, app)
+            self._request_take_over()
+            await self._until(pilot, lambda: len(
+                screen.query(RequestLine)) == 2
+                and len(self._open_requests(screen)) == 1)
+            # 2. Another client takes over.
             await self.client.request("call.assist", call_id=call_id,
                                       audio={"output_mode": "user"})
-            await self._until(pilot,
-                              lambda: not app.screen.query(AssistPrompt))
+            await self._answered_wait(pilot, app)
             await self.client.request("call.assist", call_id=call_id,
                                       audio={"output_mode": "agent"})
-            # 2. The call ends.
+            # 3. Claude asks, and the user declines: nothing to answer.
             claude = await self._connect("claude")
+            await self._until(pilot, lambda: screen._audio["output_mode"]
+                              == "agent")
             await claude.request("call.assist", call_id=call_id,
                                  audio={"output_mode": "user"},
                                  text="Let the user speak.")
-            prompt = await self._prompt_wait(pilot, app)
-            self.assertEqual(prompt.request.by, "claude")
+            line = await self._request_wait(pilot, app)
+            self.assertIn("Claude asks you to take over: Let the user "
+                          "speak.", line.text)
+            await pilot.press("ctrl+f")
+            await self._answered_wait(pilot, app)
+            # 4. The call ends.
+            self._request_take_over()
+            await self._request_wait(pilot, app)
             await self.client.request("call.stop", call_id=call_id)
-            await self._until(pilot,
-                              lambda: not app.screen.query(AssistPrompt))
+            await self._answered_wait(pilot, app)
 
     async def test_a_request_to_listen_joins_by_itself(self) -> None:
         call_id = await self._start(self.client)

@@ -100,8 +100,6 @@ class CallSelectScreen(Screen):
             # already holds changes nothing when applied again.
             await self._page_load()
             await self._fill()
-            for summary in self._summaries.values():
-                self.app.assist_open_show(summary.entry)
             # 2. Each event updates the entry of the call, and a `call`
             # event adds a call that started after the list.
             async for message in messages:

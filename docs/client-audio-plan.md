@@ -64,7 +64,7 @@ The take-over belongs to the connection, and not to the audio session, for two r
 
 `attach` sends the request for the take-over first, and opens the headset second. To listen in, `attach` opens the headset first, so that no other client sees the user listen before the user can hear.
 
-A request from the agent or from Claude for a take-over does not change a mode. The user may be away from the computer, and the other person would then hear silence. `attach` shows a prompt instead of changing a mode. Because the prompt never takes the focus, and the two keys of the prompt do not type a character in a text box, a user who types guidance cannot answer by accident.
+A request from the agent or from Claude for a take-over does not change a mode. The user may be away from the computer, and the other person would then hear silence. `attach` shows the request in the transcript, with a button for each answer, instead of changing a mode. Because the buttons never take the focus, and the two keys do not type a character in a text box, a user who types guidance cannot answer by accident.
 
 ## Recordings
 

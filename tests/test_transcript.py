@@ -7,7 +7,7 @@ from voice_agent.transcript import (FLOOR_DB, METER_WIDTH,
                                     audio_change_text, recorded_by,
                                     audio_text,
                                     elapsed_text, event_text, log_text,
-                                    meter_text)
+                                    meter_text, take_over_is_asked)
 
 
 class LevelMeterTest(unittest.TestCase):
@@ -144,6 +144,19 @@ class AssistTextTest(unittest.TestCase):
 
 class KeysTextTest(unittest.TestCase):
     """A key press takes the colour of the party that pressed the keys."""
+
+    def test_each_request_of_the_agent_has_a_line(self) -> None:
+        for mode, start in (("text", "Agent asks for help: "),
+                            ("listen_in", "Agent asks you to listen in: "),
+                            ("take_over", "Agent asks you to take over: ")):
+            with self.subTest(mode=mode):
+                event = {"type": "assist.request", "assist_id": 1,
+                         "mode": mode, "reason": "They want a name.",
+                         "needed": []}
+                self.assertEqual(event_text(event).plain,
+                                 start + "They want a name.")
+                self.assertEqual(take_over_is_asked(event),
+                                 mode == "take_over")
 
     def test_keys_take_the_colour_of_the_party(self) -> None:
         for by, style in (("agent", "bold magenta"), ("user", "bold green"),

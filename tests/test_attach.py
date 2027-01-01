@@ -149,7 +149,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsInstance(app.screen, CallScreen)
             await self._screen_workers_wait(app.screen)
-            lines = [line.text for line in app.screen.lines]
+            lines = [line.text for line in app.screen._transcript.lines]
             transcript = "\n".join(lines)
             self.assertIn("Them:  Hello?", transcript)
             self.assertIn("Agent: Goodbye.", transcript)
@@ -177,7 +177,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self._screen_workers_wait(app.screen)
             await pilot.pause()
-            transcript = "\n".join(line.text for line in app.screen.lines)
+            transcript = "\n".join(line.text for line in app.screen._transcript.lines)
         self.assertIn("Agent: That's right,", transcript)
         self.assertNotIn("nine four", transcript)
 
@@ -465,8 +465,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await self._screen_wait(pilot, app, CallScreen)
             screen = app.screen
             await self._screen_workers_wait(screen)
-            screen._line_add(line)
-            screen._line_add(missing)
+            screen._transcript.line_add(line)
+            screen._transcript.line_add(missing)
             await pilot.pause()
             # 1. A click plays the recording, shows the stop sign, and moves
             # the meter of the party.
@@ -620,7 +620,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             screen = app.screen
             await self._screen_workers_wait(screen)
             for line in lines:
-                screen._line_add(line)
+                screen._transcript.line_add(line)
             await pilot.pause()
             # 1. The replay plays each recording in order, and leaves out
             # the line whose recording does not exist yet.

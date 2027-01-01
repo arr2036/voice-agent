@@ -40,9 +40,9 @@ the call, once confirmed, Ctrl-D deletes every ended call, once confirmed,
 Ctrl-C stops the selected call, and Ctrl-Q quits. Ctrl-S on the form starts the
 call and opens the call, and Escape goes back to the list.
 
-When the agent or Claude asks the user to take a call over, a prompt shows
-above whichever screen is open. Ctrl-G takes the call over, and Ctrl-F
-declines.
+When the agent or Claude asks the user to take a call over, the transcript of
+the call shows the request with two buttons. Ctrl-T takes the call over, as the
+first button does, and Ctrl-F declines. Any other screen shows a notification.
 
 The headset stays on a call when the user goes back to the list. Quitting
 during a take-over ends the call, because the other person would hear nobody.
@@ -67,7 +67,6 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 from textual.worker import WorkerCancelled, WorkerFailed
 
-from .assistprompt import AssistPrompt, TakeOverRequest
 from .audio import devices_refresh
 from .callscreen import CallScreen
 from .callselectscreen import CallSelectScreen
@@ -80,6 +79,7 @@ from .newcall import start_request
 from .paths import SOCKET_PATH
 from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
                        DaemonAbsentError)
+from .transcript import take_over_is_asked
 from .useraudio import UserAudio
 
 # The most seconds between two presses of Ctrl-C that quit the app.
@@ -143,13 +143,7 @@ class AttachApp(App):
     ENABLE_COMMAND_PALETTE = False
     # A screen key on Ctrl-C, such as the stop key, goes first. Ctrl-C comes
     # here on a screen where Ctrl-C has nothing to stop.
-    BINDINGS = [Binding("ctrl+c", "interrupt", "Quit", show=False),
-                # The answers to a prompt work on every screen, before any
-                # key of the screen.
-                Binding("ctrl+g", "assist_accept", "Take over", show=False,
-                        priority=True),
-                Binding("ctrl+f", "assist_decline", "Decline", show=False,
-                        priority=True)]
+    BINDINGS = [Binding("ctrl+c", "interrupt", "Quit", show=False)]
 
     def __init__(self, call_id: str | None = None,
                  socket_path: Path = SOCKET_PATH,
@@ -164,8 +158,6 @@ class AttachApp(App):
             self._levels_show, self._user_mode_show, self._playback_end)
 
         self.client: ControlClient = None
-        # The requests to take a call over that wait for the user, by call.
-        self._requests: dict[str, TakeOverRequest] = {}
         # Set when attach exits to run again as the newer code on disk.
         self.is_restart = False
         self._interrupted_at = -float("inf")
@@ -188,8 +180,6 @@ class AttachApp(App):
 
     def on_mount(self) -> None:
         """Starts connecting to the daemon."""
-        # A prompt moves to each screen that opens.
-        self.screen_change_signal.subscribe(self, self._prompt_show)
         self.run_worker(self._connect_run(), exclusive=True,
                         group="connection")
 
@@ -239,7 +229,6 @@ class AttachApp(App):
                 except ControlError as error:
                     reason = f"The daemon refused the connection: {error}."
                 self.client = None
-                self._requests.clear()
                 await self._screens_reset(WaitScreen(reason))
                 await watch.changed()
 
@@ -316,44 +305,29 @@ class AttachApp(App):
                 await worker.wait()
 
     def call_event_take(self, call_id: str, event: dict) -> None:
-        """Take an event of any call, on any screen: a request for the user,
-        or the end of a request."""
+        """Take an event of any call, on any screen, such as a request for
+        the user."""
         self.audio.event_take(call_id, event)
         match event["type"]:
-            case "assist.request" if event["mode"] == "take_over":
-                self._request_add(TakeOverRequest(
-                    call_id, "agent", event["assist_id"], event["reason"]))
             case "assist.request" if event["mode"] == "listen_in":
                 self._listen_join(call_id)
-            case "assist.action":
-                self._assist_action_take(call_id, event)
-            case "audio.modify" if event["audio"]["output_mode"] == "user":
-                self._request_remove(call_id)
-            case "call.state" if event["state"] == "ended":
-                self._request_remove(call_id)
+            case "assist.action" if event["by"] == "claude" \
+                    and "user" in (event["audio"] or {}) \
+                    .get("input_mode", "") and not take_over_is_asked(event):
+                self._listen_join(call_id)
+        if take_over_is_asked(event):
+            self._take_over_notify(call_id, event)
 
-    def _assist_action_take(self, call_id: str, event: dict) -> None:
-        request = self._requests.get(call_id)
-        if request is not None and event["assist_id"] is not None \
-                and event["assist_id"] == request.assist_id:
-            # A client has answered the request.
-            self._request_remove(call_id)
-        if event["by"] != "claude" or event["audio"] is None:
+    def _take_over_notify(self, call_id: str, event: dict) -> None:
+        """Say on any other screen that a call asks for the user. The screen
+        of the call shows the request in the transcript."""
+        if isinstance(self.screen, CallScreen) \
+                and self.screen.call_id == call_id:
             return
-        if event["audio"].get("output_mode") == "user":
-            self._request_add(TakeOverRequest(call_id, "claude", None,
-                                              event["text"] or ""))
-        elif "user" in event["audio"].get("input_mode", ""):
-            self._listen_join(call_id)
-
-    def assist_open_show(self, entry: dict) -> None:
-        """Show a request of the agent that waited before attach connected,
-        from a `call.list` entry."""
-        for request in entry["assist_open"]:
-            if request["mode"] == "take_over":
-                self._request_add(TakeOverRequest(
-                    entry["call_id"], "agent", request["assist_id"],
-                    request["reason"]))
+        reason = event.get("reason") or event.get("text") or ""
+        self.notify(f"{reason}\nOpen the call to answer.".lstrip(),
+                    title=f"Call {call_id} asks you to take over",
+                    severity="warning", timeout=30, markup=False)
 
     def _listen_join(self, call_id: str) -> None:
         """Listen in to a call whose agent, or Claude, asks the user to
@@ -363,70 +337,6 @@ class AttachApp(App):
                 and self.audio.mode(call_id) == "agent":
             self.run_worker(self.user_mode_set(call_id, "listen_in"),
                             group="audio")
-
-    def _request_add(self, request: TakeOverRequest) -> None:
-        # The newest request of a call replaces an older one.
-        if self.audio.mode(request.call_id) != "take_over":
-            self._requests[request.call_id] = request
-            self._prompt_show(self.screen)
-
-    def _request_remove(self, call_id: str) -> None:
-        if self._requests.pop(call_id, None) is not None:
-            self._prompt_show(self.screen)
-
-    @property
-    def _request(self) -> TakeOverRequest | None:
-        """The request that the prompt shows: the oldest."""
-        return next(iter(self._requests.values()), None)
-
-    def _prompt_show(self, screen: Screen) -> None:
-        """Show the oldest request on `screen`, and on no other screen."""
-        request = self._request
-        is_shown = False
-        for stacked in self.screen_stack:
-            for prompt in stacked.query(AssistPrompt):
-                if stacked is screen and prompt.request == request:
-                    is_shown = True
-                else:
-                    prompt.remove()
-        if request is not None and not is_shown:
-            screen.mount(AssistPrompt(request))
-
-    def check_action(self, action: str, parameters: tuple) -> bool | None:
-        """Leaves the keys of a prompt to the screen while no prompt
-        shows."""
-        if action in ("assist_accept", "assist_decline"):
-            return self._request is not None
-        return super().check_action(action, parameters)
-
-    async def action_assist_accept(self) -> None:
-        """Takes over the call of the prompt, and opens the call, unless the
-        user is filling in a form."""
-        request = self._request
-        self._request_remove(request.call_id)
-        await self.user_mode_set(request.call_id, "take_over",
-                                 request.assist_id)
-        screen = self.screen
-        if isinstance(screen, CallSelectScreen) or (
-                isinstance(screen, CallScreen)
-                and screen.call_id != request.call_id):
-            self.call_open(request.call_id)
-
-    async def action_assist_decline(self) -> None:
-        """Tells the agent that the user does not take over. A request from
-        Claude has nothing to answer, so the prompt only closes."""
-        request = self._request
-        self._request_remove(request.call_id)
-        if request.assist_id is None:
-            return
-        try:
-            await self.client.request(
-                "call.assist", call_id=request.call_id,
-                assist_id=request.assist_id,
-                text="The user cannot take over the call. Carry on with the "
-                     "call yourself.")
-        except ControlError as error:
-            self.notify(str(error), severity="error")
 
     async def call_redial(self, call: dict) -> None:
         """Starts the call of the `call.started` event again, and opens the

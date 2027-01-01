@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.widgets import Footer, Input, Static
 
 from .events import time_parse
@@ -14,8 +14,9 @@ from .headset import HeadsetError, RecordingPlayer
 from .keypadwidget import Keypad, KeyRoutingScreen
 from .newcall import NewCallScreen
 from .protocol import ControlError
-from .transcript import (TranscriptLine, audio_text, log_text, meter_text,
-                         recorded_by)
+from .transcript import (RequestLine, Transcript, TranscriptLine, audio_text,
+                         log_text, meter_text, recorded_by,
+                         take_over_is_asked)
 
 # The change of the headset gain for each press of Ctrl-U or Ctrl-D.
 GAIN_STEP_DB = 3.0
@@ -53,6 +54,9 @@ class CallScreen(KeyRoutingScreen):
                 priority=True),
         Binding("ctrl+t", "audio('ctrl+t', 'agent')", "Hand back",
                 priority=True),
+        # The key shows only while a request to take over waits. Ctrl-T
+        # accepts the request.
+        Binding("ctrl+f", "request_decline", "Decline", priority=True),
         Binding("ctrl+u", f"gain({GAIN_STEP_DB})", "Louder", priority=True),
         Binding("ctrl+d", f"gain({-GAIN_STEP_DB})", "Quieter", priority=True),
         Binding("ctrl+c", "stop", "Stop the call", priority=True),
@@ -77,6 +81,8 @@ class CallScreen(KeyRoutingScreen):
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
         self._is_on_hold = False
         self._started_at = None
+        # The request to take the call over that waits for the user.
+        self._request_line: RequestLine | None = None
         self._levels = {"from_line": 0.0, "to_line": 0.0, "is_speech": False}
         self._playing: TranscriptLine | None = None
         self._is_replaying = False
@@ -86,7 +92,7 @@ class CallScreen(KeyRoutingScreen):
         """Lays out the call details, the transcript, the meters, and the
         guidance box."""
         yield Static(id="header")
-        yield VerticalScroll(id="transcript")
+        yield Transcript(id="transcript")
         # The keypad sits in the bottom right, beside the meters.
         with Horizontal(id="bottom"):
             yield Static(id="meters")
@@ -111,7 +117,7 @@ class CallScreen(KeyRoutingScreen):
             self._event_show(event)
             if event.get("seq", 0) >= self._replay_end:
                 self._answer_check()
-        self._line_add(TranscriptLine(Text("The stream ended.", "dim")))
+        self._transcript.line_add(TranscriptLine(Text("The stream ended.", "dim")))
 
     def _replay_end_set(self, seq: int) -> None:
         self._replay_end = seq
@@ -187,9 +193,7 @@ class CallScreen(KeyRoutingScreen):
             case "line.interrupted":
                 # Nobody heard the queued pieces, so the transcript drops the
                 # words of the pieces.
-                for line in self.lines:
-                    if line.seq in event["unplayed_said_seq"]:
-                        line.remove()
+                self._transcript.lines_remove(event["unplayed_said_seq"])
         # While the agent has the call, the keypad collects keys for the
         # agent.
         self.query_one(Keypad).is_collecting = \
@@ -200,24 +204,30 @@ class CallScreen(KeyRoutingScreen):
         seconds = (time_parse(event["time"]) - self._started_at) \
             .total_seconds()
         line = log_text(event, seconds, audio_before, is_on_hold)
+        if take_over_is_asked(event) \
+                and self._audio["output_mode"] != "user":
+            request_line = RequestLine(line, event)
+            self._transcript.line_add(request_line)
+            self._request_set(request_line)
+            return
+        if self._request_line is not None \
+                and self._request_line.is_answered_by(event):
+            self._request_set(None)
         if line is not None:
-            self._line_add(TranscriptLine(line, recorded_by(event),
+            self._transcript.line_add(TranscriptLine(line, recorded_by(event),
                                           event.get("seq")))
 
-    def _line_add(self, line: TranscriptLine) -> None:
-        # A reader who has scrolled up keeps the place, and a reader at the
-        # end follows the new lines.
-        transcript = self.query_one("#transcript", VerticalScroll)
-        is_at_end = transcript.scroll_y >= transcript.max_scroll_y
-        transcript.mount(line)
-        if is_at_end:
-            transcript.call_after_refresh(transcript.scroll_end,
-                                          animate=False)
+    def _request_set(self, line: RequestLine | None) -> None:
+        # A newer request replaces an older one.
+        if self._request_line is not None:
+            self._request_line.close()
+        self._request_line = line
+        self._header_show()
+        self.refresh_bindings()
 
     @property
-    def lines(self) -> list[TranscriptLine]:
-        """The lines of the transcript, oldest first."""
-        return list(self.query(TranscriptLine))
+    def _transcript(self) -> Transcript:
+        return self.query_one(Transcript)
 
     def playback_toggle(self, line: TranscriptLine) -> None:
         """Plays the recording of `line`, or stops the recording when
@@ -257,7 +267,7 @@ class CallScreen(KeyRoutingScreen):
             async with self._player_open() as player:
                 # A line whose recording does not exist yet, such as the
                 # piece that plays on the call now, is left out.
-                for line in self.lines:
+                for line in self._transcript.lines:
                     if line.recorded is not None:
                         await self._play(player, line)
         finally:
@@ -322,8 +332,10 @@ class CallScreen(KeyRoutingScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         """Leaves out the keys that steer the call once the call has ended,
         and an audio key that would not change the modes."""
-        if action in ("stop", "pause", "audio", "gain") \
-                and self._state == "ended":
+        is_ended = self._state == "ended"
+        if (action in ("stop", "pause", "audio", "gain") and is_ended) \
+                or (action == "request_decline"
+                    and self._request_line is None):
             return False
         match action:
             case "gain":
@@ -363,6 +375,9 @@ class CallScreen(KeyRoutingScreen):
              "bold red"),
             ("  ON HOLD" if self._state == "listening.hold" else "",
              "bold magenta"),
+            # The buttons of the request scroll away as the call goes on.
+            ("  ASKS YOU TO TAKE OVER" if self._request_line else "",
+             "bold yellow"),
             f"  to {self._details.get('to', '?')}  ",
             (audio_text(self._audio, self.app.audio.gain_db
                         if self.app.audio.call_id == self.call_id
@@ -408,7 +423,22 @@ class CallScreen(KeyRoutingScreen):
 
         `_key` names the key of the binding, for `check_action`.
         """
-        await self.app.user_mode_set(self.call_id, target)
+        # A take-over answers the request that waits, if any.
+        assist_id = self._request_line.assist_id \
+            if self._request_line and target == "take_over" else None
+        await self.app.user_mode_set(self.call_id, target, assist_id)
+
+    async def action_request_decline(self) -> None:
+        """Tells the agent that the user does not take over. A request from
+        Claude takes no answer, so only the buttons go."""
+        assist_id = self._request_line.assist_id
+        if assist_id is None:
+            self._request_set(None)
+            return
+        await self._request(
+            "call.assist", assist_id=assist_id,
+            text="The user cannot take over the call. Carry on with the "
+                 "call yourself.")
 
     def action_gain(self, step_db: float) -> None:
         """Raises or lowers the headset gain on the voice of the other person

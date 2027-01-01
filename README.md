@@ -145,7 +145,7 @@ If the headset does not open when you take over, the agent still stops. You can 
 
 **If you quit `attach`, or `attach` loses the connection to the daemon, while you have taken a call over, the daemon ends the call.** Without you on the call, the other person would not hear anybody.
 
-When the agent or Claude asks you to take a call over, `attach` shows a prompt with the reason at the top of the screen. Press Ctrl-G to take the call over, or Ctrl-F to decline. The agent continues to run the call until you answer, and `attach` does not open the microphone before you accept.
+When the agent or Claude asks you to take a call over, the transcript of the call shows the request with the reason and two buttons. Click a button, or press Ctrl-T to take the call over or Ctrl-F to decline. On any other screen, `attach` shows a notification, and the request waits in the transcript. The agent continues to run the call until you answer, and `attach` does not open the microphone before you accept.
 
 ## Use the agent from Claude Code
 

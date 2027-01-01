@@ -11,8 +11,8 @@ import math
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal
-from textual.widgets import Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import Button, Static
 
 # The meters span FLOOR_DB to 0 dB full scale. Speech close to a microphone
 # peaks around -20 dB to -6 dB.
@@ -139,6 +139,33 @@ def audio_change_text(before: dict | None, after: dict) -> str:
     return _AUDIO_CHANGES[(old, new)]
 
 
+# The start of the line of each request of the agent, by the mode.
+_ASKS = {"text": "Agent asks for help: ",
+         "listen_in": "Agent asks you to listen in: ",
+         "take_over": "Agent asks you to take over: "}
+
+
+def take_over_is_asked(event: dict) -> bool:
+    """Return whether the agent or Claude asks the user, in the event, to
+    take the call over."""
+    match event["type"]:
+        case "assist.request":
+            return event["mode"] == "take_over"
+        case "assist.action":
+            return event["by"] == "claude" \
+                and (event["audio"] or {}).get("output_mode") == "user"
+    return False
+
+
+def _ask_text(event: dict) -> str:
+    """Return the line of a request of the agent, or of a request of Claude
+    to take over."""
+    if event["type"] == "assist.request":
+        return _ASKS[event["mode"]] + event["reason"]
+    return "Claude asks you to take over: " \
+        + (event["text"] or "no reason given")
+
+
 def event_text(event: dict, audio_before: dict | None = None,
                is_on_hold: bool = False) -> Text | None:
     """Return the log line for an event, or None for an event not shown.
@@ -175,6 +202,10 @@ def event_text(event: dict, audio_before: dict | None = None,
         case "call.state" if is_on_hold \
                 and event["state"] in ("listening.speech", "ended"):
             line = Text("Off hold", "bold magenta")
+        case "assist.request" | "assist.action" \
+                if event["type"] == "assist.request" \
+                or take_over_is_asked(event):
+            line = Text(_ask_text(event), "bold yellow")
         case "assist.action":
             # An assist without guidance changes settings, so the line names
             # what changed.
@@ -268,3 +299,83 @@ class TranscriptLine(Horizontal):
         """Plays the recording of the line, or stops the recording."""
         if self.recorded is not None:
             self.screen.playback_toggle(self)
+
+
+class RequestLine(TranscriptLine):
+    """The line of a request to take the call over, with a button for each
+    answer until the request has an answer.
+
+    The buttons never take the focus, so the text that the user types goes
+    where the text went before.
+    """
+
+    DEFAULT_CSS = """
+    RequestLine { layout: vertical; }
+    RequestLine .answers { height: auto; margin: 0 0 0 10; }
+    RequestLine .answers Button { margin-right: 2; }
+    RequestLine.-answered .answers { display: none; }
+    """
+
+    def __init__(self, text: Text, event: dict) -> None:
+        # The assist request that the answer goes to, or None for a request
+        # from Claude, which takes no answer.
+        self.assist_id: int | None = event["assist_id"]
+        super().__init__(text, seq=event["seq"])
+
+    def compose(self) -> ComposeResult:
+        """Lays out the text, with the buttons below the text."""
+        yield Static(self._text, classes="text")
+        with Horizontal(classes="answers"):
+            for label, name, variant, action in (
+                    ("Take over ^T", "accept", "success",
+                     "screen.audio('ctrl+t', 'take_over')"),
+                    ("Decline ^F", "decline", "error",
+                     "screen.request_decline")):
+                button = Button(label, variant, classes=name, compact=True,
+                                action=action)
+                button.can_focus = False
+                yield button
+
+    def is_answered_by(self, event: dict) -> bool:
+        """Return whether the event ends the request: an answer from any
+        client, a take-over, or the end of the call."""
+        match event["type"]:
+            case "assist.action":
+                return self.assist_id is not None \
+                    and event["assist_id"] == self.assist_id
+            case "audio.modify":
+                return event["audio"]["output_mode"] == "user"
+            case "call.state":
+                return event["state"] == "ended"
+        return False
+
+    def close(self) -> None:
+        """Hides the buttons, and keeps the text."""
+        # The events of a call that opens can answer the request before the
+        # line has its buttons, and a class also hides buttons that come
+        # later.
+        self.add_class("-answered")
+
+
+class Transcript(VerticalScroll):
+    """The lines of a call, oldest first."""
+
+    @property
+    def lines(self) -> list[TranscriptLine]:
+        """The lines, oldest first."""
+        return list(self.query(TranscriptLine))
+
+    def line_add(self, line: TranscriptLine) -> None:
+        """Adds a line at the end."""
+        # A reader who has scrolled up keeps the place, and a reader at the
+        # end follows the new lines.
+        is_at_end = self.scroll_y >= self.max_scroll_y
+        self.mount(line)
+        if is_at_end:
+            self.call_after_refresh(self.scroll_end, animate=False)
+
+    def lines_remove(self, seqs: list[int]) -> None:
+        """Removes the lines of the events `seqs`."""
+        for line in self.lines:
+            if line.seq in seqs:
+                line.remove()
