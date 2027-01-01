@@ -163,20 +163,46 @@ class CallerLine:
         if event["type"] == "call.state":
             self._state = event["state"]
 
-    async def _state_wait(self, state: str) -> bool:
-        """Wait for a state, or for any state that starts with `state`, such
-        as `listening.speech` for `listening`. Return false if the call ends
-        first."""
+    async def _event_read(self) -> dict:
+        event = await self._states.get()
+        self._state_note(event)
+        return event
+
+    async def _reply_start_wait(self) -> bool:
+        """Wait until the agent speaks, or until the user, who has taken the
+        call over, has said something. Return false if the call ends first."""
         async with asyncio.timeout(REPLY_TIMEOUT_S):
-            while not self._state.startswith((state, "ended")):
-                self._state_note(await self._states.get())
-        return self._state.startswith(state)
+            while self._state not in ("speaking", "ended"):
+                if self._is_user_turn(await self._event_read()):
+                    break
+        return self._state != "ended"
+
+    async def _reply_wait(self) -> bool:
+        """Wait for the whole reply of the agent, or for a turn of the user.
+        Return false if the call ends first."""
+        has_spoken = self._state == "speaking"
+        async with asyncio.timeout(REPLY_TIMEOUT_S):
+            while self._state != "ended":
+                if self._is_user_turn(await self._event_read()):
+                    return True
+                if self._state == "speaking":
+                    has_spoken = True
+                elif self._state == "listening.user":
+                    # A take-over cuts the agent off, and the user replies.
+                    has_spoken = False
+                elif has_spoken and self._state.startswith("listening"):
+                    return True
+        return False
+
+    @staticmethod
+    def _is_user_turn(event: dict) -> bool:
+        return event["type"] == "line.said" and event["by"] == "user"
 
     async def _turn_play(self, turn: CallerTurn) -> bool:
         """Say one turn, and any interruption of the turn. Return true once
-        the agent has replied and listens again, or false if the call ends
-        first. Raise `TimeoutError` when the agent does not start or finish a
-        reply within `REPLY_TIMEOUT_S`."""
+        the agent, or the user after a take-over, has replied. Return false if
+        the call ends first. Raise `TimeoutError` when nobody starts or
+        finishes a reply within `REPLY_TIMEOUT_S`."""
         # The voice model renders the interruption before the caller says the
         # turn, because the reply to the turn could end during the rendering.
         audio = await self._turn_audio(turn)
@@ -184,12 +210,11 @@ class CallerLine:
             if turn.interruption else None
         await self._say(audio)
         if interruption is not None:
-            if not await self._state_wait("speaking"):
+            if not await self._reply_start_wait():
                 return False
             await _delay(INTERRUPT_AFTER_S)
             await self._say(interruption)
-        return await self._state_wait("speaking") \
-            and await self._state_wait("listening")
+        return await self._reply_wait()
 
     async def play(self, script: tuple[CallerTurn, ...] = SCRIPT) -> None:
         """Play every turn of the script, then return."""
@@ -201,7 +226,7 @@ class CallerLine:
             except TimeoutError:
                 self._events.publish(
                     "call.error", code="simulated.no_reply",
-                    reason=f"Moving to the next turn, the agent did not reply "
-                         f"within {REPLY_TIMEOUT_S} s")
+                    reason="Moving to the next turn, nobody replied within "
+                           f"{REPLY_TIMEOUT_S} s")
             await _delay(TURN_GAP_S)
         self._events.unsubscribe(self._states)

@@ -89,6 +89,32 @@ class CallerLineTest(unittest.IsolatedAsyncioTestCase):
             await play
         self.assertEqual(self._errors(), [])
 
+    async def test_answers_a_user_who_has_taken_over(self) -> None:
+        script = (CallerTurn("Which number?"), CallerTurn("Thanks."),
+                  CallerTurn("Bye."))
+        play = asyncio.create_task(self.caller.play(script))
+        async with asyncio.timeout(5):
+            await self.heard.get()
+            # 1. The user cuts the agent off. The caller waits for the user.
+            self._state("speaking")
+            self._state("listening.user")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(self.heard.get(), 0.4)
+            self.events.publish("line.said", by="user", text="One hundred.",
+                                audio_path=None)
+            await self.heard.get()
+            # 2. The agent gets the call back, and the caller waits for the
+            # agent again.
+            self._state("listening.speech")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(self.heard.get(), 0.4)
+            self._state("speaking")
+            self._state("listening.speech")
+            await self.heard.get()
+            self._state("ended")
+            await play
+        self.assertEqual(self._errors(), [])
+
     async def test_moves_on_when_the_agent_does_not_reply(self) -> None:
         with mock.patch.object(simulate, "REPLY_TIMEOUT_S", 0.1):
             await self.caller.play((CallerTurn("Hello?"),))
