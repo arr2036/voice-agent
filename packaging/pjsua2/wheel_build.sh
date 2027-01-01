@@ -7,9 +7,10 @@
 # and every codec except G.711), so that the wheel links only to libraries that
 # macOS provides.
 #
-# Usage: wheel_build.sh <source folder> <wheel folder>
+# Usage: wheel_build.sh <source folder> <output folder>
 #   <source folder>: a new folder, for the source of PJSIP
-#   <wheel folder>: the folder that receives the wheel
+#   <output folder>: the folder that receives the wheel, and the source that
+#     the GNU General Public License asks for beside the wheel
 #
 # Needs git, swig, the Xcode command line tools, and a `python3` in PATH that
 # has the setuptools and wheel packages. The wheel works only with the Python
@@ -26,7 +27,7 @@ commit=bd4a7189d83d94237b6f42f3b8274664dbe6ff94
 packaging=$(cd "$(dirname "$0")" && pwd)
 source=$1
 mkdir -p "$2"
-wheels=$(cd "$2" && pwd)
+output=$(cd "$2" && pwd)
 
 # mlx needs macOS 14, so no older macOS can run voice-agent.
 export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -40,7 +41,11 @@ git init --quiet "$source"
 cd "$source"
 git fetch --quiet --depth 1 https://github.com/pjsip/pjproject.git "$commit"
 git checkout --quiet FETCH_HEAD
-git apply "$packaging/stun-magic-cookie.patch"
+# The source as published, before the patches.
+git archive --prefix=pjproject-2.18/ --output="$output/pjproject-2.18.tar.gz" \
+    FETCH_HEAD
+cp COPYING "$packaging"/* "$output/"
+git apply "$packaging"/*.patch
 cp "$packaging/config_site.h" pjlib/include/pj/config_site.h
 
 ./configure --disable-video --disable-sound --disable-ssl --disable-upnp \
@@ -63,4 +68,4 @@ then
          "of macOS. Disable the library in the configure command" >&2
     exit 1
 fi
-cp "$wheel" "$wheels/"
+cp "$wheel" "$output/"

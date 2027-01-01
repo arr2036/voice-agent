@@ -1,5 +1,5 @@
 # Build the wheel of pjsua2, the Python bindings of PJSIP, and attach the
-# wheel to a release.
+# wheel and the source of the wheel to a release.
 #
 # pyproject.toml names the wheel by the URL of the release, and uv.lock holds
 # the hash of the wheel. Because a new build changes the hash, the workflow
@@ -15,7 +15,7 @@ on:
 
 env:
   PJSIP_VERSION: "2.18"
-  WHEEL_BUILD: "1"
+  WHEEL_BUILD: "2"
 
 jobs:
   wheel:
@@ -47,7 +47,9 @@ jobs:
       - name: Build the wheel
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          uv run --no-project --with setuptools --with wheel \
+          # A Python from Homebrew gives a wheel for the macOS version of the
+          # runner only. The Python that uv manages gives a wheel for macOS 14.
+          uv run --managed-python --no-project --with setuptools --with wheel \
             packaging/pjsua2/wheel_build.sh "$RUNNER_TEMP/pjproject" dist
 
       - name: Import the wheel
@@ -55,7 +57,7 @@ jobs:
           uv run --no-project --with dist/*.whl \
             python -c "import pjsua2; print(pjsua2.Endpoint().libVersion().full)"
 
-      - name: Attach the wheel to a release
+      - name: Attach the wheel and the source to a release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: pjsua2-${{ env.PJSIP_VERSION }}-${{ env.WHEEL_BUILD }}
@@ -70,11 +72,10 @@ jobs:
           voice-agent installs the wheel as a dependency.
 
           PJSIP is free software under the GNU General Public License, version
-          2 or later. The source is the tag $PJSIP_VERSION of
-          https://github.com/pjsip/pjproject, with the patch, the settings, and
-          the build script in
-          https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/packaging/pjsua2
+          2 or later, in the file COPYING. This release holds the complete
+          source of the wheel: PJSIP $PJSIP_VERSION as published, the patches,
+          config_site.h, and the build script wheel_build.sh.
           EOF
-          gh release create "$TAG" dist/*.whl --target "$GITHUB_SHA" \
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
             --title "pjsua2 $PJSIP_VERSION wheel, build $WHEEL_BUILD" \
             --notes-file notes.md --latest=false

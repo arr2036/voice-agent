@@ -1,0 +1,37 @@
+Send every request of a call to the proxy of the account.
+
+pjsua sends the INVITE along the route set of the account. Without the patch,
+the route set of the answer replaces the route set of the account, and PJSIP
+sends the ACK and the BYE to the address in the Record-Route or Contact header
+of the answer. That address can be unreachable from this computer. The patch
+keeps a route that has the parameter "hide" in front of the route set of the
+answer. PJSIP never writes such a route in a request.
+
+--- a/pjsip/src/pjsip/sip_dialog.c
++++ b/pjsip/src/pjsip/sip_dialog.c
+@@ -2187,8 +2187,24 @@
+     if (msg->line.status.code >= 300)
+         return;
+ 
+-    /* Reset route set */
++    /* Reset route set, except a hidden route. A hidden route names the next
++     * hop, and is no part of the route set that the response describes.
++     */
++    hdr = (const pjsip_hdr*)dlg->route_set.next;
+     pj_list_init(&dlg->route_set);
++    if (hdr != (const pjsip_hdr*)&dlg->route_set &&
++        PJSIP_URI_SCHEME_IS_SIP(((const pjsip_route_hdr*)hdr)->name_addr.uri))
++    {
++        const pj_str_t st_hide = {"hide", 4};
++        pjsip_route_hdr *first = (pjsip_route_hdr*)hdr;
++        pjsip_sip_uri *uri = (pjsip_sip_uri*)
++                             pjsip_uri_get_uri(first->name_addr.uri);
++
++        if (pjsip_param_find(&uri->other_param, &st_hide)) {
++            pj_list_init(first);
++            pj_list_push_back(&dlg->route_set, first);
++        }
++    }
+ 
+     /* Update route set */
+     end_hdr = &msg->hdr;
