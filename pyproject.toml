@@ -34,6 +34,11 @@ build-backend = "hatchling.build"
 source = "vcs"
 fallback-version = "0.1.0"
 
+# Only a tag such as 'v1.2.0' names a version of voice-agent. The tags of the
+# pjsua2 wheels, such as 'pjsua2-2.18-1', do not.
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v*"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/voice_agent"]
 
