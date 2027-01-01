@@ -135,7 +135,7 @@ function Toasts() {
   const app = useContext(AppContext);
   return (
     <div
-      class="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-col items-center gap-2 p-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
+      class="top-[calc(env(safe-area-inset-top)+4rem)] pointer-events-none fixed inset-x-0 z-20 flex flex-col items-center gap-2 p-3"
       aria-live="polite"
     >
       <For each={app.toasts()}>
