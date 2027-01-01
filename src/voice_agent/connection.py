@@ -1,15 +1,13 @@
 """One client on the control socket of the daemon, speaking JSON-RPC 2.0.
 
 `openrpc/requests.json` describes the methods that a client calls, and
-`openrpc/events.json` the notifications that the daemon sends. Each message
-is one JSON object on one line. The connection reads one request per line
-and handles each request in a task of its own. Every message out goes
-through one outbox queue and one writer task, so that two messages never
-interleave on the socket.
+`openrpc/events.json` the notifications that the daemon sends. The client
+opens one HTTP/2 stream with `POST /rpc`, and both sides write the messages
+on that stream, each message one JSON object on one line. The connection
+reads one request per line and handles each request in a task of its own.
 """
 
 import asyncio
-import contextlib
 import functools
 import json
 import logging
@@ -17,7 +15,8 @@ import math
 from importlib.metadata import version
 
 from .events import time_now
-from .protocol import PROTOCOL_VERSION
+from .http2 import Http2Connection, Http2Error, Http2Stream
+from .protocol import PROTOCOL_VERSION, RPC_PATH
 from .settings import ErrorCode, RequestError
 from .validation import document, params_check
 
@@ -230,11 +229,11 @@ class ClientConnection:
     def __init__(self, registry, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter) -> None:
         self._registry = registry
-        self._reader = reader
-        self._writer = writer
+        self._http = Http2Connection(reader, writer, self._stream_open)
 
+        # The stream that carries the JSON-RPC messages.
+        self._rpc: Http2Stream | None = None
         self._party: str | None = None
-        self._outbox: asyncio.Queue = asyncio.Queue()
         # The task that sends the events of each followed call.
         self._subscriptions: dict[str, asyncio.Task] = {}
         # Follows every call, and adds a subscription for each call. A
@@ -254,30 +253,42 @@ class ClientConnection:
 
     async def run(self) -> None:
         """Serve the client until the client disconnects."""
-        writer_task = asyncio.create_task(self._write_run())
         try:
-            async for line in self._reader:
-                self._request_handle(line)
-        except (ConnectionError, asyncio.IncompleteReadError):
+            await self._http.run()
+        except Http2Error as error:
+            LOG.warning("Closing a connection, %s", error)
+        except ConnectionError:
             pass
         finally:
             if self._all_calls is not None:
                 self._all_calls.cancel()
             for task in list(self._subscriptions.values()) + list(self._tasks):
                 task.cancel()
-            writer_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, ConnectionError):
-                await writer_task
-            self._writer.close()
 
-    async def _write_run(self) -> None:
-        while True:
-            message = await self._outbox.get()
-            self._writer.write(json.dumps(message).encode() + b"\n")
-            await self._writer.drain()
+    def _stream_open(self, stream: Http2Stream) -> None:
+        """Serve one HTTP/2 request of the client."""
+        request = (stream.headers[":method"], stream.headers[":path"])
+        if request == ("POST", RPC_PATH) and self._rpc is None:
+            self._rpc = stream
+            stream.respond(200, "application/x-ndjson")
+            self._task_start(self._rpc_run())
+        else:
+            stream.respond(404, is_ended=True)
+
+    def _task_start(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _rpc_run(self) -> None:
+        async for line in self._rpc.lines():
+            self._request_handle(line)
+        # A client that ends the stream has left.
+        self._http.close()
 
     def _send(self, message: dict) -> None:
-        self._outbox.put_nowait({"jsonrpc": "2.0", **message})
+        self._rpc.write(json.dumps({"jsonrpc": "2.0", **message}).encode()
+                        + b"\n")
 
     def _error(self, request_id: int | None, code: ErrorCode,
                message: str) -> None:
@@ -317,10 +328,8 @@ class ClientConnection:
         except RequestError as error:
             self._error(request_id, error.code, str(error))
             return
-        task = asyncio.create_task(
+        self._task_start(
             self._handle(self._handlers[method], request_id, params))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
 
     async def _handle(self, handler, request_id: int, params: dict) -> None:
         try:
@@ -428,7 +437,7 @@ class ClientConnection:
                                "this connection",
                                ErrorCode.ALREADY_SUBSCRIBED)
         # The task that sends the events starts after the handler returns,
-        # so the reply goes into the outbox before the first event.
+        # so the reply goes out before the first event.
         if call is None or call.is_ended:
             # The call has ended: the call log replays, and
             # `subscription.ended` follows once the call has closed.
@@ -506,8 +515,7 @@ class ClientConnection:
     def _levels_send(self, call_id: str, event: dict) -> None:
         # A connection that falls behind loses meter readings, never logged
         # events, so that a stalled client cannot grow the daemon's memory.
-        if self._writer.transport.get_write_buffer_size() \
-                > _LEVELS_BACKLOG_BYTES:
+        if self._rpc.unsent_bytes > _LEVELS_BACKLOG_BYTES:
             return
         self._notify(call_id, event)
 
@@ -560,7 +568,7 @@ class ClientConnection:
         for task in tasks:
             task.cancel()
         # Each forwarder sends `subscription.ended` as the forwarder stops,
-        # which puts the notification in the outbox before this reply.
+        # which sends the notification before this reply.
         await asyncio.gather(*tasks, return_exceptions=True)
         return {}
 

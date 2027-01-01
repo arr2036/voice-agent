@@ -7,6 +7,7 @@ and the errors of every method.
 """
 
 import asyncio
+import contextlib
 import functools
 import json
 import shutil
@@ -18,7 +19,8 @@ from voice_agent.call import CallResources
 from voice_agent.connection import ClientConnection, _Levels
 from voice_agent.daemon import CallRegistry
 from voice_agent.events import EventBus
-from voice_agent.protocol import (PROTOCOL_VERSION, ControlClient,
+from voice_agent.http2 import Http2Connection, Http2Stream
+from voice_agent.protocol import (PROTOCOL_VERSION, RPC_PATH, ControlClient,
                                  ControlError)
 
 ENDED_CALL_ID = "20261229T014508Z"
@@ -115,29 +117,49 @@ class RawConnection:
     """A connection that sends requests and reads every message in order,
     without the client's routing."""
 
-    def __init__(self, reader: asyncio.StreamReader,
-                 writer: asyncio.StreamWriter) -> None:
-        self._reader = reader
-        self._writer = writer
+    def __init__(self, http: Http2Connection) -> None:
+        self.http = http
+        self._rpc = http.request("POST", RPC_PATH)
+        self._lines = self._rpc.lines()
+        self._task = asyncio.create_task(self._run())
+        self._reading: asyncio.Future | None = None
         self._request_ids = 0
+
+    @classmethod
+    async def open(cls, socket_path: Path) -> "RawConnection":
+        """Connect to the daemon."""
+        return cls(Http2Connection(
+            *await asyncio.open_unix_connection(socket_path)))
+
+    async def _run(self) -> None:
+        with contextlib.suppress(ConnectionError):
+            await self.http.run()
+
+    def write(self, line: bytes) -> None:
+        """Write one line, whatever the line holds."""
+        self._rpc.write(line + b"\n")
 
     async def send(self, method: str, **params) -> int:
         """Send one request, and return the id of the request."""
         self._request_ids += 1
-        self._writer.write(json.dumps({"jsonrpc": "2.0",
-                                       "id": self._request_ids,
-                                       "method": method, "params": params})
-                           .encode() + b"\n")
-        await self._writer.drain()
+        self.write(json.dumps({"jsonrpc": "2.0", "id": self._request_ids,
+                               "method": method, "params": params}).encode())
         return self._request_ids
 
     async def read(self) -> dict:
         """Read the next message."""
-        return json.loads(await asyncio.wait_for(self._reader.readline(), 5))
+        # The shield keeps the line for the next read when a read times out.
+        if self._reading is None:
+            self._reading = asyncio.ensure_future(anext(self._lines))
+        line = await asyncio.wait_for(asyncio.shield(self._reading), 5)
+        self._reading = None
+        return json.loads(line)
 
     def close(self) -> None:
         """Close the connection."""
-        self._writer.close()
+        if self._reading is not None:
+            self._reading.cancel()
+        self.http.close()
 
 
 async def _serve(registry: CallRegistry, reader: asyncio.StreamReader,
@@ -183,8 +205,7 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
         return ControlClient(party, self.socket_path)
 
     async def _connect(self) -> RawConnection:
-        connection = RawConnection(
-            *await asyncio.open_unix_connection(self.socket_path))
+        connection = await RawConnection.open(self.socket_path)
         await connection.send("ping", client="user")
         self.assertIn("result", await connection.read())
         return connection
@@ -452,19 +473,18 @@ class DaemonTest(unittest.IsolatedAsyncioTestCase):
     async def _raw(self, *requests, count: int | None = None) -> list[dict]:
         """Send requests without the client's ping, and return `count`
         replies, one for each request by default."""
-        reader, writer = await asyncio.open_unix_connection(self.socket_path)
+        connection = await RawConnection.open(self.socket_path)
         # A reply that never comes must still close the connection, or the
         # server waits for the connection when the test tears down.
         try:
             for request in requests:
-                writer.write((request if isinstance(request, bytes)
-                              else json.dumps(request).encode()) + b"\n")
-            await writer.drain()
-            return [json.loads(await asyncio.wait_for(reader.readline(), 5))
+                connection.write(request if isinstance(request, bytes)
+                                 else json.dumps(request).encode())
+            return [await connection.read()
                     for _ in range(len(requests) if count is None
                                    else count)]
         finally:
-            writer.close()
+            connection.close()
 
     @staticmethod
     def _request(request_id, method: str, **params) -> dict:
@@ -704,12 +724,22 @@ class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
         await self._server.wait_closed()
         self._folder.cleanup()
 
-    @staticmethod
-    async def _serve(reader: asyncio.StreamReader,
+    async def _serve(self, reader: asyncio.StreamReader,
                      writer: asyncio.StreamWriter) -> None:
+        tasks = []
+
+        def request_open(stream: Http2Stream) -> None:
+            stream.respond(200)
+            tasks.append(asyncio.create_task(self._answer(stream)))
+
+        await Http2Connection(reader, writer, request_open).run()
+        await asyncio.gather(*tasks)
+
+    @staticmethod
+    async def _answer(stream: Http2Stream) -> None:
         # The ping gets a good result. call.subscribe gets a bad
         # notification and a good one, then a result without seq_pos.
-        async for line in reader:
+        async for line in stream.lines():
             request = json.loads(line)
             replies = []
             match request["method"]:
@@ -728,10 +758,8 @@ class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
             for reply in replies:
                 if "result" in reply:
                     reply["id"] = request["id"]
-                writer.write(json.dumps({"jsonrpc": "2.0", **reply}).encode()
+                stream.write(json.dumps({"jsonrpc": "2.0", **reply}).encode()
                              + b"\n")
-            await writer.drain()
-        writer.close()
 
     async def test_a_bad_result_fails_and_a_bad_event_is_dropped(
             self) -> None:
@@ -779,3 +807,32 @@ class LevelsTest(unittest.IsolatedAsyncioTestCase):
                 handle.cancel()
             levels.close()
         self.assertEqual(sent[0]["from_line"], 0.5)
+
+
+class ConnectFailureTest(unittest.IsolatedAsyncioTestCase):
+    """A connection that fails while the client connects."""
+
+    async def test_a_failed_ping_closes_the_connection(self) -> None:
+        closed = asyncio.Event()
+
+        async def serve(reader: asyncio.StreamReader,
+                        writer: asyncio.StreamWriter) -> None:
+            await reader.read(1)
+            writer.write(b"This is not an HTTP/2 frame.\n")
+            # The read returns no data once the client has closed the
+            # connection.
+            while await reader.read(1024):
+                pass
+            writer.close()
+            closed.set()
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "daemon.sock"
+            server = await asyncio.start_unix_server(serve, path=str(path))
+            try:
+                with self.assertRaisesRegex(ControlError, "does not speak HTTP/2"):
+                    async with ControlClient("user", path):
+                        pass
+                await asyncio.wait_for(closed.wait(), 5)
+            finally:
+                server.close()

@@ -1,12 +1,13 @@
 """The client side of the daemon protocol that docs/protocol.md describes.
 
 `ControlClient` is the one client that the terminal interface, the MCP
-server, and the practice call use. The client is asyncio throughout: one
-reader task takes every message from the daemon, resolves the future of the
-request that a reply answers, and puts each notification on the queue of
-the call that the notification belongs to. Nothing blocks and nothing
-polls. The client checks each result and each notification against the
-OpenRPC documents, as the daemon checks each request.
+server, and the practice call use. The messages travel as JSON lines on one
+HTTP/2 stream. The client is asyncio throughout: one reader task takes every
+message from the daemon, resolves the future of the request that a reply
+answers, and puts each notification on the queue of the call that the
+notification belongs to. Nothing blocks and nothing polls. The client checks
+each result and each notification against the OpenRPC documents, as the
+daemon checks each request.
 """
 
 import asyncio
@@ -17,23 +18,21 @@ import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from .http2 import Http2Connection, Http2Stream
 from .paths import SOCKET_PATH
 from .settings import RequestError
 from .validation import params_check, result_check
 
 LOG = logging.getLogger("voice_agent.protocol")
 
-# A notification can hold a whole `call.started` event, which stays well
-# below this limit.
-_LINE_LIMIT_BYTES = 4 * 1024 * 1024
-
-
 # The version of the messages that the daemon and its clients exchange.
 # Raise the version when a message changes so that a peer that is one
 # version behind would misread the message, such as a field that a client
-# needs and an older daemon leaves out. Protocol 2 is JSON-RPC 2.0. A daemon
-# of protocol 1 answers with `response_id` in place of `id`.
-PROTOCOL_VERSION = 2
+# needs and an older daemon leaves out.
+PROTOCOL_VERSION = 3
+
+# The path of the HTTP/2 stream that carries the JSON-RPC messages.
+RPC_PATH = "/rpc"
 
 
 class ControlError(Exception):
@@ -49,10 +48,6 @@ class DaemonAbsentError(ControlError):
     """No daemon listens on the control socket."""
 
 
-class _ProtocolOneError(ControlError):
-    """The daemon speaks protocol 1, which has no JSON-RPC."""
-
-
 def _event_from(method: str, params: dict) -> dict:
     """Return the event of a notification in the form of the call log: the
     method as `type`, without `call_id`."""
@@ -64,17 +59,17 @@ class ControlClient:
     """One connection to the daemon, as one party: "user" or "claude".
 
     `async with ControlClient("user") as client:` connects, and sends a
-    `ping`. A daemon of an older protocol leaves `protocol` below
-    `PROTOCOL_VERSION`, and answers no request.
+    `ping`, which sets `version` and `protocol` to those of the daemon.
     """
 
     def __init__(self, party: str, socket_path: Path = SOCKET_PATH) -> None:
         self._party = party
         self._socket_path = socket_path
 
-        self._reader: asyncio.StreamReader = None
-        self._writer: asyncio.StreamWriter = None
-        self._reader_task: asyncio.Task = None
+        self._http: Http2Connection = None
+        # The stream that carries the JSON-RPC messages.
+        self._rpc: Http2Stream = None
+        self._tasks: list[asyncio.Task] = []
         self._request_ids = itertools.count(1)
         self._replies: dict[int, asyncio.Future] = {}
         self._streams: dict[str, asyncio.Queue] = {}
@@ -84,43 +79,58 @@ class ControlClient:
         self.protocol: int | None = None
         # Set once the daemon has closed the connection.
         self.closed = asyncio.Event()
+        self._close_reason = "the daemon closed the connection"
 
     async def __aenter__(self) -> "ControlClient":
         try:
-            self._reader, self._writer = await asyncio.open_unix_connection(
-                self._socket_path, limit=_LINE_LIMIT_BYTES)
+            reader, writer = await asyncio.open_unix_connection(
+                self._socket_path)
         except (FileNotFoundError, ConnectionRefusedError) as error:
             raise DaemonAbsentError(
                 f"no daemon answers on {self._socket_path}, start the "
                 "daemon with voice-agent daemon") from error
-        self._reader_task = asyncio.create_task(self._read_run())
+        self._http = Http2Connection(reader, writer)
+        self._rpc = self._http.request("POST", RPC_PATH)
+        self._tasks = [asyncio.create_task(self._connection_run()),
+                       asyncio.create_task(self._read_run())]
         try:
             reply = await self.request("ping", client=self._party)
-        except _ProtocolOneError:
-            self.protocol = 1
-            return self
+        except BaseException:
+            # `async with` calls `__aexit__` only after `__aenter__` returns.
+            await self._close()
+            raise
         self.version = reply["version"]
         self.protocol = reply["protocol"]
         return self
 
     async def __aexit__(self, *exc) -> None:
-        self._writer.close()
-        self._reader_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, ConnectionError):
-            await self._reader_task
+        await self._close()
+
+    async def _close(self) -> None:
+        self._http.close()
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _connection_run(self) -> None:
+        """Read the connection until the daemon closes the connection."""
+        try:
+            await self._http.run()
+        except ConnectionError as error:
+            self._close_reason = f"the connection to the daemon failed: {error}"
 
     async def _read_run(self) -> None:
         try:
-            async for line in self._reader:
+            async for line in self._rpc.lines():
                 self._message_take(json.loads(line))
         finally:
+            self._http.close()
             self.closed.set()
             # The daemon went away: every waiting request fails, and every
             # stream ends.
             for future in self._replies.values():
                 if not future.done():
-                    future.set_exception(ControlError(
-                        "the daemon closed the connection"))
+                    future.set_exception(ControlError(self._close_reason))
             for queue in self._streams.values():
                 queue.put_nowait(None)
             if self._all_calls is not None:
@@ -129,12 +139,6 @@ class ControlClient:
     def _message_take(self, message: dict) -> None:
         """Pass a reply to the request that waits for the reply, and a
         notification to the stream of the call."""
-        if "response_id" in message:
-            for future in self._replies.values():
-                if not future.done():
-                    future.set_exception(_ProtocolOneError(
-                        "the daemon speaks protocol 1"))
-            return
         if "id" in message:
             future = self._replies.pop(message["id"], None)
             if future is not None and not future.done():
@@ -171,13 +175,14 @@ class ControlClient:
         An `error` reply raises `ControlError`, and so does a `result` that
         does not match the schema of the method in requests.json.
         """
+        if self.closed.is_set():
+            raise ControlError(self._close_reason)
         request_id = next(self._request_ids)
         future = asyncio.get_running_loop().create_future()
         self._replies[request_id] = future
-        self._writer.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
-                                       "method": method, "params": params})
-                           .encode() + b"\n")
-        await self._writer.drain()
+        self._rpc.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                    "method": method, "params": params})
+                        .encode() + b"\n")
         reply = await future
         if "error" in reply:
             raise ControlError(reply["error"]["message"],
@@ -207,7 +212,7 @@ class ControlClient:
                 {} if types is None
                 else {"event": {kind: {} for kind in types}}))
             yield self._all_calls_read()
-            if not self._writer.is_closing():
+            if not self.closed.is_set():
                 with contextlib.suppress(ControlError, ConnectionError):
                     await self.request("call.unsubscribe")
         finally:
@@ -245,7 +250,7 @@ class ControlClient:
                 yield message
             is_subscribed = False
         finally:
-            if is_subscribed and not self._writer.is_closing():
+            if is_subscribed and not self.closed.is_set():
                 with contextlib.suppress(ControlError, ConnectionError):
                     await self.request("call.unsubscribe", call_id=call_id)
             self._streams.pop(call_id, None)

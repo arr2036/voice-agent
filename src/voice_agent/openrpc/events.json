@@ -3,7 +3,7 @@
   "info": {
     "title": "voice-agent daemon: events",
     "description": "The JSON-RPC 2.0 notifications that the voice-agent daemon sends to a client that follows calls with call.subscribe. Each method is one event type; a notification has no id and no reply. params hold call_id, time, and, for a logged event, seq, then the fields of the event. In the call log, and in the event array of call.get, the same event is stored with type in place of the method, and without call_id. requests.json describes the methods that the daemon serves.",
-    "version": "2"
+    "version": "3"
   },
   "methods": [
     {
@@ -995,6 +995,15 @@
             "type": "number",
             "minimum": 0,
             "description": "The jitter of the audio packets from the other side."
+          }
+        },
+        {
+          "name": "buffer_ms",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "description": "The average time that the jitter buffer holds the audio from the other side."
           }
         },
         {

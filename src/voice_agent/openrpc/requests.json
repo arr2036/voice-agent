@@ -2,8 +2,8 @@
   "openrpc": "1.4.0",
   "info": {
     "title": "voice-agent daemon: requests",
-    "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. Each message is one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends.",
-    "version": "2"
+    "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. The messages travel on the HTTP/2 stream POST /rpc, each message one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends.",
+    "version": "3"
   },
   "methods": [
     {

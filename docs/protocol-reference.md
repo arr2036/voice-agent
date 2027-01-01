@@ -544,6 +544,7 @@ Fields:
 | `time` | [Time](#time) | yes |  |
 | `seq` | [Seq](#seq) | yes |  |
 | `jitter_ms` | number | yes | The jitter of the audio packets from the other side. At least 0. |
+| `buffer_ms` | number | yes | The average time that the jitter buffer holds the audio from the other side. At least 0. |
 | `packets_received` | integer | yes | The audio packets received from the other side. At least 0. |
 | `packets_lost` | integer | yes | The audio packets from the other side that never arrived. At least 0. |
 | `packets_lost_by_other` | integer | yes | The audio packets of the daemon that the other side reports as lost. At least 0. |

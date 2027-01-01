@@ -36,7 +36,9 @@ The daemon listens on a Unix socket:
 
 Because the socket has mode 600, and the directory that holds the socket has mode 700, only the user who runs the daemon can connect.
 
-Every message is one JSON object on one line, in UTF-8, ended by a newline. This document pretty-prints the examples for reading. On the socket, each example is a single line.
+The daemon speaks HTTP/2 on the socket, without TLS and without an upgrade request (h2c with prior knowledge, RFC 9113, section 3.3). The client opens one stream with `POST /rpc`, and keeps the stream open for as long as the client stays connected. The client writes its messages in the body of the request, and the daemon writes its messages in the body of the response. Any other path returns the status 404.
+
+Every message is one JSON object on one line, in UTF-8, ended by a newline. This document pretty-prints the examples for reading. On the stream, each example is a single line.
 
 Closing the connection ends every subscription that the connection holds. Closing the connection does not affect any call.
 
@@ -64,7 +66,7 @@ A request names the parameters of the method in `params`, by name only. Every re
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": {"version": "0.2.0", "protocol": 2}
+  "result": {"version": "0.2.0", "protocol": 3}
 }
 ```
 
@@ -132,7 +134,7 @@ The name of a field or object that holds a quantity contains the unit of the qua
 
 Because the daemon refuses a request with a parameter that the method does not take, a misspelt parameter fails with error -32602 instead of being ignored.
 
-`ping` returns `protocol`, the version of the messages. When `protocol` is higher than the version of the terminal interface, the terminal interface restarts itself. When `protocol` is lower, the terminal interface asks the user to restart the daemon. A daemon of protocol 1 predates JSON-RPC, and answers with `response_id` in place of `id`.
+`ping` returns `protocol`, the version of the messages. When `protocol` is higher than the version of the terminal interface, the terminal interface restarts itself. When `protocol` is lower, the terminal interface asks the user to restart the daemon.
 
 Later versions of the daemon add event types, `code` values, and event fields. Because of those additions, a client must handle three cases:
 
