@@ -40,7 +40,8 @@ from .private_fact import PrivateFacts
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_update)
-from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
+from .pcm import HEARING_RATE, SPEAKING_RATE
+from .speech import SpeechEngine
 from .summary import call_summary
 
 

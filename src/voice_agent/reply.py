@@ -17,7 +17,7 @@ from .chunker import SpeechChunker, pause_after
 from .music import HoldTracker, is_music
 from .private_fact import PrivatePiece
 from .pronunciation import pronunciation_fix
-from .speech import HEARING_RATE, SPEAKING_RATE
+from .pcm import HEARING_RATE, SPEAKING_RATE
 from .tools import (ASSIST_MODES, CALL_END_CODES, KEYS_MAX, is_menu_tool,
                     keys_check)
 

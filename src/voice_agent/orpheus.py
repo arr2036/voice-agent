@@ -118,7 +118,7 @@ class Speech:
 
     `deliver` gets `(audio, is_final)` pairs, or the exception that ended the
     speech. The last pair has a true `is_final` and holds no audio.
-    `SpeechBatch` calls `deliver` on the thread that runs the batch.
+    The synthesis thread calls `deliver`.
     """
 
     text: str

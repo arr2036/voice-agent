@@ -24,7 +24,8 @@ import soundfile
 from scipy.signal import resample_poly
 
 from .paths import CALL_ID, CALL_LOG_NAME, CALLS_PATH
-from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
+from .pcm import HEARING_RATE, SPEAKING_RATE
+from .speech import SpeechEngine
 
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
                 "eight", "nine")

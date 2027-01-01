@@ -18,7 +18,9 @@ from voice_agent.orpheus import (AUDIO_TOKENS_START, CODE_OFFSET,
                                  CODES_PER_FRAME, END_OF_SPEECH,
                                  REPETITION_PENALTY, REPETITION_TOKENS,
                                  START_OF_SPEECH, Speech, SpeechBatch)
+from voice_agent.recognition import Recognizer
 from voice_agent.speech import SpeechEngine
+from voice_agent.synthesis import ORPHEUS, SentenceRenderer, Synthesizer
 
 VOCABULARY = AUDIO_TOKENS_START + 512
 TIMEOUT_S = 10
@@ -34,6 +36,11 @@ class FakeGenerator:
         self.prompts: list[list[int]] = []
         self.error: Exception | None = None
         self.is_closed = False
+        # A test clears the gate to stop the thread inside a step.
+        self.gate = threading.Event()
+        self.gate.set()
+        # How many speeches each step rendered.
+        self.speeches_by_step: list[int] = []
 
     def insert(self, prompts: list[list[int]], _max: list[int]) -> list[int]:
         """Add one prompt."""
@@ -49,8 +56,10 @@ class FakeGenerator:
 
     def next(self) -> tuple[list, list[SimpleNamespace]]:
         """Write one token for each speech, or fail as the test asks."""
+        self.gate.wait()
         if self.error is not None:
             raise self.error
+        self.speeches_by_step.append(len(self.left))
         responses = []
         for uid, tokens in list(self.left.items()):
             token = tokens.pop(0)
@@ -161,45 +170,49 @@ class SpeechBatchTest(AbstractBatchTest):
 
 
 class EngineBatchTest(AbstractBatchTest):
-    """The engine runs the batch on the speech thread."""
+    """The engine runs the batch on the synthesis thread."""
 
     async def asyncSetUp(self) -> None:
         self.engine = SpeechEngine()
-        for name in ("_load", "_vad_load", "_music_load"):
-            patch = mock.patch.object(self.engine, name, lambda: None)
+
+        def synthesizer_load(synthesizer: Synthesizer) -> None:
+            # pylint: disable-next=protected-access
+            synthesizer._renderer = SpeechBatch(None)
+
+        for owner, name, fake in (
+                (Synthesizer, "_load", synthesizer_load),
+                (Recognizer, "_load", lambda _: None),
+                (SpeechEngine, "_vad_load", lambda _: None),
+                (SpeechEngine, "_music_load", lambda _: None)):
+            patch = mock.patch.object(owner, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
         await self.engine.__aenter__()
         self.addAsyncCleanup(self.engine.__aexit__)
-        # pylint: disable=protected-access
-        self.engine._batch = await self.engine.run(SpeechBatch, None)
+        self.generator = self.generators[0]
+        # A failed test must not leave the thread stopped.
+        self.addCleanup(self.generator.gate.set)
 
-    async def _hold(self) -> threading.Event:
-        """Stop the speech thread until the test sets the event."""
-        release = threading.Event()
-        started = asyncio.Event()
-        loop = asyncio.get_running_loop()
-
-        def wait() -> None:
-            loop.call_soon_threadsafe(started.set)
-            release.wait()
-
-        # Hearing runs before any step of the batch.
-        task = asyncio.create_task(self.engine.run(wait, priority=0))
-        self.addAsyncCleanup(lambda: task)
-        self.addCleanup(release.set)
-        await started.wait()
-        return release
+    async def _only_speech_check(self, text: str) -> None:
+        """Speak `text`, and check that no other speech is in the batch."""
+        self.generator.gate.set()
+        before = len(self.generator.speeches_by_step)
+        async with asyncio.timeout(TIMEOUT_S):
+            await self.engine.speak(text)
+        # The thread handles the drop before the thread handles `text`.
+        self.assertEqual(self.generator.left, {})
+        self.assertEqual(self.generator.speeches_by_step[before:][-1], 1)
 
     async def test_two_replies_render_at_the_same_time(self) -> None:
-        release = await self._hold()
+        self.generator.gate.clear()
         tasks = [asyncio.create_task(self.engine.speak(text))
                  for text in ("One.", "Two.")]
         await asyncio.sleep(0)
-        release.set()
+        self.generator.gate.set()
         async with asyncio.timeout(TIMEOUT_S):
             audio = await asyncio.gather(*tasks)
         self.assertEqual([len(part) for part in audio], [4, 4])
+        self.assertEqual(max(self.generator.speeches_by_step), 2)
 
     async def test_the_end_of_a_turn_drops_the_speech_of_the_turn(
             self) -> None:
@@ -207,48 +220,64 @@ class EngineBatchTest(AbstractBatchTest):
         stream = self.engine.speak_stream("One.", turn)
         async with asyncio.timeout(TIMEOUT_S):
             await anext(stream)
-            release = await self._hold()
-            self.engine.turn_end(turn)
-            release.set()
-            # This job has a lower priority than the drop, so the generator
-            # holds no speech once the job ends.
-            await self.engine.run(lambda: None)
-        self.assertEqual(self.generators[0].left, {})
+        self.generator.gate.clear()
+        self.engine.turn_end(turn)
+        await self._only_speech_check("Two.")
         await stream.aclose()
 
     async def test_a_cancelled_reply_leaves_the_batch(self) -> None:
-        release = await self._hold()
+        self.generator.gate.clear()
         task = asyncio.create_task(self.engine.speak("One."))
         await asyncio.sleep(0)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        release.set()
+        await self._only_speech_check("Two.")
+
+    async def test_the_simulated_caller_shares_the_batch(self) -> None:
         async with asyncio.timeout(TIMEOUT_S):
-            await self.engine.run(lambda: None)
-        self.assertEqual(self.generators[0].left, {})
+            audio = await self.engine.caller_speak("One.", "tara")
+        self.assertEqual(len(audio), 4)
+        self.assertEqual(len(self.generators), 1)
 
     async def test_a_failed_step_reaches_the_reply_and_the_next_reply_works(
             self) -> None:
-        self.generators[0].error = ValueError("the GPU failed")
+        self.generator.error = ValueError("the GPU failed")
         async with asyncio.timeout(TIMEOUT_S):
             with self.assertRaises(RuntimeError) as caught:
                 await self.engine.speak("One.")
             self.assertIsInstance(caught.exception.__cause__, ValueError)
             self.assertEqual(len(await self.engine.speak("Two.")), 4)
 
+    async def test_a_failed_recovery_does_not_stop_the_thread(self) -> None:
+        self.generator.error = ValueError("no memory")
+        with mock.patch.object(orpheus, "_generator_create",
+                               side_effect=ValueError("still no memory")):
+            async with asyncio.timeout(TIMEOUT_S):
+                for _ in range(2):
+                    with self.assertRaises(RuntimeError):
+                        await self.engine.speak("One.")
+        async with asyncio.timeout(TIMEOUT_S):
+            self.assertEqual(len(await self.engine.speak("Two.")), 4)
+
     async def test_a_line_that_cannot_join_fails_the_reply(self) -> None:
-        insert = self.generators[0].insert
+        insert = self.generator.insert
 
         def first_insert(*args) -> list[int]:
-            self.generators[0].insert = mock.Mock(
+            self.generator.insert = mock.Mock(
                 side_effect=ValueError("no memory"))
             return insert(*args)
 
-        self.generators[0].insert = first_insert
+        self.generator.insert = first_insert
         async with asyncio.timeout(TIMEOUT_S):
             with self.assertRaises(RuntimeError):
                 await self.engine.speak("One.\nTwo.")
+
+    async def test_a_speech_that_cannot_join_fails_the_reply(self) -> None:
+        self.generator.insert = mock.Mock(side_effect=ValueError("no memory"))
+        async with asyncio.timeout(TIMEOUT_S):
+            with self.assertRaises(RuntimeError):
+                await self.engine.speak("One.")
 
     async def test_the_first_chunk_waits_longer_beside_another_speech(
             self) -> None:
@@ -262,6 +291,85 @@ class EngineBatchTest(AbstractBatchTest):
         for stream in streams:
             await stream.aclose()
         self.assertEqual(self.engine.first_chunk_hold_s(10.0), alone_s)
+
+
+class ChatterboxCallerTest(unittest.IsolatedAsyncioTestCase):
+    """The simulated caller has an Orpheus voice beside a Chatterbox agent."""
+
+    async def asyncSetUp(self) -> None:
+        self.load_gate = threading.Event()
+        self.addCleanup(self.load_gate.set)
+        self.loads = 0
+        self.load_error: Exception | None = None
+
+        def load(synthesizer: Synthesizer) -> None:
+            # pylint: disable-next=protected-access
+            if synthesizer._model_name == ORPHEUS:
+                self.loads += 1
+                self.load_gate.wait()
+                if self.load_error is not None:
+                    raise self.load_error
+            voice = SimpleNamespace(generate=lambda _text, **_options: iter(
+                [SimpleNamespace(audio=np.ones(4, np.float32))]))
+            # pylint: disable-next=protected-access
+            synthesizer._renderer = SentenceRenderer(voice)
+
+        for owner, name, fake in (
+                (Synthesizer, "_load", load),
+                (Recognizer, "_load", lambda _: None),
+                (SpeechEngine, "_vad_load", lambda _: None),
+                (SpeechEngine, "_music_load", lambda _: None)):
+            patch = mock.patch.object(owner, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.engine = SpeechEngine(voice="chatterbox")
+        await self.engine.__aenter__()
+        self.addAsyncCleanup(self.engine.__aexit__)
+
+    async def test_the_end_of_one_call_keeps_the_voice_for_the_others(
+            self) -> None:
+        first, second = (asyncio.create_task(
+            self.engine.caller_speak("One.", "tara")) for _ in range(2))
+        await asyncio.sleep(0)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        self.load_gate.set()
+        async with asyncio.timeout(TIMEOUT_S):
+            self.assertEqual(len(await second), 4)
+        self.assertEqual(self.loads, 1)
+
+    async def test_the_next_call_loads_the_voice_again_after_a_failure(
+            self) -> None:
+        self.load_gate.set()
+        self.load_error = OSError("no model")
+        async with asyncio.timeout(TIMEOUT_S):
+            with self.assertRaises(OSError):
+                await self.engine.caller_speak("One.", "tara")
+            self.load_error = None
+            self.assertEqual(
+                len(await self.engine.caller_speak("One.", "tara")), 4)
+
+    async def test_a_voice_that_did_not_load_does_not_stop_the_shutdown(
+            self) -> None:
+        self.load_gate.set()
+        self.load_error = OSError("no model")
+        async with asyncio.timeout(TIMEOUT_S):
+            with self.assertRaises(OSError):
+                await self.engine.caller_speak("One.", "tara")
+        # The cleanup of the test closes the engine, and fails on an error.
+
+    async def test_a_second_speech_does_not_lengthen_the_first_wait(
+            self) -> None:
+        alone_s = self.engine.first_chunk_hold_s(10.0)
+        streams = [self.engine.speak_stream(text, text)
+                   for text in ("One.", "Two.")]
+        async with asyncio.timeout(TIMEOUT_S):
+            for stream in streams:
+                await anext(stream)
+        self.assertEqual(self.engine.first_chunk_hold_s(10.0), alone_s)
+        for stream in streams:
+            await stream.aclose()
 
 
 def _tiny_model_create() -> Model:

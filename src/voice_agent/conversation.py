@@ -26,7 +26,8 @@ from .private_fact import PrivateFacts, PrivatePiece
 from .recordings import CallRecordings
 from .reply import Reply
 from .settings import CallSettings
-from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
+from .pcm import HEARING_RATE, SPEAKING_RATE
+from .speech import VAD_FRAME_SAMPLES, SpeechEngine
 from .tools import (ASSIST_TOOL, CALL_END_TOOL, KEYS_PRESS_TOOL,
                     SILENCE_TOOL, fact_send_tool, is_menu_tool)
 from .turn import PauseDetector, TurnEvent

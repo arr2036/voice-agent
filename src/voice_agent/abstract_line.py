@@ -16,7 +16,8 @@ from .events import EventBus
 from .keypad import keys_audio
 from .meter import LevelMeter
 from .pjsip_endpoint import PjsipEndpoint
-from .speech import SPEAKING_RATE, SpeechEngine
+from .pcm import SPEAKING_RATE
+from .speech import SpeechEngine
 
 # The `call.stopped` codes of a call that never connects that blame the
 # other side. Every other code blames the daemon. A `client.requested` from

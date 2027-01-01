@@ -1,12 +1,16 @@
-"""Local speech models: hearing, speaking, and turn detection.
+"""The local speech models, as the event loop uses the models.
 
-MLX arrays belong to the thread that created the arrays, so every MLX model
-runs on one worker thread. The voice activity model runs on onnxruntime, on a
-second thread, because each frame must be checked within the 32 ms that the
-frame lasts. Run under MLX at the same time as Chatterbox, even on the CPU,
-the voice activity model slowed Chatterbox from 0.3 s to 29 s. The music
-model also runs on onnxruntime, on a third thread, because one score takes
-about 300 ms and would hold up the frames of the voice activity model.
+`SpeechEngine` starts a thread for each kind of work, and passes messages
+between the calls on the event loop and the threads:
+
+- Recognition (`recognition.py`): the words of each turn, and the end of the
+  turn, on the GPU.
+- Synthesis (`synthesis.py`): the speech of each reply, on the GPU.
+- Voice activity: each frame must be scored within the 32 ms that the frame
+  lasts. The model runs on onnxruntime. Under MLX at the same time as
+  Chatterbox, even on the CPU, the model slowed Chatterbox from 0.3 s to 29 s.
+- Music: one score takes about 300 ms, and would hold up the frames of the
+  voice activity model. The model also runs on onnxruntime.
 """
 
 import asyncio
@@ -19,40 +23,24 @@ from typing import Self
 
 import numpy as np
 
-from .executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
-                       PRIORITY_SPEECH, PriorityExecutor)
-from .joiner import ChunkJoiner
 from .music import HoldTracker, MusicDetector
-from .orpheus import Speech, SpeechBatch
-from .pcm import HEARING_FRAME_SAMPLES, HEARING_RATE, SPEAKING_RATE
+from .orpheus import Speech
+from .pcm import HEARING_FRAME_SAMPLES, HEARING_RATE
+from .recognition import Recognizer, Transcribe, TurnScore
+from .synthesis import (CHATTERBOX, ORPHEUS, SpeechDrop, Synthesizer,
+                        leading_silence_trim)
 from .turn import SpeechGate
 
 VAD_FRAME_SAMPLES = HEARING_FRAME_SAMPLES
 
-PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
-CHATTERBOX = "mlx-community/chatterbox-turbo-4bit"
-ORPHEUS = "mlx-community/orpheus-3b-0.1-ft-4bit"
 # A voice is a speech model and, for a model with named voices, the name.
 # Worked example: "orpheus:leo" -> model ORPHEUS, voice "leo"
 VOICES = {"chatterbox": CHATTERBOX, "orpheus": ORPHEUS}
 DEFAULT_VOICE = "orpheus:leo"
-SMART_TURN = "mlx-community/smart-turn-v3"
 SILERO_REPO = "onnx-community/silero-vad"
 SILERO_FILE = "onnx/model.onnx"
 # Silero v5 reads the last 64 samples of the frame before, with each frame.
 SILERO_CONTEXT = 64
-
-# The models that render a piece of a reply in chunks. Each chunk plays
-# while the model renders the next chunk. In streaming mode, Chatterbox
-# renders the whole text again for each chunk, and the timing of each render
-# drifts. Because of the drift, sound repeats or goes missing at each join,
-# and the speech sounds garbled. Because Chatterbox renders each piece whole,
-# the joins fall at the punctuation between pieces. Orpheus renders less
-# than twice as fast as real time. At that speed, Orpheus cannot render
-# a piece whole before the piece plays. Orpheus renders in the chunks that
-# `orpheus.CHUNK_FRAMES` sets, and the chunks join cleanly. Orpheus also
-# renders the pieces of several calls at once, in a `SpeechBatch`.
-STREAMED_MODELS = {ORPHEUS}
 
 # The starting value of the estimate of the time from the first chunk of a
 # streamed piece to the second chunk. Each streamed piece then moves the
@@ -68,14 +56,6 @@ _CHUNK_MARGIN_S = 0.13
 # batch. Both delay the second chunk by more than `_CHUNK_MARGIN_S` covers.
 _CHUNK_MARGIN_SHARED_S = 0.38
 
-# Each join between streamed chunks overlaps by this much. The joiner holds
-# this much audio back, so the crossfade adds the same delay. A crossfade
-# hides a jump where two renders meet, as in Chatterbox streaming. Orpheus
-# chunks follow on from each other without a jump, and a crossfade there
-# throws away 8 ms of real sound at each join, which sounds like a dropped
-# piece of a word.
-CROSSFADE_SAMPLES = {"chatterbox": SPEAKING_RATE * 8 // 1000, "orpheus": 0}
-
 # Short openers, rendered once at start-up. A reply that starts with an opener
 # plays the stored audio at once, while the speech model renders the rest of
 # the reply, so the time to the first sound does not include rendering. With
@@ -90,28 +70,6 @@ OPENERS = ("Sure,", "Okay,", "Right,", "Thanks,", "Thank you,", "Of course,",
 # same way. The brief lists only `OPENERS` as acknowledgements, so that the
 # agent does not start every reply with a greeting.
 GREETINGS = ("Hi,", "Hello,", "Hi there,", "Sorry,", "Sorry about that,")
-
-# The speech models pad each clip with silence. A word that starts or ends
-# softly, such as the breath of an "h", stays below a loud threshold for up to
-# 0.3 s, so the threshold is low and the margin wide, which keeps such a
-# sound.
-SILENCE_THRESHOLD = 0.002
-SILENCE_MARGIN = SPEAKING_RATE * 100 // 1000
-
-
-def _leading_silence_trim(audio: np.ndarray) -> np.ndarray:
-    loud = np.flatnonzero(np.abs(audio) > SILENCE_THRESHOLD)
-    return audio[max(0, loud[0] - SILENCE_MARGIN):] if loud.size else audio[:0]
-
-
-def _trailing_silence_trim(audio: np.ndarray) -> np.ndarray:
-    loud = np.flatnonzero(np.abs(audio) > SILENCE_THRESHOLD)
-    return audio[:loud[-1] + SILENCE_MARGIN] if loud.size else audio[:0]
-
-
-def silence_trim(audio: np.ndarray) -> np.ndarray:
-    """Remove the silence before and after speech, but keep a short margin."""
-    return _trailing_silence_trim(_leading_silence_trim(audio))
 
 
 def _opener_key(text: str) -> str:
@@ -137,70 +95,71 @@ def models_source_set(is_update: bool) -> None:
 
 
 class SpeechEngine:
-    """Loads the models, and runs the models off the event loop."""
+    """Starts the threads of the speech models, and passes work to them."""
 
     def __init__(self, voice: str = DEFAULT_VOICE, openers: bool = True,
                  speaks: bool = True) -> None:
-        # Without speech, the engine only hears, which is all a check of a
-        # recording needs.
-        self._speaks = speaks
-        self._use_openers = openers
-        model_name, _, self._voice_name = voice.partition(":")
+        model_name, _, voice_name = voice.partition(":")
         if model_name not in VOICES:
             raise SystemExit(f'Exiting, unknown voice "{voice}". Choose one '
                              f"of: {', '.join(VOICES)}, as model or "
                              "model:name")
-        self._tts_model = VOICES[model_name]
-        self._crossfade_samples = CROSSFADE_SAMPLES[model_name]
-        self._is_streamed = self._tts_model in STREAMED_MODELS
-        self._executor = PriorityExecutor("speech")
+        self._voice_name = voice_name or None
+        self._model_name = VOICES[model_name]
+        self._recognizer = Recognizer()
+        # Without speech, the engine only hears, which is all a check of a
+        # recording needs.
+        self._synthesizer = Synthesizer(
+            self._model_name, self._voice_name,
+            OPENERS + GREETINGS if openers else ()) if speaks else None
+        # The synthesis thread of the simulated caller. The simulated caller
+        # needs the thread only when the agent does not speak with Orpheus.
+        self._caller: asyncio.Task[Synthesizer] | None = None
         self._vad_executor = ThreadPoolExecutor(max_workers=1,
                                                 thread_name_prefix="vad")
         self._music_executor = ThreadPoolExecutor(max_workers=1,
                                                   thread_name_prefix="music")
         self._music: MusicDetector = None
         self._chunk_interval_s = _FIRST_CHUNK_INTERVAL_S
-        self._stt = None
-        self._tts = None
-        self._turn = None
         self._openers: dict[str, np.ndarray] = {}
         self._vad = None
-        # Only the speech thread calls the batch, and only the speech thread
-        # reads or sets `_is_step_queued`.
-        self._batch: SpeechBatch = None
-        self._is_step_queued = False
-        # The speeches that render or wait in the batch, each with the turn
-        # that the speech belongs to. Only the event loop uses the dictionary.
-        self._speeches: dict[Speech, object | None] = {}
+        # The speeches that render or wait, each with the turn that the speech
+        # belongs to and the thread that renders the speech. Only the event
+        # loop uses the dictionary.
+        self._speeches: dict[Speech, tuple[object | None, Synthesizer]] = {}
 
     async def __aenter__(self) -> Self:
         # pylint: disable=import-outside-toplevel
         from huggingface_hub.errors import LocalEntryNotFoundError
+        threads = [self._recognizer]
+        if self._synthesizer is not None:
+            threads.append(self._synthesizer)
         try:
-            await asyncio.gather(self.run(self._load),
-                                 self._vad_run(self._vad_load),
-                                 self._music_run(self._music_load))
+            await asyncio.gather(
+                *(asyncio.wrap_future(thread.start()) for thread in threads),
+                self._vad_run(self._vad_load),
+                self._music_run(self._music_load))
         except LocalEntryNotFoundError as error:
             raise SystemExit("Exiting, a speech model is not in the local "
                              "cache. Run again as voice-agent --models-update to "
                              f"download the model: {error}") from error
+        if self._synthesizer is not None:
+            self._openers = {_opener_key(text): audio for text, audio
+                             in self._synthesizer.openers.items()}
         return self
 
     async def __aexit__(self, *exc) -> None:
-        if self._batch is not None:
-            await self.run(self._batch.close, priority=PRIORITY_HEARING)
-        self._executor.shutdown()
+        self._recognizer.close()
+        if self._synthesizer is not None:
+            self._synthesizer.close()
+        if self._caller is not None:
+            # A caller voice that did not load has no thread to close.
+            result, = await asyncio.gather(self._caller,
+                                           return_exceptions=True)
+            if isinstance(result, Synthesizer):
+                result.close()
         self._vad_executor.shutdown()
         self._music_executor.shutdown()
-
-    async def run(self, function, *args, priority: int = PRIORITY_BACKGROUND):
-        """Run a function on the thread that owns the models.
-
-        `priority` orders the function among the work of every call, as
-        `executor.py` describes.
-        """
-        return await asyncio.wrap_future(
-            self._executor.submit(priority, function, *args))
 
     def turn_end(self, turn: object) -> None:
         """Drop the speech that a finished or cancelled turn still renders.
@@ -208,34 +167,14 @@ class SpeechEngine:
         The `speak_stream()` of a dropped speech yields nothing more and does
         not end. The caller must close or cancel the stream.
         """
-        for speech in [speech for speech, owner in self._speeches.items()
+        for speech in [speech for speech, (owner, _) in self._speeches.items()
                        if owner is turn]:
             self._speech_drop(speech)
 
     def _speech_drop(self, speech: Speech) -> None:
         if speech in self._speeches:
-            del self._speeches[speech]
-            self._executor.submit(PRIORITY_SPEECH, self._batch.leave, speech)
-
-    def _batch_join(self, speech: Speech) -> None:
-        self._batch.join(speech)
-        if not self._is_step_queued:
-            self._is_step_queued = True
-            self._executor.submit(PRIORITY_SPEECH, self._batch_step)
-
-    def _batch_step(self) -> None:
-        # Each step queues the next step, so that the hearing of every call
-        # runs between two steps.
-        self._is_step_queued = False
-        try:
-            self._batch.step()
-            if self._batch.is_active:
-                self._executor.submit(PRIORITY_SPEECH, self._batch_step)
-                self._is_step_queued = True
-        except Exception as error:  # pylint: disable=broad-exception-caught
-            # Nothing waits on the future of a step. Each speech in the batch
-            # gets the failure instead.
-            self._batch.fail(error)
+            _, synthesizer = self._speeches.pop(speech)
+            synthesizer.post(SpeechDrop(speech))
 
     async def _vad_run(self, function, *args):
         loop = asyncio.get_running_loop()
@@ -251,40 +190,6 @@ class SpeechEngine:
         # The first run sets up onnxruntime, so the first turn does not wait.
         self._music.score(np.zeros(HEARING_RATE, dtype=np.float32))
 
-    def _load(self) -> None:
-        # The imports take seconds, and MLX must first run on this thread.
-        # pylint: disable=import-outside-toplevel
-        from mlx_audio.stt.utils import load_model as stt_load
-        from mlx_audio.tts.utils import load_model as tts_load
-        from mlx_audio.vad.utils import load_model as vad_load
-
-        self._stt = stt_load(PARAKEET)
-        self._turn = vad_load(SMART_TURN)
-        silence = np.zeros(HEARING_RATE, dtype=np.float32)
-        self._transcribe(silence)
-        self._turn_probability(silence)
-        if not self._speaks:
-            return
-        self._tts = tts_load(self._tts_model)
-
-        # The first call compiles the Metal kernels. Run every model once, so
-        # that the first reply is as fast as the later replies.
-        if self._is_streamed:
-            self._batch = SpeechBatch(self._tts)
-            self._batch.render("Hello, this is a warm up.",
-                               self._voice_name or None)
-        else:
-            self._render_whole("Hello, this is a warm up.")
-        for opener in OPENERS + GREETINGS if self._use_openers else ():
-            self._openers[_opener_key(opener)] = self._render_whole(opener)
-
-    def _render_whole(self, text: str) -> np.ndarray:
-        options = {"voice": self._voice_name} if self._voice_name else {}
-        audio = np.concatenate([np.asarray(result.audio, np.float32).reshape(-1)
-                                for result in self._tts.generate(text,
-                                                                 **options)])
-        return silence_trim(audio)
-
     def _vad_load(self) -> None:
         # pylint: disable=import-outside-toplevel
         import onnxruntime
@@ -297,97 +202,59 @@ class SpeechEngine:
             hf_hub_download(SILERO_REPO, SILERO_FILE), sess_options=options,
             providers=["CPUExecutionProvider"])
 
-    def _speak_start(self, text: str):
-        """Return an iterator of the rendered sentences of `text`"""
-        options = {"voice": self._voice_name} if self._voice_name else {}
-        return iter(self._tts.generate(text, **options))
-
-    def _speak_next(self, results) -> np.ndarray | None:
-        # The conversion to numpy reads the MLX array, so the conversion must
-        # run on this thread, as the generation does.
-        result = next(results, None)
-        if result is None:
-            return None
-        return np.asarray(result.audio, dtype=np.float32).reshape(-1)
-
-    def _transcribe(self, audio: np.ndarray) -> str:
-        import mlx.core as mx  # pylint: disable=import-outside-toplevel
-        return self._stt.generate(mx.array(audio)).text.strip()
-
-    def _turn_probability(self, audio: np.ndarray) -> float:
-        result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)
-        return float(result.probability)
-
-    async def _batch_chunks(self, text: str, turn: object | None
-                            ) -> AsyncIterator[tuple[np.ndarray, bool]]:
-        """Yield (audio, is_final) pairs for `text`, from the batch"""
+    async def _chunks(self, text: str, voice: str | None,
+                      turn: object | None, synthesizer: Synthesizer
+                      ) -> AsyncIterator[np.ndarray]:
+        """Yield the audio of `text` as the synthesis thread renders the
+        audio."""
         loop = asyncio.get_running_loop()
         steps: asyncio.Queue = asyncio.Queue()
-        speech = Speech(text, self._voice_name or None,
+        speech = Speech(text, voice,
                         lambda step: loop.call_soon_threadsafe(
                             steps.put_nowait, step))
-        self._speeches[speech] = turn
+        self._speeches[speech] = (turn, synthesizer)
         is_final = False
         first_at: float | None = None
         try:
-            await self.run(self._batch_join, speech, priority=PRIORITY_SPEECH)
+            synthesizer.post(speech)
             while not is_final:
                 step = await steps.get()
                 if isinstance(step, Exception):
-                    raise RuntimeError("the speech batch failed") from step
+                    raise RuntimeError("the speech model failed") from step
                 # The time from the first chunk to the second tells the reply
-                # how long a first chunk waits.
+                # how long a first chunk waits. A chunk of Chatterbox is a
+                # whole sentence, and says nothing about the next chunk.
                 if first_at is None:
                     first_at = loop.time()
-                elif first_at > 0:
+                elif first_at > 0 and self._model_name == ORPHEUS:
                     self._chunk_interval_s = 0.7 * self._chunk_interval_s \
                         + 0.3 * (loop.time() - first_at)
                     first_at = 0.0
-                _, is_final = step
-                yield step
+                audio, is_final = step
+                yield audio
         finally:
             self._speech_drop(speech)
-
-    async def _whole_chunks(self, text: str
-                            ) -> AsyncIterator[tuple[np.ndarray, bool]]:
-        """Yield (audio, is_final) pairs for `text`, one whole sentence each"""
-        results = await self.run(self._speak_start, text,
-                                 priority=PRIORITY_SPEECH)
-        while (audio := await self.run(self._speak_next, results,
-                                       priority=PRIORITY_SPEECH)) is not None:
-            yield audio, True
 
     async def speak_stream(self, text: str, turn: object | None = None
                            ) -> AsyncIterator[np.ndarray]:
         """Yield speech for the text in chunks at `SPEAKING_RATE`.
 
         The first chunk starts at the first sound. With Chatterbox, each
-        sentence ends at the last sound. Orpheus speech keeps the silence at
-        the end, because the final chunk is empty. Each chunk is yielded as
-        soon as the model returns the chunk, less the crossfade that
-        `ChunkJoiner` holds back for the next join. `turn` names the reply
-        that the speech belongs to, and `turn_end()` drops the speech that
-        the turn still renders.
+        chunk is a sentence, and ends at the last sound. Orpheus speech keeps
+        the silence at the end. `turn` names the reply that the speech belongs
+        to, and `turn_end()` drops the speech that the turn still renders.
         """
-        joiner = ChunkJoiner(self._crossfade_samples)
         is_first = True
-        chunks = self._batch_chunks(text, turn) if self._is_streamed \
-            else self._whole_chunks(text)
-        # When a caller closes this stream early, `aclosing` closes `chunks`,
-        # and `_batch_chunks()` then takes the speech out of the batch.
-        async with aclosing(chunks):
-            async for chunk, is_final in chunks:
+        # When a caller closes this stream early, `aclosing` closes the
+        # chunks, and `_chunks()` then drops the speech.
+        async with aclosing(self._chunks(text, self._voice_name, turn,
+                                         self._synthesizer)) as chunks:
+            async for chunk in chunks:
                 if is_first:
-                    chunk = _leading_silence_trim(chunk)
+                    chunk = leading_silence_trim(chunk)
                     is_first = False
-                ready = joiner.push(chunk)
-                if is_final:
-                    ready = _trailing_silence_trim(
-                        np.concatenate([ready, joiner.flush()]))
-                if ready.size:
-                    yield ready
-        if (rest := joiner.flush()).size:
-            yield rest
+                if chunk.size:
+                    yield chunk
 
     def first_chunk_hold_s(self, chunk_s: float) -> float:
         """Return how long the first chunk of a streamed piece, `chunk_s`
@@ -399,8 +266,8 @@ class SpeechEngine:
         second chunk starts sooner than a first chunk that waits for the
         second chunk itself.
         """
-        margin_s = _CHUNK_MARGIN_S if len(self._speeches) < 2 \
-            else _CHUNK_MARGIN_SHARED_S
+        is_shared = self._model_name == ORPHEUS and len(self._speeches) > 1
+        margin_s = _CHUNK_MARGIN_SHARED_S if is_shared else _CHUNK_MARGIN_S
         return max(0.0, self._chunk_interval_s - chunk_s) + margin_s
 
     @property
@@ -416,10 +283,31 @@ class SpeechEngine:
         """Return speech for the text as one clip at `SPEAKING_RATE`."""
         return np.concatenate([chunk async for chunk in self.speak_stream(text)])
 
+    async def caller_speak(self, text: str, voice: str) -> np.ndarray:
+        """Return speech in an Orpheus voice, for the simulated caller."""
+        synthesizer = self._synthesizer
+        if self._model_name != ORPHEUS:
+            # The next call loads the voice again after a failure.
+            if self._caller is None or (self._caller.done()
+                                        and self._caller.exception()):
+                self._caller = asyncio.create_task(self._caller_start(voice))
+            # Several calls can wait for the voice, and the end of one call
+            # must not cancel the loading for the others.
+            synthesizer = await asyncio.shield(self._caller)
+        return np.concatenate([chunk async for chunk in self._chunks(
+            text, voice, None, synthesizer)])
+
+    @staticmethod
+    async def _caller_start(voice: str) -> Synthesizer:
+        synthesizer = Synthesizer(ORPHEUS, voice)
+        await asyncio.wrap_future(synthesizer.start())
+        return synthesizer
+
     async def transcribe(self, audio: np.ndarray) -> str:
         """Return the words in the audio. The audio is at `HEARING_RATE`."""
-        return await self.run(self._transcribe, audio,
-                              priority=PRIORITY_HEARING)
+        message = Transcribe(audio)
+        self._recognizer.post(message)
+        return await asyncio.wrap_future(message.result)
 
     async def music_score(self, audio: np.ndarray) -> tuple[float, float]:
         """Return the probabilities of music and of speech in the audio, at
@@ -428,8 +316,9 @@ class SpeechEngine:
 
     async def turn_probability(self, audio: np.ndarray) -> float:
         """Return how likely the speaker is to have finished, from 0 to 1."""
-        return await self.run(self._turn_probability, audio,
-                              priority=PRIORITY_HEARING)
+        message = TurnScore(audio)
+        self._recognizer.post(message)
+        return await asyncio.wrap_future(message.result)
 
     def detector_create(self, threshold: float) -> "SpeechDetector":
         """Return a speech detector for one audio stream.

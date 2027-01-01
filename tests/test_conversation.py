@@ -25,7 +25,8 @@ from voice_agent.reply import NOTHING_SAID, OPENER_GUARD_MS
 from voice_agent.recordings import CallRecordings
 from voice_agent.settings import CallSettings
 from voice_agent.music import HoldTracker
-from voice_agent.speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
+from voice_agent.pcm import HEARING_RATE, SPEAKING_RATE
+from voice_agent.speech import VAD_FRAME_SAMPLES
 
 
 class FakeDetector:

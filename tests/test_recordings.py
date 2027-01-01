@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 from voice_agent.recordings import AgentRecording
-from voice_agent.speech import SPEAKING_RATE
+from voice_agent.pcm import SPEAKING_RATE
 
 
 def chunk(seconds: float) -> np.ndarray:

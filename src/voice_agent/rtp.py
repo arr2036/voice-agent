@@ -42,7 +42,8 @@ from . import g711
 from .meter import LevelMeter
 from .keypad import KEYS
 from .resample import StreamResampler
-from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES
+from .pcm import HEARING_RATE, SPEAKING_RATE
+from .speech import VAD_FRAME_SAMPLES
 
 LINE_RATE = 8000
 PACKET_S = 0.02

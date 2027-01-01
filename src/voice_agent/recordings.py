@@ -18,7 +18,7 @@ import soundfile
 
 from .pronunciation import pronunciation_fix
 from .settings import CallSettings
-from .speech import SPEAKING_RATE
+from .pcm import SPEAKING_RATE
 
 
 def flac_write(path: Path, audio: np.ndarray, rate: int) -> None:

@@ -18,7 +18,7 @@ This page lists the decisions that a developer could mistake for an oversight or
 
 **Reason:** Chatterbox can speak in a voice taken from a short recording. voice-agent runs Orpheus only with fixed voices. voice-agent does not use voice cloning yet.
 
-**Consequence:** Chatterbox needs `_whole_chunks()` in `speech.py` and the crossfade in `ChunkJoiner`. Keep both, although Orpheus uses neither.
+**Consequence:** Chatterbox needs `SentenceRenderer` in `synthesis.py`. Keep `SentenceRenderer`, although Orpheus does not use the class.
 
 ## Take-over mutes the agent at once
 
@@ -33,6 +33,24 @@ This page lists the decisions that a developer could mistake for an oversight or
 ## Only a user can delete a call
 
 **Decision:** The Model Context Protocol (MCP) server does not have a tool that deletes a call, and the daemon refuses `call.delete` from Claude. A user deletes calls in `attach`.
+
+## Each concern has a thread, and the threads exchange messages
+
+**Decision:** The daemon gives each concern a thread of its own:
+
+| Thread | Work |
+|---|---|
+| Event loop | The call server: the HTTP/2 connections, and the coordination of every call |
+| Recognition (`recognition.py`) | The words of each turn, and the end of the turn |
+| Synthesis (`synthesis.py`) | The speech of every reply. When the agent speaks with Chatterbox, the simulated caller has a second synthesis thread |
+| PJSIP | The telephone calls. See [Threads](pjsip-plan.md#threads) |
+| Voice activity, and music | One thread for each model, on the CPU |
+
+The recognition and synthesis threads take messages from an inbox, and answer through the future or the callback in each message. The threads do not share other data.
+
+**Reason:** Turns that arrive while the recognition thread is busy wait together, and then run as one batch. The synthesis thread does not stop while the recognition thread works. A model can later move to another process or another graphics processing unit (GPU) without a change to the calls.
+
+**Cost:** On an M2 Max, both threads share one GPU, and a transcript takes longer while a reply renders. With four calls, the median transcript took about 80 ms, compared with about 55 ms when one thread ran both models. The time to the first sound of a reply did not change measurably.
 
 ## Library choices
 
@@ -53,7 +71,7 @@ The measurements in this section come from an M2 Max Mac.
 
 ### Speech models: MLX and onnxruntime
 
-**Decision:** `mlx-audio` runs speech recognition, turn detection, and the voices on the graphics processing unit (GPU). `mlx-lm` runs the batch of Orpheus speeches. `onnxruntime` runs the voice activity model and the music model on the CPU.
+**Decision:** `mlx-audio` runs speech recognition, turn detection, and the voices on the GPU. `mlx-lm` runs the batch of Orpheus speeches. `onnxruntime` runs the voice activity model and the music model on the CPU.
 
 **Reason:** The voice activity model must score each frame within 32 ms. When MLX ran the voice activity model at the same time as Chatterbox, a Chatterbox render slowed from 0.3 s to 29 s.
 
@@ -82,4 +100,3 @@ The measurements in this section come from an M2 Max Mac.
 | `resample.py` | `scipy.signal.resample_poly` damages the joins when audio arrives in pieces. We have not tried `soxr`. |
 | `music.py`, the audio features | The feature extractor in `transformers` needs PyTorch. `music.py` computes the same features with numpy. |
 | `folderwatch.py` | The watch must start before the constructor returns, so that the program does not miss a new file. We have not checked whether `watchfiles` gives the same guarantee. |
-| `executor.py` | MLX ties an array to one thread, and the thread pool of Python does not run jobs by priority. |

@@ -12,7 +12,7 @@ from voice_agent.rtp import (PAYLOAD_PCMA, MediaAddress, RtpSession,
                              rtp_payload,
                              sdp_answer_parse, sdp_offer, stun_request,
                              stun_response_parse)
-from voice_agent.speech import SPEAKING_RATE
+from voice_agent.pcm import SPEAKING_RATE
 
 
 class RtpPayloadTest(unittest.TestCase):

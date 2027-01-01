@@ -14,8 +14,9 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from .events import EventBus
-from .speech import (HEARING_RATE, ORPHEUS, SPEAKING_RATE, VAD_FRAME_SAMPLES,
-                     SpeechEngine, silence_trim)
+from .pcm import HEARING_RATE, SPEAKING_RATE
+from .speech import VAD_FRAME_SAMPLES, SpeechEngine
+from .synthesis import silence_trim
 
 # The caller speaks with a voice of its own, so that the voice of the caller
 # differs from the voice of the agent, "leo" by default.
@@ -108,7 +109,6 @@ class CallerLine:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._audio = np.zeros(0, dtype=np.float32)
         self._audio_done = asyncio.Event()
-        self._voice = None
         self._next_at = 0.0
 
     def _tick(self) -> None:
@@ -130,22 +130,17 @@ class CallerLine:
         while True:
             yield await self._queue.get()
 
-    def _caller_speak(self, text: str) -> np.ndarray:
-        # pylint: disable=import-outside-toplevel
-        from .orpheus import SpeechBatch
-        if self._voice is None:
-            from mlx_audio.tts.utils import load_model
-            self._voice = SpeechBatch(load_model(ORPHEUS))
-        audio = self._voice.render(text, CALLER_VOICE)
+    async def _caller_speak(self, text: str) -> np.ndarray:
+        audio = await self._speech.caller_speak(text, CALLER_VOICE)
         # Down to the 8 kHz of a phone line, then up to the hearing rate.
         phone = resample_poly(silence_trim(audio), 1, 3)
         return resample_poly(phone, 2, 1).astype(np.float32)
 
     async def _turn_audio(self, turn: CallerTurn) -> np.ndarray:
-        parts = [await self._speech.run(self._caller_speak, turn.text)]
+        parts = [await self._caller_speak(turn.text)]
         if turn.more:
             parts += [np.zeros(int(turn.pause_s * HEARING_RATE), np.float32),
-                      await self._speech.run(self._caller_speak, turn.more)]
+                      await self._caller_speak(turn.more)]
         return np.concatenate(parts)
 
     async def _say(self, audio: np.ndarray) -> None:
