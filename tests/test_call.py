@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from voice_agent.brief import CallBrief
-from voice_agent.call import Call, CallResources, CallStart, mode_message
+from voice_agent.audio_modes import mode_message
+from voice_agent.call import Call, CallResources, CallStart
 from voice_agent.conversation import Conversation
 from voice_agent.limits import FIRST_SOUND_S, GOODBYE_S, LENGTH_S
 from voice_agent.settings import (AudioSettings, CallSettings, ErrorCode,
@@ -77,9 +78,9 @@ class CallEndTest(unittest.IsolatedAsyncioTestCase):
         call = Call("20261229T180000Z", start,
                     CallResources(None, None, Path(folder.name)))
         with call.events:
-            call.conversation = Conversation(
+            call._conversation_set(Conversation(
                 FakeSpeech(), FakeClient("Hi.").stream, start.brief,
-                call.events, start.settings)
+                call.events, start.settings))
             call.conversation.speaker = FakeSpeaker()
             call.line = SilentLine()
             run = asyncio.create_task(call.run())
@@ -105,9 +106,9 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.call.operator.close)
         self.call.events.__enter__()
         self.addCleanup(self.call.events.__exit__, None, None, None)
-        self.call.conversation = Conversation(
+        self.call._conversation_set(Conversation(
             FakeSpeech(), FakeClient("Hi.").stream, start.brief,
-            self.call.events, start.settings)
+            self.call.events, start.settings))
         self.call.conversation.speaker = FakeSpeaker()
         self.user = object()
 
@@ -122,7 +123,7 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
 
     async def _audio_wait(self) -> None:
         """Return once the change of the audio has taken effect."""
-        await asyncio.wait_for(self.call._audio_task, 5)
+        await asyncio.wait_for(self.call._modes._task, 5)
 
     async def test_a_save_beside_a_change_of_mode_takes_effect(self) -> None:
         self.call.assist("user", {"audio": {"output_mode": "user",
@@ -166,7 +167,7 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_take_over_from_claude_only_asks(self) -> None:
         self.call.assist("claude", {"audio": {"input_mode": "agent+user",
                                               "output_mode": "user"}})
-        self.assertIsNone(self.call._audio_task)
+        self.assertIsNone(self.call._modes._task)
         self.assertEqual(self._audio_events(), [])
         self.assertTrue(self.call.start.settings.audio.is_agent_speaking)
         # The request is in the log, for the clients of the user.
@@ -230,7 +231,7 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_pause_is_a_state_of_listening(self) -> None:
         self.call.assist("user", {"audio": {"output_mode": "none"}})
-        await self.call._audio_task
+        await self.call._modes._task
         self.assertEqual([event["state"] for event in self.call.events.backlog
                           if event["type"] == "call.state"],
                          ["listening.paused"])
@@ -241,7 +242,7 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
             {"input_mode": "agent", "output_mode": "agent", "save": True}])
 
     def _request_take_over(self, timeout_s: int | None) -> None:
-        self.call._assist_request({
+        self.call._assists.request({
             "mode": "take_over", "reason": "They insist on a person.",
             "needed": [], "timeout_s": timeout_s})
 
@@ -252,12 +253,12 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_request_without_an_answer_ends_in_time(self) -> None:
         now = asyncio.get_running_loop().time()
         self._request_take_over(None)
-        self.assertEqual(self.call._assist_timers, [])
+        self.assertEqual(self.call._assists._timers, [])
         self._request_take_over(30)
-        timer, = self.call._assist_timers
+        timer, = self.call._assists._timers
         self.assertAlmostEqual(timer.when() - now, 30, delta=1)
         # The timer runs the same function.
-        self.call._assist_expire(2)
+        self.call._assists._expire(2)
         self.assertEqual(self._timeouts(), [2])
         self.assertIn("Nobody answered assist request 2",
                       self.call.conversation._instructions[-1])
@@ -270,13 +271,13 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_answered_request_does_not_time_out(self) -> None:
         self._request_take_over(30)
         self.call.assist("user", {"assist_id": 1, "text": "Carry on."})
-        self.call._assist_expire(1)
+        self.call._assists._expire(1)
         # A take-over without the assist_id answers the request too.
         self._request_take_over(30)
         self.call.assist("user", {"audio": {"output_mode": "user"}},
                          object())
-        await self.call._audio_task
-        self.call._assist_expire(2)
+        await self.call._modes._task
+        self.call._assists._expire(2)
         self.assertEqual(self._timeouts(), [])
         await self.call.conversation.agent_silence(want_cut=False)
 

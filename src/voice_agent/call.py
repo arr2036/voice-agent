@@ -18,31 +18,30 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
-import json
 from collections.abc import AsyncIterator, Hashable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from .assists import AssistRequests
+from .audio_modes import AudioModes
 from .audio_session import AudioSession
 from .brief import CallBrief
-from .conversation import DEFAULT_MODEL, MODELS, CallState, Conversation
+from .conversation import CallState, Conversation
 from .events import EventBus
 from .limits import CallLimits
 from .line import (AbstractLine, LineContext, LineFailure, LocalLine,
                    line_create)
 from .meter import LevelMeter
+from .models import DEFAULT_MODEL, MODELS
 from .operator_audio import OperatorAudio
 from .paths import call_log_path
 from .pjsip_endpoint import PjsipEndpoint
 from .private_fact import PrivateFacts
 from .recordings import CallRecordings
-from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
-                       brief_update)
-from .pcm import HEARING_RATE, SPEAKING_RATE
+from .settings import CallSettings, RequestError, brief_update
 from .speech import SpeechEngine
-from .summary import call_summary
 
 
 @dataclass(frozen=True)
@@ -101,22 +100,14 @@ class Call:
         self.line: AbstractLine = None
         self._answer: asyncio.Task | None = None
         self._agent: asyncio.Task | None = None
-        self._audio_task: asyncio.Task | None = None
-        # The timers of the assist requests that have a time limit.
-        self._assist_timers: list[asyncio.TimerHandle] = []
+        self._modes: AudioModes = None
+        self._assists: AssistRequests = None
         self._limits = CallLimits()
         self.operator = OperatorAudio(resources.speech, self._user_speak,
                                       self._user_said)
-        # The client that has taken the call over, and the client that is
-        # the other person of a `local:` call. A client is the connection of
-        # the client.
-        self._talker: Hashable | None = None
+        # The client that is the other person of a `local:` call. A client is
+        # the connection of the client.
         self._callee: Hashable | None = None
-        # The modes that have taken effect. The modes of the settings are
-        # ahead while a change waits for the sentence that plays.
-        self._audio_applied = start.settings.audio
-        # Whether the agent replies once the change that waits takes effect.
-        self._want_reply = False
         self._stack = contextlib.AsyncExitStack()
         self._recordings = CallRecordings(self.events.log_path.parent,
                                           self.start.settings)
@@ -130,14 +121,13 @@ class Call:
                 brief=dataclasses.asdict(start.brief),
                 audio=dataclasses.asdict(start.settings.audio),
                 debug=start.settings.debug)
-            self.conversation = Conversation(
+            self._conversation_set(Conversation(
                 self._resources.speech, functools.partial(
                     self._resources.client.beta.messages.stream,
                     **MODELS[self._resources.model]),
-                start.brief, self.events, start.settings)
+                start.brief, self.events, start.settings))
             self.conversation.facts = start.facts
             self.conversation.recordings = self._recordings
-            self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
                 self.conversation.on_speaker_drained,
                 self.conversation.debug_publish, self.meter,
@@ -151,17 +141,26 @@ class Call:
         self.conversation.speaker = _CallSpeaker(self)
         return self
 
+    def _conversation_set(self, conversation: Conversation) -> None:
+        """Take the conversation of the call, and create the parts that
+        change the conversation."""
+        self.conversation = conversation
+        self._modes = AudioModes(self.start.settings, self.events,
+                                 conversation, self.operator)
+        self._assists = AssistRequests(self.call_id, self.events,
+                                       conversation)
+        conversation.on_assist_request = self._assists.request
+
     async def __aexit__(self, *exc) -> None:
         try:
             await self.operator.close()
             if self.conversation.state is not CallState.ENDED:
                 self.conversation.stop("daemon", "daemon.shutdown")
             if self._recordings.is_kept:
-                self._recording_save()
+                self._recordings.whole_save(self.line.heard, self.line.sent)
             await self._recordings.wait()
         finally:
-            for timer in self._assist_timers:
-                timer.cancel()
+            self._assists.close()
             await self._stack.aclose()
             self.closed.set()
 
@@ -262,7 +261,7 @@ class Call:
         self.operator.session_open(client)
         audio = self.start.settings.audio
         if "user" not in audio.input_mode:
-            self._audio_set(dataclasses.replace(
+            self._modes.set(dataclasses.replace(
                 audio, input_mode="agent+user"), "user", None)
 
     def audio_session(self, client: Hashable) -> AudioSession | None:
@@ -281,7 +280,7 @@ class Call:
             return
         if self.operator.session_close(client) \
                 and not self.operator.is_heard and not self.is_ended:
-            self._audio_set(dataclasses.replace(
+            self._modes.set(dataclasses.replace(
                 self.start.settings.audio, input_mode="agent"), by, None)
 
     def client_leave(self, client: Hashable) -> None:
@@ -291,7 +290,7 @@ class Call:
         the call over is gone, and the user muted the agent on purpose, so
         the call ends.
         """
-        if client is self._talker:
+        if client is self._modes.talker:
             self.stop("daemon", "client.lost",
                       "the client that had taken over the call disconnected")
         self.audio_close(client, "daemon")
@@ -319,10 +318,10 @@ class Call:
             raise RequestError("assist needs text, brief, audio, debug, or "
                                "keys")
         if assist_id is not None:
-            self._assist_id_check(assist_id)
+            self._assists.answer_check(assist_id)
         brief = brief_update(self.start.brief, request["brief"]) \
             if request.get("brief") is not None else None
-        audio = self._audio_changed(request["audio"], client) \
+        audio = self._modes.changed(request["audio"], client) \
             if request.get("audio") is not None else None
         debug = request.get("debug")
 
@@ -348,140 +347,13 @@ class Call:
                 self.operator.sessions_close()
             if request["audio"].get("output_mode") is not None \
                     and not (audio.output_mode == "user" and client is None):
-                self._talker = client if audio.output_mode == "user" else None
-            self._audio_set(audio, by, seq, want_reply)
+                self._modes.talker = client if audio.output_mode == "user" else None
+            self._modes.set(audio, by, seq, want_reply)
         elif want_reply:
             self.conversation.reply_request()
         if debug is not None:
             self.conversation.debug_set(debug)
         return seq
-
-    def _audio_changed(self, changes: dict, client: Hashable | None) \
-            -> AudioSettings:
-        """Return the audio settings after the `audio` of a `call.assist`
-        request.
-
-        Only a client can bring the user onto the call: a client that holds
-        the user's microphone takes over, and `audio.open` starts to listen.
-        From anyone else, a mode that includes the user asks the clients of
-        the user to join, and changes nothing until a client joins.
-        """
-        changes = dict(changes)
-        if changes.get("output_mode") == "user":
-            if client is None:
-                del changes["output_mode"]
-            elif self._talker not in (None, client):
-                raise RequestError("another client has taken over the call",
-                                   ErrorCode.AUDIO_BUSY)
-        if "user" in changes.get("input_mode", "") \
-                and not self.operator.is_heard:
-            del changes["input_mode"]
-        return dataclasses.replace(self.start.settings.audio, **changes)
-
-    def _assist_id_check(self, assist_id) -> None:
-        """Refuse an answer to an assist request that does not exist, or that
-        has an answer already."""
-        if not any(event["type"] == "assist.request"
-                   and event["assist_id"] == assist_id
-                   for event in self.events.backlog):
-            raise RequestError(f'unknown assist "{assist_id}"',
-                               ErrorCode.UNKNOWN_ASSIST)
-        if any(event["type"] == "assist.action"
-               and event["assist_id"] == assist_id
-               for event in self.events.backlog):
-            raise RequestError(f'assist "{assist_id}" is already answered',
-                               ErrorCode.UNKNOWN_ASSIST)
-        if any(event["type"] == "assist.timeout"
-               and event["assist_id"] == assist_id
-               for event in self.events.backlog):
-            raise RequestError(f'assist "{assist_id}" has timed out',
-                               ErrorCode.UNKNOWN_ASSIST)
-
-    def _assist_request(self, request: dict) -> None:
-        """Number and publish an assist request of the agent.
-
-        A request for the user to listen in or take over changes no mode.
-        The user decides, and the agent carries on until a client joins.
-        """
-        assist_id = 1 + sum(event["type"] == "assist.request"
-                            for event in self.events.backlog)
-        self.events.publish("assist.request", assist_id=assist_id,
-                            **request)
-        notice = (f"You asked for help, as assist request {assist_id}, in "
-                  f"mode {request['mode']}: {request['reason']}")
-        if request["mode"] != "text":
-            notice += (". The user has not joined the call yet. Carry on with "
-                       "the call until guidance tells you that the user has "
-                       "joined.")
-        self.conversation.notice(notice)
-        if request["timeout_s"] is not None:
-            self._assist_timers.append(asyncio.get_running_loop().call_later(
-                request["timeout_s"], self._assist_expire, assist_id))
-
-    def _assist_expire(self, assist_id: int) -> None:
-        """End an assist request that nobody has answered in time, and let
-        the agent say so at once."""
-        if not any(request["assist_id"] == assist_id for request
-                   in call_summary(self.call_id, self.events.backlog)
-                   ["assist_open"]):
-            return
-        self.events.publish("assist.timeout", assist_id=assist_id)
-        self.conversation.notice(
-            f"Nobody answered assist request {assist_id} in time, and the "
-            "request is over. Carry on without the answer.")
-        self.conversation.reply_request()
-
-    def _audio_set(self, audio: AudioSettings, by: str,
-                   assist_seq: int | None, want_reply: bool = False) -> None:
-        before = self.start.settings.audio
-        self.start.settings.audio = audio
-        if (audio.input_mode, audio.output_mode) == (before.input_mode,
-                                                     before.output_mode):
-            # A change of mode that still waits publishes the `audio.modify`
-            # event, with the settings in force by then.
-            is_mode_pending = self._audio_task is not None \
-                and not self._audio_task.done()
-            if audio != before and not is_mode_pending:
-                self.events.publish("audio.modify", by=by,
-                                    assist_seq=assist_seq,
-                                    audio=dataclasses.asdict(audio))
-            if want_reply:
-                self.conversation.reply_request()
-            return
-        # The agent that gets the call back speaks first, because the other
-        # person may be waiting for the agent. A newer change can replace
-        # the change before the change takes effect, so the call keeps the
-        # wish for a reply.
-        self._want_reply |= want_reply or (audio.is_agent_speaking
-                                           and not before.is_agent_speaking)
-        # A newer change replaces a change that has not taken effect yet.
-        if self._audio_task is not None and not self._audio_task.done():
-            self._audio_task.cancel()
-        self._audio_task = asyncio.create_task(
-            self._audio_apply(by, assist_seq))
-
-    async def _audio_apply(self, by: str, assist_seq: int | None) -> None:
-        # The settings already stop the next sentence of a muted agent. A
-        # pause takes effect when the sentence that plays has finished, and a
-        # take-over cuts the sentence off.
-        audio = self.start.settings.audio
-        if not audio.is_agent_speaking:
-            await self.conversation.agent_silence(
-                want_cut=audio.output_mode == "user")
-        if self.is_ended:
-            return
-        before, audio = self._audio_applied, self.start.settings.audio
-        self._audio_applied = audio
-        self.operator.talker = self._talker
-        self.events.publish("audio.modify", by=by, assist_seq=assist_seq,
-                            audio=dataclasses.asdict(audio))
-        self.conversation.state_refresh()
-        message = mode_message(before, audio)
-        if message is not None:
-            self.conversation.notice(message)
-        if self._want_reply:
-            self._want_reply = False
-            self.conversation.reply_request()
 
     @property
     def is_ended(self) -> bool:
@@ -499,34 +371,6 @@ class Call:
         if self._agent is not None:
             self._agent.cancel()
         return seq
-
-    def _recording_save(self) -> None:
-        """Save both sides of the whole call in the folder of the call.
-
-        The agent's audio goes in `agent.flac`, and the pieces of the audio
-        in `agent.json`. The audio of the other person, as the speech
-        detector received the audio, goes in `them.flac`. A line that codes
-        the agent's audio on the way out, such as SIP, also gives
-        `line.flac`, the audio as the line sent the audio. Each file holds
-        silence in place of a private fact.
-        """
-        recordings = self._recordings
-        recording = recordings.agent
-        heard = self.line.heard
-        recordings.write(recordings.whole_path("agent"), recording.audio(),
-                         SPEAKING_RATE)
-        pieces_path = recordings.folder / "agent.json"
-        pieces_path.write_text(json.dumps(recording.pieces(), indent=1))
-        pieces_path.chmod(0o600)
-        recordings.write(recordings.whole_path("them"),
-                         np.concatenate(heard) if heard
-                         else np.zeros(0, dtype=np.float32), HEARING_RATE)
-        sent = self.line.sent
-        if sent is not None:
-            rate, chunks = sent
-            recordings.write(recordings.whole_path("line"),
-                             np.concatenate(chunks) if chunks
-                             else np.zeros(0, dtype=np.float32), rate)
 
 
 class _CallSpeaker:
@@ -572,26 +416,3 @@ class _CallSpeaker:
     def heard_erase(self, frames: list[np.ndarray]) -> None:
         """Take frames of the other person out of the recordings."""
         self._call.line.heard_erase(frames)
-
-
-def mode_message(before: AudioSettings, after: AudioSettings) -> str | None:
-    """Return what the daemon tells the agent about a change of the audio
-    modes, or None for a change that the agent need not know about."""
-    if after.output_mode != before.output_mode:
-        match after.output_mode:
-            case "none":
-                return ("The call is paused. You are muted, and nobody speaks "
-                        "to the other person. Keep following the call, and "
-                        "do not reply until the call resumes.")
-            case "user":
-                return ("The user has taken over the call. You are muted, and "
-                        "the other person hears only the user. Keep "
-                        "following the call, and do not reply until the call "
-                        "is handed back to you.")
-            case "agent":
-                return ("The call is yours again. Carry on from where the "
-                        "conversation stands now.")
-    if after.is_agent_speaking and "user" in after.input_mode \
-            and "user" not in before.input_mode:
-        return "The user is now listening to the call. Carry on."
-    return None

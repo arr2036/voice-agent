@@ -34,6 +34,14 @@ OPENER_GUARD_MS = 150
 _FACT_ATTEMPTS = 4
 _RATE_STEP = math.gcd(HEARING_RATE, SPEAKING_RATE)
 
+# The end of a reply that the other person cut off, in the history that
+# Claude reads, so that Claude knows the other person did not hear the rest.
+CUT_MARK = " ..."
+
+# A reply cut off before the first word, in the history that Claude reads.
+# The API refuses an assistant turn without content.
+NOTHING_SPOKEN = CUT_MARK.strip()
+
 
 async def _single(chunk: np.ndarray) -> AsyncIterator[np.ndarray]:
     yield chunk
@@ -414,3 +422,101 @@ class Reply:
         # The said event of the piece does not exist until the piece plays,
         # so the arrival time travels with the chunk.
         await self.chunks.put((piece, chunk, self._elapsed()))
+
+    def turn(self, said: str, spoken: list[str],
+             is_cut: bool) -> tuple[list[dict], list[dict]]:
+        """Return the assistant turn of the reply for the history, and the
+        results of the tool calls of the turn.
+
+        `said` is the text that the other person heard, and `spoken` holds
+        the pieces that played. The turn holds the tool calls as `tool_use`
+        blocks. A silence or a key press written as text would teach Claude
+        to write the text, and the agent would speak the text.
+        """
+        content = []
+        if said:
+            content.append({"type": "text",
+                            "text": said + (CUT_MARK if is_cut else "")})
+        content += self.tool_uses
+        if not content:
+            content.append({"type": "text", "text": NOTHING_SPOKEN})
+        return content, [
+            {"type": "tool_result", "tool_use_id": tool_use["id"],
+             "content": self._tool_result(tool_use, spoken, is_cut)}
+            for tool_use in self.tool_uses]
+
+    def _tool_result(self, tool_use: dict, spoken: list[str],
+                     is_cut: bool) -> str:
+        match tool_use["name"]:
+            case "fact_send":
+                return self._fact_result(tool_use, spoken, is_cut)
+            case "keys_press":
+                return self.sends.keys_result
+            case "silence":
+                return "You stayed silent."
+            case "call_end":
+                return "The call is ending."
+            case _:
+                return "Your supervisors have the request."
+
+    def _fact_result(self, tool_use: dict, spoken: list[str],
+                     is_cut: bool) -> str:
+        """Return what became of a fact_send call."""
+        error = self.sends.fact_errors.get(tool_use["id"])
+        if error is not None:
+            return error
+        name = tool_use["input"]["name"]
+        piece = self.sends.fact_pieces.get(tool_use["id"])
+        if piece is None:
+            return f"{name} went in on the keypad." if "keys" in self.times \
+                else f"{name} was not sent."
+        if not any(played is piece for played in spoken):
+            return f"The other person did not hear {name}."
+        if is_cut and spoken[-1] is piece:
+            return (f"The other person cut in while the voice said {name}, "
+                    "and may have missed a part.")
+        return f"The other person heard {name}."
+
+    def latency_take(self, speech_end: float, is_final: bool) -> dict | None:
+        """Return the fields of the `reply.latency` event of the reply, at
+        most once, or None.
+
+        `speech_end` is the time when the other person stopped speaking.
+        Every step of the latency is known after the reply marks
+        `first_audio`. The playback calls `latency_take()` with `is_final`
+        false for each chunk that plays, and the first call after
+        `first_audio` returns the fields. A call with `is_final` true returns
+        the fields of a reply that never marks `first_audio`: stored openers
+        alone, keys alone, and silence never mark `first_audio`.
+        """
+        times = self.times
+        # The latency of a reply counts from the end of a turn, and a
+        # prompted reply answers no turn. A reply that never asked Claude,
+        # such as the reply to a turn of hold music, has no `ask` time and no
+        # `reply.latency` event.
+        if "published" in times or "ask" not in times or self.is_prompted:
+            return None
+        if not is_final and "first_audio" not in times:
+            return None
+        self._mark("published")
+
+        def step_ms(start: str | None, end: str) -> int | None:
+            if end not in times or (start is not None and start not in times):
+                return None
+            began = speech_end if start is None else times[start]
+            return round((times[end] - began) * 1000)
+
+        # Because a reply that only presses keys or stays silent has no first
+        # word, the `claude` step of the reply ends at `message`, the end of
+        # the response from Claude.
+        claude_end = "first_word" if "first_word" in times else "message"
+        return {"said_seq": self.said_seq,
+                "turn_probability": round(self.turn_probability, 2),
+                "latency_ms": {
+                    "first_sound": step_ms(None, "played"),
+                    "turn": step_ms("pause", "turn"),
+                    "transcribe": step_ms("turn", "heard"),
+                    "wait": step_ms("heard", "ask"),
+                    "claude": step_ms("ask", claude_end),
+                    "speech": step_ms("first_word", "first_audio"),
+                    "keys": step_ms(None, "keys")}}

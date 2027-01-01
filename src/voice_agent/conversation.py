@@ -24,7 +24,7 @@ from .history import History
 from .music import HoldChange
 from .private_fact import PrivateFacts, PrivatePiece
 from .recordings import CallRecordings
-from .reply import Reply
+from .reply import CUT_MARK, Reply
 from .settings import CallSettings
 from .pcm import HEARING_RATE, SPEAKING_RATE
 from .speech import VAD_FRAME_SAMPLES, SpeechEngine
@@ -32,38 +32,6 @@ from .tools import (ASSIST_TOOL, CALL_END_TOOL, KEYS_PRESS_TOOL,
                     SILENCE_TOOL, fact_send_tool, is_menu_tool)
 from .turn import PauseDetector, TurnEvent
 
-# If the model refuses, the API runs the same request on a fallback model
-# within the same call, so that the agent does not fall silent.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-
-# The models that can hold the conversation, by the name that `voice-agent
-# daemon --model` takes, with the request settings of each model.
-MODELS = {
-    # Sonnet 5.5 can turn thinking off, and says the first word sooner than
-    # Sonnet 5.6, which cannot. A refused request falls back to Sonnet 5,
-    # also with thinking off.
-    "sonnet-5-5": {"model": "claude-sonnet-5-5",
-                   "thinking": {"type": "between_tools"},
-                   "output_config": {"effort": "low"},
-                   "betas": [FALLBACK_BETA], "fallbacks": "default"},
-    "sonnet-5-6": {"model": "claude-sonnet-5-6",
-                   "output_config": {"effort": "low"},
-                   "betas": [FALLBACK_BETA], "fallbacks": "default"},
-    # Fast mode generates output up to 2.5 times faster. Opus 5.5 cannot turn
-    # thinking off, so the first word comes about 170 ms later than with
-    # Sonnet 5.5, but Opus writes no note to itself before a tool call, which
-    # an automated menu would hear as an answer.
-    "opus-5-5-fast": {"model": "claude-opus-5-5", "speed": "fast",
-                      "output_config": {"effort": "low"},
-                      "betas": [FALLBACK_BETA], "fallbacks": "default"},
-    # The fastest to the first word, and the weakest at a call that needs
-    # judgement. The API has no fallback for a refusal by Haiku, so a
-    # refused reply leaves the agent silent for the turn.
-    "haiku-5-5": {"model": "claude-haiku-5-5",
-                  "thinking": {"type": "disabled"},
-                  "output_config": {"effort": "low"}},
-}
-DEFAULT_MODEL = "sonnet-5-5"
 FRAME_MS = 1000 * VAD_FRAME_SAMPLES / HEARING_RATE
 SPEECH_THRESHOLD = 0.5
 PAUSE_FRAMES = 2
@@ -92,18 +60,11 @@ PREROLL_FRAMES = 10
 # How a system message names the sender of each instruction.
 _SUPERVISORS = {"user": "the user", "claude": "Claude", "daemon": "the daemon"}
 
-# The end of a reply that the other person cut off, in the history that
-# Claude reads, so that Claude knows the other person did not hear the rest.
-CUT_MARK = " ..."
-
-# A reply cut off before the first word, in the history that Claude reads.
-# The API refuses an assistant turn without content.
-NOTHING_SPOKEN = CUT_MARK.strip()
-
 # The notice that tells the agent that the call waits on hold.
 HOLD_NOTICE = ("Hold music is playing, so you are on hold. Recorded "
                "announcements may play over the music. Use silence for "
                "a recording, and answer when a person greets you.")
+
 
 class CallState(StrEnum):
     """What the agent is doing."""
@@ -150,7 +111,9 @@ class Conversation:
         # `client.beta.messages.stream`, with the settings of the model of
         # the call already given.
         self.claude_stream = claude_stream
-        self._brief = brief
+        # The brief that the agent follows. `assist` can replace the brief
+        # during the call.
+        self.brief = brief
         self._events = events
         self._settings = settings
         self.speaker = None
@@ -179,17 +142,6 @@ class Conversation:
         self._want_reply = False
         # Set by the call, which numbers and publishes each assist request.
         self.on_assist_request: Callable[[dict], None] | None = None
-
-    @property
-    def brief(self) -> CallBrief:
-        """The brief that the agent follows. `assist` can replace the brief
-        during the call."""
-        return self._brief
-
-    @brief.setter
-    def brief(self, brief: CallBrief) -> None:
-        self._brief = brief
-
 
     @property
     def is_agent_speaking(self) -> bool:
@@ -251,8 +203,6 @@ class Conversation:
     def is_speech(self) -> bool:
         """Whether the latest frame from the other person counts as speech."""
         return self._speech_detector.is_speech
-
-
 
     def debug(self, code: str, **detail) -> int | None:
         """Publish a `debug.detail` event, when the call has `debug` on, and
@@ -332,11 +282,11 @@ class Conversation:
             messages.append({"role": "system",
                              "content": self._instruction_text(instructions)})
         tools = [CALL_END_TOOL, KEYS_PRESS_TOOL, SILENCE_TOOL]
-        if self._brief.assist_request_allowed:
+        if self.brief.assist_request_allowed:
             tools.append(ASSIST_TOOL)
-        if self._brief.private_fact:
-            tools.append(fact_send_tool(list(self._brief.private_fact)))
-        return {"system": self._brief.system_prompt(), "messages": messages,
+        if self.brief.private_fact:
+            tools.append(fact_send_tool(list(self.brief.private_fact)))
+        return {"system": self.brief.system_prompt(), "messages": messages,
                 "tools": tools}
 
     def _instruction_text(self, instructions: list[str]) -> str:
@@ -688,24 +638,8 @@ class Conversation:
             if reply.instructions:
                 self._history.system_add(
                     self._instruction_text(reply.instructions))
-            # The history holds what the other person heard, and the tool
-            # calls as `tool_use` blocks. A silence or a key press written
-            # as text would teach Claude to write the text, and the agent
-            # would speak the text.
-            content = []
-            if said:
-                content.append({"type": "text",
-                                "text": said + (CUT_MARK if interrupted
-                                                else "")})
-            content += reply.tool_uses
-            if not content:
-                content.append({"type": "text", "text": NOTHING_SPOKEN})
-            self._history.assistant_add(content, [
-                {"type": "tool_result", "tool_use_id": tool_use["id"],
-                 "content": self._fact_result_text(reply, tool_use, interrupted)
-                 if tool_use["name"] == "fact_send"
-                 else self._tool_result_text(reply, tool_use["name"])}
-                for tool_use in reply.tool_uses])
+            self._history.assistant_add(*reply.turn(
+                said, self._spoken, interrupted))
         # The instructions of a reply reached Claude, unless the muted agent
         # only listened to the turn.
         for text in () if is_unanswered else reply.instructions:
@@ -716,80 +650,11 @@ class Conversation:
         if self._state is CallState.SPEAKING:
             self._state_set(CallState.LISTENING)
 
-    def _fact_result_text(self, reply: Reply, tool_use: dict,
-                          interrupted: bool) -> str:
-        """Return what became of a fact_send call."""
-        error = reply.sends.fact_errors.get(tool_use["id"])
-        if error is not None:
-            return error
-        name = tool_use["input"]["name"]
-        piece = reply.sends.fact_pieces.get(tool_use["id"])
-        if piece is None:
-            return f"{name} went in on the keypad." if "keys" in reply.times \
-                else f"{name} was not sent."
-        if not any(spoken is piece for spoken in self._spoken):
-            return f"The other person did not hear {name}."
-        if interrupted and self._spoken[-1] is piece:
-            return (f"The other person cut in while the voice said {name}, "
-                    "and may have missed a part.")
-        return f"The other person heard {name}."
-
-    @staticmethod
-    def _tool_result_text(reply: Reply, name: str) -> str:
-        match name:
-            case "keys_press":
-                return reply.sends.keys_result
-            case "silence":
-                return "You stayed silent."
-            case "call_end":
-                return "The call is ending."
-            case _:
-                return "Your supervisors have the request."
-
     def _latency_publish(self, reply: Reply, is_final: bool) -> None:
-        """Publish the `reply.latency` event of the reply at most once
-
-        Every step of the latency is known after the reply marks
-        `first_audio`. The playback calls `_latency_publish()` with
-        `is_final` false for each chunk that plays. The first call after
-        `first_audio` publishes the event. `_finish()` publishes the event,
-        with `is_final` true, for a reply that never marks `first_audio`:
-        stored openers alone, keys alone, and silence never mark
-        `first_audio`.
-        """
-        times = reply.times
-        # The latency of a reply counts from the end of a turn, and a
-        # prompted reply answers no turn. A reply that never asked Claude,
-        # such as the reply to a turn of hold music, has no `ask` time and no
-        # `reply.latency` event.
-        if "published" in times or "ask" not in times or reply.is_prompted:
-            return
-        if not is_final and "first_audio" not in times:
-            return
-        times["published"] = asyncio.get_running_loop().time()
-        speech_end = times["pause"] - PAUSE_FRAMES * FRAME_MS / 1000
-
-        def step_ms(start: str | None, end: str) -> int | None:
-            if end not in times or (start is not None and start not in times):
-                return None
-            began = speech_end if start is None else times[start]
-            return round((times[end] - began) * 1000)
-
-        # Because a reply that only presses keys or stays silent has no first
-        # word, the `claude` step of the reply ends at `message`, the end of
-        # the response from Claude.
-        claude_end = "first_word" if "first_word" in times else "message"
-
-        self._events.publish("reply.latency", said_seq=reply.said_seq,
-                             turn_probability=round(reply.turn_probability, 2),
-                             latency_ms={
-            "first_sound": step_ms(None, "played"),
-            "turn": step_ms("pause", "turn"),
-            "transcribe": step_ms("turn", "heard"),
-            "wait": step_ms("heard", "ask"),
-            "claude": step_ms("ask", claude_end),
-            "speech": step_ms("first_word", "first_audio"),
-            "keys": step_ms(None, "keys")})
+        speech_end = reply.times["pause"] - PAUSE_FRAMES * FRAME_MS / 1000
+        latency = reply.latency_take(speech_end, is_final)
+        if latency is not None:
+            self._events.publish("reply.latency", **latency)
 
     def _interrupt(self) -> None:
         self._playback_cut(want_keys=True)
@@ -855,7 +720,7 @@ class Conversation:
         self._reply_drop()
         # Nobody transcribes a turn that the end of the call cuts off, so the
         # recordings leave out the turn when the turn could hold a fact.
-        if self._brief.private_fact:
+        if self.brief.private_fact:
             self.speaker.heard_erase(self._frames)
         if self._playing is not None:
             self.speaker.clear()

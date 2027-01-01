@@ -214,7 +214,7 @@ class AttachAudioTest(AbstractCallsTest):
                               in FakeHeadset.opened], [False, True])
 
     def _request_take_over(self) -> None:
-        self._call()._assist_request({
+        self._call()._assists.request({
             "mode": "take_over", "reason": "They insist on a person.",
             "needed": [], "timeout_s": None})
 
@@ -278,7 +278,7 @@ class AttachAudioTest(AbstractCallsTest):
                 app = AttachApp(call_id, socket_path=self.socket_path)
                 async with app.run_test(size=(120, 40)) as pilot:
                     await self._call_screen(pilot, app)
-                    self.registry._calls[call_id]._assist_request({
+                    self.registry._calls[call_id]._assists.request({
                         "mode": "take_over", "reason": "Please.",
                         "needed": [], "timeout_s": None})
                     await self._request_wait(pilot, app)
@@ -356,7 +356,7 @@ class AttachAudioTest(AbstractCallsTest):
             # 4. The time limit of the request passes.
             self._request_take_over()
             await self._request_wait(pilot, app)
-            self._call()._assist_expire(3)
+            self._call()._assists._expire(3)
             await self._answered_wait(pilot, app)
             # 5. The call ends.
             self._request_take_over()
@@ -370,7 +370,7 @@ class AttachAudioTest(AbstractCallsTest):
         async with app.run_test() as pilot:
             await self._call_screen(pilot, app)
             await self._until(pilot, lambda: app.screen_stack[1]._client)
-            self._call()._assist_request({
+            self._call()._assists.request({
                 "mode": "listen_in", "reason": "Hear this.", "needed": [], "timeout_s": None})
             await self._until(pilot, lambda: app.audio.call_id == call_id)
             self.assertEqual(app.audio.mode(call_id), "listen_in")

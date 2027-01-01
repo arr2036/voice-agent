@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from voice_agent.conversation import MODELS
+from voice_agent.models import MODELS
 from voice_agent.validation import params_check
 from voice_agent.verdict import verdict_create
 

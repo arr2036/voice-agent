@@ -14,7 +14,7 @@ the user message.
 import asyncio
 import json
 
-from .conversation import MODELS
+from .models import MODELS
 from .settings import brief_create, brief_update
 from .validation import document
 

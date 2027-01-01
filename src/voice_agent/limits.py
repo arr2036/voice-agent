@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .speech import HEARING_RATE
+from .pcm import HEARING_RATE
 
 # A frame whose level, as a root mean square, is below this counts as silence:
 # about -46 dB. The quiet parts of recorded calls were below -57 dB. Hold music

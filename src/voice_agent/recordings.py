@@ -11,6 +11,7 @@ the call has closed.
 """
 
 import asyncio
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ import soundfile
 
 from .pronunciation import pronunciation_fix
 from .settings import CallSettings
-from .pcm import SPEAKING_RATE
+from .pcm import HEARING_RATE, SPEAKING_RATE
 
 
 def flac_write(path: Path, audio: np.ndarray, rate: int) -> None:
@@ -166,10 +167,28 @@ class CallRecordings:
             return None
         return self.folder / f"{seq}.flac"
 
-    def whole_path(self, side: str) -> Path:
-        """Return the path of the whole-call file of `side`, such as
-        "agent"."""
-        return self.folder / f"{side}.flac"
+    def whole_save(self, heard: list[np.ndarray],
+                   sent: tuple[int, list[np.ndarray]] | None) -> None:
+        """Start writing both sides of the whole call.
+
+        The agent's audio goes in `agent.flac`, and the pieces of the audio
+        in `agent.json`. `heard` is the audio of the other person, as the
+        speech detector received the audio, and goes in `them.flac`. A line
+        that codes the agent's audio on the way out, such as SIP, also gives
+        `sent`, the rate and the audio as the line sent the audio, which goes
+        in `line.flac`. Each file holds silence in place of a private fact.
+        """
+        self.write(self.folder / "agent.flac", self.agent.audio(),
+                   SPEAKING_RATE)
+        pieces_path = self.folder / "agent.json"
+        pieces_path.write_text(json.dumps(self.agent.pieces(), indent=1))
+        pieces_path.chmod(0o600)
+        for name, rate, chunks in (("them", HEARING_RATE, heard),
+                                   ("line", *(sent or (0, None)))):
+            if chunks is not None:
+                self.write(self.folder / f"{name}.flac",
+                           np.concatenate(chunks) if chunks
+                           else np.zeros(0, dtype=np.float32), rate)
 
     def write(self, path: Path, audio: np.ndarray, rate: int) -> None:
         """Start writing `audio` to `path`, on a thread."""

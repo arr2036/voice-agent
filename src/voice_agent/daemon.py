@@ -25,7 +25,7 @@ import anthropic
 from .call import CallResources
 from .config import sip_settings_load
 from .connection import ClientConnection
-from .conversation import DEFAULT_MODEL, MODELS
+from .models import DEFAULT_MODEL, MODELS
 from .paths import CALLS_PATH, SOCKET_PATH
 from .pjsip_endpoint import PjsipEndpoint
 from .registry import CallRegistry
