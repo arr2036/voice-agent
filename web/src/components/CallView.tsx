@@ -132,9 +132,15 @@ export function CallView(props: { callId: string; seq?: number }) {
             </button>
           </Show>
         </div>
-        <p class="line-clamp-2 px-4 pb-2 text-sm text-dim">
+        {/* The box ends half way down a line, which shows that the goal scrolls.
+            The tabindex lets a keyboard scroll the goal. */}
+        <section
+          class="mx-4 mb-2 max-h-17.5 overflow-y-auto overscroll-contain text-sm whitespace-pre-line text-dim"
+          aria-label="Goal"
+          tabindex="0"
+        >
           {feed.started()?.brief.goal}
-        </p>
+        </section>
       </header>
       <Transcript feed={feed} seq={props.seq} />
       <footer class="border-t border-line bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -401,6 +407,8 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
   const callId = () => props.feed.callId;
   const isLocal = () => props.feed.started()?.to.startsWith("local:") ?? false;
   const isPaused = () => props.feed.audio().output_mode === "none";
+  // The keypad would cover the transcript on a phone.
+  const roomForKeypad = () => (isKeypadOpen() ? "max-lg:hidden" : "");
 
   const modeSet = (mode: UserMode) => {
     audioUnlock();
@@ -421,25 +429,25 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
 
   return (
     <>
-      <div class="flex flex-wrap gap-2">
-        <Show when={!isLocal()}>
+      <Show when={!isLocal()}>
+        <div class="grid grid-cols-2 gap-2">
           <Show
             when={props.mode === "agent"}
             fallback={
               <button
                 type="button"
-                class="button flex-1"
+                class="button"
                 disabled={app.audio.isChanging()}
                 onClick={() => modeSet("agent")}
               >
                 <EarOff size={18} />{" "}
-                {props.mode === "take_over" ? "Leave" : "Stop"}
+                {props.mode === "take_over" ? "Leave" : "Stop listening"}
               </button>
             }
           >
             <button
               type="button"
-              class="button flex-1"
+              class="button"
               disabled={app.audio.isChanging()}
               onClick={() => modeSet("listen_in")}
             >
@@ -451,7 +459,7 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
             fallback={
               <button
                 type="button"
-                class="button button-primary flex-1"
+                class="button button-primary"
                 disabled={app.audio.isChanging()}
                 onClick={() => modeSet("take_over")}
               >
@@ -461,19 +469,33 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
           >
             <button
               type="button"
-              class="button button-primary flex-1"
+              class="button button-primary"
               disabled={app.audio.isChanging()}
               onClick={() => modeSet("listen_in")}
             >
               <Undo2 size={18} /> Hand back
             </button>
           </Show>
+        </div>
+      </Show>
+      <div class="grid auto-cols-fr grid-flow-col gap-2">
+        <Show when={app.audio.callId() === callId() && app.audio.isTalking()}>
+          <button
+            type="button"
+            class={["button tile", { "button-danger": app.audio.isMuted() }]}
+            aria-pressed={app.audio.isMuted() ? "true" : "false"}
+            onClick={() => app.audio.muteToggle()}
+          >
+            <Show when={app.audio.isMuted()} fallback={<Mic size={18} />}>
+              <MicOff size={18} />
+            </Show>
+            {app.audio.isMuted() ? "Muted" : "Mute"}
+          </button>
         </Show>
         <Show when={props.mode !== "take_over"}>
           <button
             type="button"
-            class="button"
-            aria-label={isPaused() ? "Resume the agent" : "Pause the agent"}
+            class="button tile"
             onClick={() =>
               app.tell("call.assist", {
                 call_id: callId(),
@@ -482,59 +504,54 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
             }
           >
             <Show when={isPaused()} fallback={<Pause size={18} />}>
-              <Play size={18} /> Resume
+              <Play size={18} />
             </Show>
+            {isPaused() ? "Resume agent" : "Pause agent"}
           </button>
+        </Show>
+        <Show when={app.audio.callId() === callId()}>
+          <OutputButton />
         </Show>
         <button
           type="button"
-          class={["button", { "bg-raised": isKeypadOpen() }]}
-          aria-label="Keypad"
+          class={["button tile", { "bg-raised": isKeypadOpen() }]}
           aria-expanded={isKeypadOpen() ? "true" : "false"}
           onClick={() => setIsKeypadOpen((isOpen) => !isOpen)}
         >
-          <Grid3x3 size={18} />
+          <Grid3x3 size={18} /> Keypad
         </button>
       </div>
       <Show when={app.audio.callId() === callId()}>
-        <div class="flex flex-wrap items-center justify-center gap-2 text-sm">
-          <Show when={app.audio.isTalking()}>
-            <button
-              type="button"
-              class={["button", { "button-danger": app.audio.isMuted() }]}
-              aria-pressed={app.audio.isMuted() ? "true" : "false"}
-              onClick={() => app.audio.muteToggle()}
-            >
-              <Show when={app.audio.isMuted()} fallback={<Mic size={18} />}>
-                <MicOff size={18} />
-              </Show>
-              {app.audio.isMuted() ? "Muted" : "Mute"}
-            </button>
-          </Show>
-          <OutputButton />
+        <fieldset
+          class={[
+            "flex items-stretch overflow-hidden rounded-lg border border-line",
+            roomForKeypad(),
+          ]}
+          aria-label="Volume"
+        >
           <button
             type="button"
-            class="button"
+            class="button button-quiet w-16 rounded-none"
             aria-label="Quieter"
             disabled={app.audio.gainDb() <= GAIN_MIN_DB}
             onClick={() => app.audio.gainStep(-GAIN_STEP_DB)}
           >
             <Minus size={18} />
           </button>
-          <span class="w-20 text-center tabular-nums" title="Volume">
-            {app.audio.gainDb() > 0 ? "+" : ""}
+          <output class="flex flex-1 items-center justify-center border-x border-line text-sm tabular-nums">
+            Volume {app.audio.gainDb() > 0 ? "+" : ""}
             {app.audio.gainDb()} dB
-          </span>
+          </output>
           <button
             type="button"
-            class="button"
+            class="button button-quiet w-16 rounded-none"
             aria-label="Louder"
             disabled={app.audio.gainDb() >= GAIN_MAX_DB}
             onClick={() => app.audio.gainStep(GAIN_STEP_DB)}
           >
             <Plus size={18} />
           </button>
-        </div>
+        </fieldset>
       </Show>
       <Show when={isKeypadOpen()}>
         <Keypad
@@ -552,7 +569,7 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
         />
       </Show>
       <form
-        class="flex gap-2"
+        class={["flex gap-2", roomForKeypad()]}
         onSubmit={(event) => {
           event.preventDefault();
           void guide();
@@ -590,12 +607,12 @@ function OutputButton() {
     <Show when={isPhone && app.audio.outputs().length > 1}>
       <button
         type="button"
-        class="button"
+        class="button tile"
         aria-label={`Sound plays on ${label()}, change`}
         onClick={() => app.audio.outputNext()}
       >
         <Volume2 size={18} />
-        <span class="max-w-28 truncate">{label()}</span>
+        <span class="max-w-full truncate">{label()}</span>
       </button>
     </Show>
   );

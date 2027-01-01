@@ -74,6 +74,11 @@
     }
   }
 
+  /* The symbol stands above the word, so four buttons fit across a phone. */
+  .tile {
+    @apply min-w-0 flex-col gap-1 px-1 py-2 text-xs;
+  }
+
   .button-primary {
     @apply border-transparent bg-primary text-on-primary;
   }
