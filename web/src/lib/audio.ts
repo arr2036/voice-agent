@@ -39,14 +39,34 @@ let context: AudioContext | undefined;
 let output: Output | undefined;
 let worklet: Promise<void> | undefined;
 
+/** Tells an iPhone what the page does with audio. A page that says nothing
+ * goes silent with the Silent switch as soon as the microphone closes:
+ * https://github.com/WebKit/WebKit/blob/86b56ec50b12315889a7b8594dde13fba683647a/Source/WebCore/platform/audio/cocoa/MediaSessionManagerCocoa.mm#L188-L204 */
+function audioTypeSet(type: "playback" | "play-and-record"): void {
+  const { audioSession } = navigator as Navigator & {
+    audioSession?: { type: string };
+  };
+  if (audioSession) audioSession.type = type;
+}
+
 /** Starts the audio of the page. A browser plays audio only after a tap, so
  * each button that can lead to audio calls the function at once. */
 export function audioUnlock(): void {
-  context ??= new AudioContext({ latencyHint: "interactive" });
+  context ??= contextCreate();
   output ??= new Output(context);
   worklet ??= context.audioWorklet.addModule(workletUrl);
   worklet.catch(() => undefined);
   if (context.state !== "running") context.resume().catch(() => undefined);
+}
+
+function contextCreate(): AudioContext {
+  audioTypeSet("playback");
+  const created = new AudioContext({ latencyHint: "interactive" });
+  // A phone interrupts the audio, for example for another phone call.
+  created.addEventListener("statechange", () => {
+    if (created.state !== "running") created.resume().catch(() => undefined);
+  });
+  return created;
 }
 
 /** Plays on another device from now on. */
@@ -162,6 +182,9 @@ export class CallAudio {
     if (this.microphone) return;
     const { audio } = await contextReady(this.options.devices);
     const { input } = this.options.devices;
+    // The type stays until the audio of the call closes, so the sound goes on
+    // in the same place after a hand back.
+    audioTypeSet("play-and-record");
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -238,6 +261,7 @@ export class CallAudio {
     this.isClosed = true;
     this.microphoneClose();
     this.player?.disconnect();
+    audioTypeSet("playback");
   }
 
   private pieceSend(piece: Float32Array): void {
