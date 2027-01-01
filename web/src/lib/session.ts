@@ -70,7 +70,11 @@ export class Session {
   ) {}
 
   /** Opens the session. The promise `closed` resolves when the session ends. */
-  async open(): Promise<{ closed: Promise<void>; protocol: number }> {
+  async open(): Promise<{
+    closed: Promise<void>;
+    protocol: number;
+    debug: boolean;
+  }> {
     const response = await this.fetch("/session", { method: "POST" });
     const name = response.headers.get("x-session");
     if (!response.ok || !name || !response.body) {
@@ -78,10 +82,13 @@ export class Session {
     }
     this.path = `/session/${name}`;
     const closed = this.read(response.body);
-    const reply = await this.request<{ protocol: number }>("ping", {
-      client: "user",
-    });
-    return { closed, protocol: reply.protocol };
+    const reply = await this.request<{ protocol: number; debug: boolean }>(
+      "ping",
+      {
+        client: "user",
+      },
+    );
+    return { closed, ...reply };
   }
 
   close(): void {

@@ -30,7 +30,7 @@ LOG = logging.getLogger("voice_agent.protocol")
 # Raise the version when a message changes so that a peer that is one
 # version behind would misread the message, such as a field that a client
 # needs and an older daemon leaves out.
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 
 # The request that opens a session, and the header that names the session.
 # The path of every other request starts with the path of the session.
@@ -80,7 +80,8 @@ class ControlClient:
     """One connection to the daemon, as one party: "user" or "claude".
 
     `async with ControlClient("user") as client:` connects, and sends a
-    `ping`, which sets `version` and `protocol` to those of the daemon.
+    `ping`, which sets `version`, `protocol`, and `is_debug` to those of the
+    daemon.
     Without `transport`, the client connects as `config.ini` says.
     """
 
@@ -103,6 +104,8 @@ class ControlClient:
         self._all_calls: asyncio.Queue | None = None
         self.version: str | None = None
         self.protocol: int | None = None
+        # Whether the daemon runs with `--debug`.
+        self.is_debug = False
         # Set once the daemon has closed the connection.
         self.closed = asyncio.Event()
         self._close_reason = "the daemon closed the connection"
@@ -122,6 +125,7 @@ class ControlClient:
             raise
         self.version = reply["version"]
         self.protocol = reply["protocol"]
+        self.is_debug = reply["debug"]
         return self
 
     async def _session_open(self) -> None:

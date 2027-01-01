@@ -1,7 +1,7 @@
 // The messages of the daemon that the page reads. `openrpc/requests.json` and
 // `openrpc/events.json` in the daemon define every message.
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type Party = "other" | "agent" | "user" | "claude" | "daemon";
 

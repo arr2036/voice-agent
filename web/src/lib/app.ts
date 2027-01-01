@@ -97,6 +97,8 @@ export function createApp() {
   });
   const [view, setView] = createSignal<View>(viewRead());
   const [list, setList] = createStore<{ calls: Call[] }>({ calls: [] });
+  // Whether the daemon runs with `--debug`.
+  const [isDebug, setIsDebug] = createSignal(false);
   const [total, setTotal] = createSignal(0);
   const [isMore, setIsMore] = createSignal(false);
   const [toasts, setToasts] = createSignal<Toast[]>([]);
@@ -217,11 +219,12 @@ export function createApp() {
   async function connect(): Promise<Connection> {
     const opened = new Session(token, eventTake, callRemove);
     try {
-      const { closed, protocol } = await opened.open();
+      const { closed, protocol, debug } = await opened.open();
       if (protocol > PROTOCOL_VERSION) {
         // The daemon serves the newer page too.
         location.reload();
       }
+      setIsDebug(debug);
       session = opened;
       audio.sessionSet(opened);
       // The page follows the calls before the page reads the list, so the
@@ -292,6 +295,7 @@ export function createApp() {
     connection,
     view,
     list,
+    isDebug,
     total,
     isMore,
     toasts,

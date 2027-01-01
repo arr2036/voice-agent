@@ -980,7 +980,8 @@ class ClientCheckTest(unittest.IsolatedAsyncioTestCase):
             match request["method"]:
                 case "ping":
                     replies.append({"result": {"version": "0",
-                                               "protocol": PROTOCOL_VERSION}})
+                                               "protocol": PROTOCOL_VERSION,
+                                               "debug": False}})
                 case "call.subscribe":
                     params = {"call_id": ENDED_CALL_ID,
                               "time": "2026-12-29T01:45:08.000Z", "seq": 2}
@@ -1101,7 +1102,8 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                         os.environ, {"ANTHROPIC_API_KEY": "made-up"}):
                 serving = asyncio.create_task(daemon._serve(
                     argparse.Namespace(voice="", no_openers=True,
-                                       no_notify=True, model="")))
+                                       no_notify=True, model="",
+                                       debug=True)))
                 # The daemon creates the folder, and then the socket.
                 with FolderWatch(Path(parent)) as watch:
                     while not folder.exists():
@@ -1110,7 +1112,9 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                     while not socket_path.exists():
                         await asyncio.wait_for(watch.wait(), 5)
                 # The daemon answers only after the daemon has set the mode.
-                async with ControlClient("user", UnixTransport(socket_path)):
+                async with ControlClient(
+                        "user", UnixTransport(socket_path)) as client:
+                    self.assertTrue(client.is_debug)
                     self.assertEqual(stat.S_IMODE(
                         socket_path.stat().st_mode), 0o600)
                     self.assertEqual(stat.S_IMODE(folder.stat().st_mode),

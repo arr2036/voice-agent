@@ -38,10 +38,13 @@ afterEach(() => {
 });
 
 test("a reply finds its request, and every request holds the token", async () => {
-  const daemon = daemonFake(() => ({ result: { protocol: 5 } }));
+  const daemon = daemonFake(() => ({ result: { protocol: 6, debug: false } }));
   const session = new Session("secret", () => undefined);
-  expect((await session.open()).protocol).toBe(5);
-  await expect(session.request("call.list")).resolves.toEqual({ protocol: 5 });
+  expect((await session.open()).protocol).toBe(6);
+  await expect(session.request("call.list")).resolves.toEqual({
+    protocol: 6,
+    debug: false,
+  });
   expect(daemon.sent.map((request) => request.path)).toEqual([
     "/session",
     "/session/abc/rpc",
@@ -55,7 +58,7 @@ test("a reply finds its request, and every request holds the token", async () =>
 test("an error reply rejects the request", async () => {
   daemonFake((method) =>
     method === "ping"
-      ? { result: { protocol: 5 } }
+      ? { result: { protocol: 6, debug: false } }
       : { error: { code: -32003, message: "unknown call" } },
   );
   const session = new Session("secret", () => undefined);
@@ -64,7 +67,7 @@ test("an error reply rejects the request", async () => {
 });
 
 test("events carry the call, and the end of a subscription is null", async () => {
-  const daemon = daemonFake(() => ({ result: { protocol: 5 } }));
+  const daemon = daemonFake(() => ({ result: { protocol: 6, debug: false } }));
   const seen: [string, CallEvent | null][] = [];
   const deleted: string[] = [];
   const session = new Session(
@@ -89,7 +92,9 @@ test("events carry the call, and the end of a subscription is null", async () =>
 
 test("the end of the session rejects what waits", async () => {
   const daemon = daemonFake((method) =>
-    method === "ping" ? { result: { protocol: 5 } } : { method: "ignored" },
+    method === "ping"
+      ? { result: { protocol: 6, debug: false } }
+      : { method: "ignored" },
   );
   const session = new Session("secret", () => undefined);
   const { closed } = await session.open();

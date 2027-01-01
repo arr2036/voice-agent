@@ -89,7 +89,8 @@ async def _serve(args: argparse.Namespace) -> None:
              else PjsipEndpoint(sip_settings)) as sip:
         registry = CallRegistry(CallResources(speech, client, CALLS_PATH,
                                               sip, args.model),
-                                is_notified=not args.no_notify)
+                                is_notified=not args.no_notify,
+                                is_debug=args.debug)
         await registry.store.trash_erase_left()
         servers = [UnixServer(registry, SOCKET_PATH)]
         await servers[0].start()
@@ -122,6 +123,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
     parser.add_argument("--no-notify", action="store_true",
                         help="post no macOS notification for an assist "
                              "request")
+    parser.add_argument("--debug", action="store_true",
+                        help="let the clients offer practice calls and debug "
+                             "events")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")

@@ -243,7 +243,8 @@ class ClientSession:
                                ErrorCode.CLIENT_ALREADY_SET)
         self._party = client
         return {"version": version("voice-agent"),
-                "protocol": PROTOCOL_VERSION}
+                "protocol": PROTOCOL_VERSION,
+                "debug": self._registry.is_debug}
 
     async def _start(self, params: dict) -> dict:
         brief, values = await brief_split(params["brief"], self._party)

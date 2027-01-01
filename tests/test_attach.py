@@ -459,7 +459,22 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(len(app.screen.query(FactRow)), 3)
 
+    async def test_the_form_offers_debug_events_only_for_debugging(
+            self) -> None:
+        for is_debug in (False, True):
+            with self.subTest(is_debug=is_debug):
+                self.registry.is_debug = is_debug
+                app = AttachApp(transport=UnixTransport(self.socket_path))
+                async with app.run_test() as pilot:
+                    await self._screen_wait(pilot, app, CallSelectScreen)
+                    await pilot.press("ctrl+n")
+                    await self._screen_wait(pilot, app, NewCallScreen)
+                    self.assertEqual(len(app.screen.query("#debug")),
+                                     is_debug)
+                    self.assertIs(app.screen.request()["debug"], False)
+
     async def test_the_form_builds_the_start_request(self) -> None:
+        self.registry.is_debug = True
         app = AttachApp(transport=UnixTransport(self.socket_path))
         async with app.run_test(notifications=True) as pilot:
             await pilot.pause()

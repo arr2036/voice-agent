@@ -74,6 +74,7 @@ Result:
 |---|---|---|---|
 | `version` | string | yes |  |
 | `protocol` | integer | yes | At least 0. |
+| `debug` | boolean | yes | Whether the daemon runs with --debug. A client offers practice calls and debug events only when true. |
 
 Errors: -32002 (client is already set).
 

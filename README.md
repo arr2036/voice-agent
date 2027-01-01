@@ -91,6 +91,8 @@ The daemon does not use the microphone or the speaker of the Mac. The daemon wri
 
 `voice-agent setup --remove` stops the daemon, deletes the app, and deletes the login item. To run the daemon in a terminal instead of at login, run `voice-agent daemon`.
 
+With `voice-agent daemon --debug`, the form for a new call also offers the debug events. On the web page, the form also offers practice calls with a simulated person, or with you as the other person.
+
 ## Commands
 
 Claude Code starts calls to telephone numbers, through the MCP server (see [Use the agent from Claude Code](#use-the-agent-from-claude-code)). The commands below follow and steer calls, and hold practice calls.

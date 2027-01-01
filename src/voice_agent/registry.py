@@ -39,9 +39,11 @@ class CallRegistry:
     """
 
     def __init__(self, resources: CallResources,
-                 is_notified: bool = False) -> None:
+                 is_notified: bool = False, is_debug: bool = False) -> None:
         self._resources = resources
         self._is_notified = is_notified
+        # Whether the clients offer the options for debugging.
+        self.is_debug = is_debug
         self.store = CallStore(resources.calls_path)
         self._search = CallSearch(resources.calls_path)
         self._calls: dict[str, Call] = {}

@@ -70,9 +70,9 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
     draft.push(...factsOf(props.from));
   }, []);
 
-  // Practice calls are for debugging. A form filled from a call of another
-  // kind shows the kind, so that the user sees whom the call reaches.
-  const isKindShown = () => isDebug() || kind() !== "phone";
+  // A form filled from a call of another kind shows the kind, so that the user
+  // sees whom the call reaches.
+  const isKindShown = () => app.isDebug() || kind() !== "phone";
   // A practice call needs no number.
   const isTyped = () => kind() === "phone" || kind() === "address";
 
@@ -103,7 +103,7 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
         ),
       },
       audio: { save: isSaved() },
-      debug: isDebug(),
+      debug: app.isDebug() && isDebug(),
     };
   }
 
@@ -310,11 +310,13 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
               value={isSaved()}
               onChange={setIsSaved}
             />
-            <Choice
-              label="Show debug events"
-              value={isDebug()}
-              onChange={setIsDebug}
-            />
+            <Show when={app.isDebug()}>
+              <Choice
+                label="Show debug events"
+                value={isDebug()}
+                onChange={setIsDebug}
+              />
+            </Show>
           </div>
         </div>
       </div>

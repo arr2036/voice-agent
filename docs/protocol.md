@@ -89,7 +89,7 @@ A request names the parameters of the method in `params`, by name only. Every re
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": {"version": "0.2.0", "protocol": 5}
+  "result": {"version": "0.2.0", "protocol": 6, "debug": false}
 }
 ```
 

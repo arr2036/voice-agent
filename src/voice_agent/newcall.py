@@ -210,8 +210,9 @@ class NewCallScreen(Screen[str | None]):
                            id="assist")
             yield Checkbox("Save the recordings", audio.get("save", True),
                            id="save")
-            yield Checkbox("Debug events", self._start.get("debug", False),
-                           id="debug")
+            if self.app.client.is_debug:
+                yield Checkbox("Debug events",
+                               self._start.get("debug", False), id="debug")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -266,7 +267,8 @@ class NewCallScreen(Screen[str | None]):
                 "assist_request_allowed":
                     self.query_one("#assist", Checkbox).value},
             "audio": {"save": self.query_one("#save", Checkbox).value},
-            "debug": self.query_one("#debug", Checkbox).value}
+            "debug": any(box.value for box in self.query("#debug")
+                         .results(Checkbox))}
 
     async def action_start(self) -> None:
         """Starts the call, and closes the form with the ID of the call."""
