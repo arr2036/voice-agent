@@ -140,9 +140,9 @@ def audio_change_text(before: dict | None, after: dict) -> str:
 
 
 # The start of the line of each request of the agent, by the mode.
-_ASKS = {"text": "Agent asks for help: ",
-         "listen_in": "Agent asks you to listen in: ",
-         "take_over": "Agent asks you to take over: "}
+_ASKS = {"text": "Agent asks for help",
+         "listen_in": "Agent asks you to listen in",
+         "take_over": "Agent asks you to take over"}
 
 
 def take_over_is_asked(event: dict) -> bool:
@@ -161,7 +161,9 @@ def _ask_text(event: dict) -> str:
     """Return the line of a request of the agent, or of a request of Claude
     to take over."""
     if event["type"] == "assist.request":
-        return _ASKS[event["mode"]] + event["reason"]
+        wait = f" (waits {event['timeout_s']} s)" \
+            if event["timeout_s"] is not None else ""
+        return f"{_ASKS[event['mode']]}{wait}: {event['reason']}"
     return "Claude asks you to take over: " \
         + (event["text"] or "no reason given")
 
@@ -215,6 +217,8 @@ def event_text(event: dict, audio_before: dict | None = None,
             line = Text(f"Assist from {event['by']}: "
                         f"{event['text'] or f'changed {changed}'}",
                         "bold yellow")
+        case "assist.timeout":
+            line = Text("Nobody answered the agent in time", "bold yellow")
         case "audio.modify":
             line = Text(audio_change_text(audio_before, event["audio"]),
                         "bold yellow")
@@ -338,9 +342,9 @@ class RequestLine(TranscriptLine):
 
     def is_answered_by(self, event: dict) -> bool:
         """Return whether the event ends the request: an answer from any
-        client, a take-over, or the end of the call."""
+        client, the time limit, a take-over, or the end of the call."""
         match event["type"]:
-            case "assist.action":
+            case "assist.action" | "assist.timeout":
                 return self.assist_id is not None \
                     and event["assist_id"] == self.assist_id
             case "audio.modify":

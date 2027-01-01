@@ -146,13 +146,15 @@ class KeysTextTest(unittest.TestCase):
     """A key press takes the colour of the party that pressed the keys."""
 
     def test_each_request_of_the_agent_has_a_line(self) -> None:
-        for mode, start in (("text", "Agent asks for help: "),
-                            ("listen_in", "Agent asks you to listen in: "),
-                            ("take_over", "Agent asks you to take over: ")):
+        for mode, timeout_s, start in (
+                ("text", None, "Agent asks for help: "),
+                ("listen_in", None, "Agent asks you to listen in: "),
+                ("take_over", 30,
+                 "Agent asks you to take over (waits 30 s): ")):
             with self.subTest(mode=mode):
                 event = {"type": "assist.request", "assist_id": 1,
                          "mode": mode, "reason": "They want a name.",
-                         "needed": []}
+                         "needed": [], "timeout_s": timeout_s}
                 self.assertEqual(event_text(event).plain,
                                  start + "They want a name.")
                 self.assertEqual(take_over_is_asked(event),

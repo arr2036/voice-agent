@@ -216,7 +216,7 @@ class AttachAudioTest(AbstractCallsTest):
     def _request_take_over(self) -> None:
         self._call()._assist_request({
             "mode": "take_over", "reason": "They insist on a person.",
-            "needed": []})
+            "needed": [], "timeout_s": None})
 
     async def _request_wait(self, pilot, app) -> RequestLine:
         """Wait for a request whose buttons show."""
@@ -280,7 +280,7 @@ class AttachAudioTest(AbstractCallsTest):
                     await self._call_screen(pilot, app)
                     self.registry._calls[call_id]._assist_request({
                         "mode": "take_over", "reason": "Please.",
-                        "needed": []})
+                        "needed": [], "timeout_s": None})
                     await self._request_wait(pilot, app)
                     await pilot.pause()
                     if answer == "button":
@@ -353,7 +353,12 @@ class AttachAudioTest(AbstractCallsTest):
                           "speak.", line.text)
             await pilot.press("ctrl+f")
             await self._answered_wait(pilot, app)
-            # 4. The call ends.
+            # 4. The time limit of the request passes.
+            self._request_take_over()
+            await self._request_wait(pilot, app)
+            self._call()._assist_expire(3)
+            await self._answered_wait(pilot, app)
+            # 5. The call ends.
             self._request_take_over()
             await self._request_wait(pilot, app)
             await self.client.request("call.stop", call_id=call_id)
@@ -366,7 +371,7 @@ class AttachAudioTest(AbstractCallsTest):
             await self._call_screen(pilot, app)
             await self._until(pilot, lambda: app.screen_stack[1]._client)
             self._call()._assist_request({
-                "mode": "listen_in", "reason": "Hear this.", "needed": []})
+                "mode": "listen_in", "reason": "Hear this.", "needed": [], "timeout_s": None})
             await self._until(pilot, lambda: app.audio.call_id == call_id)
             self.assertEqual(app.audio.mode(call_id), "listen_in")
 

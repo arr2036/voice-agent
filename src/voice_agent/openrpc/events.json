@@ -434,7 +434,7 @@
     {
       "name": "assist.request",
       "summary": "The agent asked for help with the assist_request tool",
-      "description": "The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the agent asks the user to listen, and a client of the user joins with audio.open. take_over: the agent tells the other person that the agent asks a person to join, then carries on with the call. A client of the user shows the request, and the user either takes over, with a call.assist that sets audio.output_mode user, or declines, with a call.assist that holds text; both answer the request with the assist_id. The daemon changes no mode for a request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. A request that has no answer when the call ends stays unanswered in the call log.",
+      "description": "The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the agent asks the user to listen, and a client of the user joins with audio.open. take_over: the agent tells the other person that the agent asks a person to join, then carries on with the call. A client of the user shows the request, and the user either takes over, with a call.assist that sets audio.output_mode user, or declines, with a call.assist that holds text; both answer the request with the assist_id. The daemon changes no mode for a request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. With timeout_s, a request that nobody answers in time ends with an assist.timeout event. A request that has no answer when the call ends stays unanswered in the call log.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -491,6 +491,18 @@
               "type": "string"
             },
             "description": "text mode: the facts that the agent asks for, as may_give_out keys. Empty otherwise."
+          }
+        },
+        {
+          "name": "timeout_s",
+          "required": true,
+          "schema": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many seconds the request waits for an answer. Null waits until the call ends."
           }
         }
       ]
@@ -599,6 +611,44 @@
               "string",
               "null"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "assist.timeout",
+      "summary": "Nobody answered a request of the agent in time",
+      "description": "Follows an assist.request with a timeout_s, once the time has passed without an answer. The request is over: a call.assist with the assist_id fails with -32011, and guidance with assist_id null still works. The agent learns that nobody answered, and speaks as soon as the other person is not speaking.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "assist_id",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The assist_id of the assist.request."
           }
         }
       ]

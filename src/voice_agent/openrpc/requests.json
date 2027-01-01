@@ -958,7 +958,7 @@
           },
           "assist_open": {
             "type": "array",
-            "description": "The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. A listen_in request needs no answer. Empty for an ended call.",
+            "description": "The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. The time limit of a request also ends the request. A listen_in request needs no answer. Empty for an ended call.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -1023,6 +1023,7 @@
           "reply.latency",
           "assist.request",
           "assist.action",
+          "assist.timeout",
           "audio.modify",
           "call.stopped",
           "call.error",

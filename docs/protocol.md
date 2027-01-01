@@ -271,7 +271,8 @@ When `brief.assist_request_allowed` is true, the agent asks for help with the `a
     "assist_id": 1,
     "mode": "text",
     "reason": "They ask for the callback number.",
-    "needed": ["callback number"]
+    "needed": ["callback number"],
+    "timeout_s": null
   }
 }
 ```
@@ -304,6 +305,8 @@ The agent can also ask the user to take the call over, with `mode` `take_over`, 
 - To accept a take-over, a client of the user sends `call.assist` with the `assist_id` and `audio.output_mode` `user`.
 - To decline a take-over, a client sends `call.assist` with the `assist_id` and a `text` that tells the agent to continue.
 - To listen in, a client sends `audio.open`. A `listen_in` request does not need an answer.
+
+The agent can limit the time that a request waits. When `timeout_s` is not null, and nobody answers within that many seconds, the daemon publishes `assist.timeout` with the `assist_id`. The daemon then tells the agent that nobody answered, and the agent continues without the answer. An answer after the time limit fails with error -32011.
 
 An assist request takes one answer. `call.assist` with `assist_id` null guides the agent unprompted. The daemon records each `call.assist` as an `assist.action` event.
 
@@ -413,6 +416,6 @@ The agent on a call has four tools. The tools are Claude tool schemas that the d
 | `call_end` | `code` (`goal_result.completed`, `goal_result.not_completed`, or `goal_result.voicemail`), and `reason` | Ends the call, with a `call.stopped` event that has `by` set to `agent`. |
 | `keys_press` | `keys`, and `reason` | Presses `keys` on the phone keypad after the words of the same reply have played. The daemon publishes a `line.keys` event with `by` set to `agent`. |
 | `silence` | `reason` | Says nothing for the turn. The agent calls `silence` for a recording, an automated menu, or hold music. The daemon does not publish an event. |
-| `assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, and `needed` | Asks the user for help. The daemon publishes an `assist.request` event. The agent has the tool only when `brief.assist_request_allowed` is true. |
+| `assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, `needed`, and `timeout_s` (seconds, or null for no limit) | Asks the user for help. The daemon publishes an `assist.request` event. The agent has the tool only when `brief.assist_request_allowed` is true. |
 
 The call is in a menu while the last reply of the agent called `keys_press` or `silence`, or while the call is on hold. In a menu, a reply that calls `keys_press` or `silence` does not say any words, because an automated menu takes any words as an answer.

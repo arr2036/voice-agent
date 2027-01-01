@@ -88,6 +88,9 @@ Asking for help:
   that you are asking a person to join. Carry on with the call until
   guidance tells you that the person has taken over, or has declined. Use
   mode "listen_in" to let a person hear the call while you carry on.
+- Set timeout_s when the other person will not wait for long, such as 30 for
+  "I can hold for half a minute". When the time is up, tell them that nobody
+  can join now, and carry on.
 """
 
 _NAMED = """\

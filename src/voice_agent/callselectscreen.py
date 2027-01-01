@@ -29,7 +29,8 @@ _PAGE_MIN = 10
 
 # The events that change a `list` entry, which the list follows.
 _LIST_EVENTS = ["call.started", "call.state", "line.said", "audio.modify",
-                "assist.request", "assist.action"]
+                "assist.request", "assist.action",
+                "assist.timeout"]
 
 
 class CallSelectScreen(Screen):

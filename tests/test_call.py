@@ -236,6 +236,46 @@ class AudioSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._audio_events(), [
             {"input_mode": "agent", "output_mode": "agent", "save": True}])
 
+    def _request_take_over(self, timeout_s: int | None) -> None:
+        self.call._assist_request({
+            "mode": "take_over", "reason": "They insist on a person.",
+            "needed": [], "timeout_s": timeout_s})
+
+    def _timeouts(self) -> list[int]:
+        return [event["assist_id"] for event in self.call.events.backlog
+                if event["type"] == "assist.timeout"]
+
+    async def test_a_request_without_an_answer_ends_in_time(self) -> None:
+        now = asyncio.get_running_loop().time()
+        self._request_take_over(None)
+        self.assertEqual(self.call._assist_timers, [])
+        self._request_take_over(30)
+        timer, = self.call._assist_timers
+        self.assertAlmostEqual(timer.when() - now, 30, delta=1)
+        # The timer runs the same function.
+        self.call._assist_expire(2)
+        self.assertEqual(self._timeouts(), [2])
+        self.assertIn("Nobody answered assist request 2",
+                      self.call.conversation._instructions[-1])
+        # A late answer fails, and the request without a limit still waits.
+        with self.assertRaisesRegex(RequestError, "has timed out"):
+            self.call.assist("user", {"assist_id": 2, "text": "Coming."})
+        self.call.assist("user", {"assist_id": 1, "text": "Carry on."})
+        await self.call.conversation.agent_silence(want_cut=False)
+
+    async def test_an_answered_request_does_not_time_out(self) -> None:
+        self._request_take_over(30)
+        self.call.assist("user", {"assist_id": 1, "text": "Carry on."})
+        self.call._assist_expire(1)
+        # A take-over without the assist_id answers the request too.
+        self._request_take_over(30)
+        self.call.assist("user", {"audio": {"output_mode": "user"}},
+                         object())
+        await self.call._audio_task
+        self.call._assist_expire(2)
+        self.assertEqual(self._timeouts(), [])
+        await self.call.conversation.agent_silence(want_cut=False)
+
     async def test_keys_from_a_client_name_the_assist_action(self) -> None:
         seq = self.call.assist("claude", {"keys": "12"})
         keys, = [event for event in self.call.events.backlog

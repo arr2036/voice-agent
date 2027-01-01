@@ -436,7 +436,7 @@ Fields:
 
 The agent asked for help with the assist_request tool.
 
-The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the agent asks the user to listen, and a client of the user joins with audio.open. take_over: the agent tells the other person that the agent asks a person to join, then carries on with the call. A client of the user shows the request, and the user either takes over, with a call.assist that sets audio.output_mode user, or declines, with a call.assist that holds text; both answer the request with the assist_id. The daemon changes no mode for a request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. A request that has no answer when the call ends stays unanswered in the call log.
+The agent has the tool only when brief.assist_request_allowed is true. text: the agent keeps the other person talking until a call.assist with the assist_id answers. listen_in: the agent asks the user to listen, and a client of the user joins with audio.open. take_over: the agent tells the other person that the agent asks a person to join, then carries on with the call. A client of the user shows the request, and the user either takes over, with a call.assist that sets audio.output_mode user, or declines, with a call.assist that holds text; both answer the request with the assist_id. The daemon changes no mode for a request. The daemon also posts a macOS notification with the reason, unless the daemon runs with --no-notify. With timeout_s, a request that nobody answers in time ends with an assist.timeout event. A request that has no answer when the call ends stays unanswered in the call log.
 
 Fields:
 
@@ -449,6 +449,7 @@ Fields:
 | `mode` | [AssistMode](#assistmode) | yes |  |
 | `reason` | string | yes | Why the agent asks, in the agent's words. |
 | `needed` | array of string | yes | Text mode: the facts that the agent asks for, as may_give_out keys. Empty otherwise. |
+| `timeout_s` | integer or null | yes | How many seconds the request waits for an answer. Null waits until the call ends. At least 1. |
 
 ### assist.action
 
@@ -470,6 +471,21 @@ Fields:
 | `audio` | [AudioUpdate](#audioupdate) or null | yes |  |
 | `debug` | boolean or null | yes |  |
 | `keys` | string or null | yes |  |
+
+### assist.timeout
+
+Nobody answered a request of the agent in time.
+
+Follows an assist.request with a timeout_s, once the time has passed without an answer. The request is over: a call.assist with the assist_id fails with -32011, and guidance with assist_id null still works. The agent learns that nobody answered, and speaks as soon as the other person is not speaking.
+
+Fields:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+| `time` | [Time](#time) | yes |  |
+| `seq` | [Seq](#seq) | yes |  |
+| `assist_id` | integer | yes | The assist_id of the assist.request. At least 1. |
 
 ### audio.modify
 
@@ -694,12 +710,12 @@ The state of the call. The part before the dot says whether the agent listens; t
 | `audio` | object | yes |  |
 | `audio.input_mode` | string | yes |  |
 | `audio.output_mode` | string | yes |  |
-| `assist_open` | array of object | yes | The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. A listen_in request needs no answer. Empty for an ended call. |
+| `assist_open` | array of object | yes | The assist requests still waiting for an answer: a text request until a call.assist answers the request, and a take_over request until a call.assist answers the request or the user takes over. The time limit of a request also ends the request. A listen_in request needs no answer. Empty for an ended call. |
 | `last_said` | null or object | yes | The latest said event of the call, or null before any party speaks. |
 
 ### EventType
 
-`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `audio.modify`, `call.stopped`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.line`, `debug.detail`.
+`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `assist.timeout`, `audio.modify`, `call.stopped`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.line`, `debug.detail`.
 
 ### EventFilter
 

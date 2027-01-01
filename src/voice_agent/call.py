@@ -39,6 +39,7 @@ from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_update)
 from .speech import HEARING_RATE, SPEAKING_RATE, SpeechEngine
+from .summary import call_summary
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,8 @@ class Call:
         self._answer: asyncio.Task | None = None
         self._agent: asyncio.Task | None = None
         self._audio_task: asyncio.Task | None = None
+        # The timers of the assist requests that have a time limit.
+        self._assist_timers: list[asyncio.TimerHandle] = []
         self.operator = OperatorAudio(resources.speech, self._user_speak,
                                       self._user_said)
         # The client that has taken the call over, and the client that is
@@ -150,6 +153,8 @@ class Call:
                 self._recording_save()
             await self._recordings.wait()
         finally:
+            for timer in self._assist_timers:
+                timer.cancel()
             await self._stack.aclose()
             self.closed.set()
 
@@ -355,6 +360,11 @@ class Call:
                for event in self.events.backlog):
             raise RequestError(f'assist "{assist_id}" is already answered',
                                ErrorCode.UNKNOWN_ASSIST)
+        if any(event["type"] == "assist.timeout"
+               and event["assist_id"] == assist_id
+               for event in self.events.backlog):
+            raise RequestError(f'assist "{assist_id}" has timed out',
+                               ErrorCode.UNKNOWN_ASSIST)
 
     def _assist_request(self, request: dict) -> None:
         """Number and publish an assist request of the agent.
@@ -373,6 +383,22 @@ class Call:
                        "the call until guidance tells you that the user has "
                        "joined.")
         self.conversation.notice(notice)
+        if request["timeout_s"] is not None:
+            self._assist_timers.append(asyncio.get_running_loop().call_later(
+                request["timeout_s"], self._assist_expire, assist_id))
+
+    def _assist_expire(self, assist_id: int) -> None:
+        """End an assist request that nobody has answered in time, and let
+        the agent say so at once."""
+        if not any(request["assist_id"] == assist_id for request
+                   in call_summary(self.call_id, self.events.backlog)
+                   ["assist_open"]):
+            return
+        self.events.publish("assist.timeout", assist_id=assist_id)
+        self.conversation.notice(
+            f"Nobody answered assist request {assist_id} in time, and the "
+            "request is over. Carry on without the answer.")
+        self.conversation.reply_request()
 
     def _audio_set(self, audio: AudioSettings, by: str,
                    assist_seq: int | None, want_reply: bool = False) -> None:

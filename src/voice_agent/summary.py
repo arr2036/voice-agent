@@ -58,7 +58,8 @@ class CallSummary:
                 self._assist_open[event["assist_id"]] = {
                     name: event[name]
                     for name in ("assist_id", "mode", "reason", "needed")}
-            case "assist.action" if event["assist_id"] is not None:
+            case "assist.action" | "assist.timeout" \
+                    if event["assist_id"] is not None:
                 self._assist_open.pop(event["assist_id"], None)
             case "line.said":
                 entry["last_said"] = {"by": event["by"],

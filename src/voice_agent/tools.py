@@ -33,8 +33,16 @@ ASSIST_TOOL = {
             "needed": {"type": "array", "items": {"type": "string"},
                        "description": ("text mode: each fact you need, "
                                        "named as a short description")},
+            "timeout_s": {"type": ["integer", "null"],
+                          "description": ("How many seconds to wait for an "
+                                          "answer. After that, the request "
+                                          "ends and you are told that "
+                                          "nobody answered. null: wait until "
+                                          "the call ends. A listen_in "
+                                          "request has no answer, so use "
+                                          "null.")},
         },
-        "required": ["mode", "reason", "needed"],
+        "required": ["mode", "reason", "needed", "timeout_s"],
         "additionalProperties": False,
     },
     "strict": True,

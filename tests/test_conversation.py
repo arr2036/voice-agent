@@ -313,6 +313,26 @@ class ConversationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.requests, [])
 
 
+    async def test_the_agent_limits_the_wait_for_an_answer(self) -> None:
+        for mode, given, timeout_s in (("take_over", 30, 30),
+                                       ("text", None, None),
+                                       ("text", 0, None),
+                                       ("listen_in", 30, None)):
+            with self.subTest(mode=mode, given=given):
+                requests = asyncio.Queue()
+                self.conversation.on_assist_request = requests.put_nowait
+                self.client.tool_use = SimpleNamespace(
+                    type="tool_use", id="toolu_1", name="assist_request",
+                    input={"mode": mode, "reason": "They insist.",
+                           "needed": [], "timeout_s": given})
+                self.conversation.instruct("Ask.", "user")
+                self.conversation.reply_request()
+                async with asyncio.timeout(5):
+                    request = await requests.get()
+                self.assertEqual(request, {
+                    "mode": mode, "reason": "They insist.", "needed": [],
+                    "timeout_s": timeout_s})
+
     async def test_the_agent_hangs_up_after_the_silence_goes_out(self) -> None:
         speaker = DrainingSpeaker(self.conversation.on_speaker_drained)
         self.conversation.speaker = speaker

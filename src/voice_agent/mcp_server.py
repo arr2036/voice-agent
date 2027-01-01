@@ -50,8 +50,9 @@ To run a call:
    ends. Without MCP events, follow the call with wait, with the same event
    types: pass seq_pos 0 the first time, and the seq_pos of the result
    every time after. get reads the call and its events at once.
-3. assist: answer an assist.request (pass its assist_id), or guide the
-   agent unprompted (assist_id null). Facts go in brief.may_give_out.
+3. assist: answer an assist.request (pass its assist_id) within its
+   timeout_s, if the request has one, or guide the agent unprompted
+   (assist_id null). Facts go in brief.may_give_out.
 4. stop: end the call, if the agent has not ended the call already.
 
 Every event, and the logs of ended calls, stay available to list and get

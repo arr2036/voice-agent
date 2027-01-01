@@ -249,12 +249,17 @@ class Reply:
                 case "assist_request":
                     mode = fields.get("mode")
                     needed = fields.get("needed")
+                    timeout_s = fields.get("timeout_s")
                     self.assist_requests.append({
                         "mode": mode if mode in ASSIST_MODES else "text",
                         "reason": reason,
                         "needed": [item for item in needed
                                    if isinstance(item, str)]
-                        if isinstance(needed, list) else []})
+                        if isinstance(needed, list) else [],
+                        "timeout_s": timeout_s
+                        if isinstance(timeout_s, int) and timeout_s > 0
+                        and mode != "listen_in"
+                        else None})
 
     def _elapsed(self) -> int:
         return round((self._loop.time() - self.times["pause"]) * 1000)

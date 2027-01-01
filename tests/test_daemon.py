@@ -47,7 +47,7 @@ ENDED_CALL = [
      "by": "other", "text": "Hello?", "audio_path": None},
     {"type": "assist.request", "time": "2026-12-29T01:45:12.000Z", "seq": 4,
      "assist_id": 1, "mode": "text", "reason": "Need a number",
-     "needed": ["callback number"]},
+     "needed": ["callback number"], "timeout_s": None},
     {"type": "line.said", "time": "2026-12-29T01:45:13.000Z", "seq": 5,
      "by": "agent", "text": "Goodbye.", "audio_path": None},
     {"type": "call.stopped", "time": "2026-12-29T01:45:14.000Z", "seq": 6,
