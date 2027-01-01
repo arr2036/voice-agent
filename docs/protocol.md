@@ -44,7 +44,7 @@ The daemon uses HTTP/2 on the socket and on the TCP port. The socket uses HTTP/2
 
 | Request | Content |
 |---|---|
-| `POST /session` | Opens a session. The `x-session` header of the response names the session. The body of the response carries every message from the daemon, for as long as the session lasts. |
+| `POST /session` | Opens a session. The `x-session` header of the response names the session. The body of the response starts with an empty line, which a client skips, and then carries every message from the daemon, for as long as the session lasts. |
 | `POST /session/<id>/rpc` | The requests of the client, in the body. |
 | `GET /session/<id>/audio/<call_id>/other`, `GET /session/<id>/audio/<call_id>/agent` | The two voices of a call, after `audio.open` (see [Hear a call](#hear-a-call)). |
 | `POST /session/<id>/microphone/<call_id>/<number>` | The microphone of the client, after `audio.open`. |

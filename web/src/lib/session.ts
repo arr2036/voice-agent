@@ -145,7 +145,9 @@ export class Session {
   private async read(body: ReadableStream<Uint8Array>): Promise<void> {
     try {
       for await (const line of linesRead(body)) {
-        this.take(JSON.parse(line) as Message);
+        // The daemon starts the response with an empty line, because Safari
+        // reports a response only once the first byte arrives.
+        if (line) this.take(JSON.parse(line) as Message);
       }
     } catch {
       // A network that goes away ends the session, as the daemon does.

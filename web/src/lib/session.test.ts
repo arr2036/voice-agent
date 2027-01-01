@@ -16,6 +16,7 @@ function daemonFake(answer: (method: string) => object) {
       const body = new ReadableStream<Uint8Array>({
         start: (controller) => {
           messages = controller;
+          controller.enqueue(encoder.encode("\n"));
         },
       });
       return new Response(body, { headers: { "x-session": "abc" } });

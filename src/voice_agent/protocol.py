@@ -158,7 +158,9 @@ class ControlClient:
     async def _read_run(self) -> None:
         try:
             async for line in self._messages.lines():
-                self._message_take(json.loads(line))
+                # The daemon starts the response with an empty line.
+                if line:
+                    self._message_take(json.loads(line))
         finally:
             self._http.close()
             self.closed.set()

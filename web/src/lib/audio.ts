@@ -22,6 +22,8 @@ const LIMIT_S = 0.6;
 // headphones, until this long after the voice.
 const MUTE_LEVEL = 0.01;
 const MUTE_TAIL_MS = 300;
+// How long the audio of the browser can take to start after a tap.
+const START_LIMIT_MS = 3000;
 
 export interface AudioDevices {
   input: string;
@@ -61,10 +63,28 @@ async function contextReady(devices: AudioDevices): Promise<SinkContext> {
       throw new DaemonError("the speaker did not open, choose another");
     });
   }
-  if (context.state !== "running") {
-    throw new DaemonError("the browser blocks the audio, tap Listen in");
-  }
+  await started(context);
   return context;
+}
+
+/** Waits until the audio runs. Safari takes a moment to start the audio after
+ * the tap, and never starts the audio without a tap. */
+function started(audio: AudioContext): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (audio.state !== "running") return;
+      clearTimeout(timer);
+      audio.removeEventListener("statechange", check);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      audio.removeEventListener("statechange", check);
+      reject(new DaemonError("the browser blocks the audio, tap again"));
+    }, START_LIMIT_MS);
+    audio.addEventListener("statechange", check);
+    audio.resume().then(check, () => undefined);
+    check();
+  });
 }
 
 export interface CallAudioOptions {
@@ -109,13 +129,6 @@ export class CallAudio {
       Record<"other" | "agent" | "microphone", { path: string }>
     >("audio.open", { call_id: callId });
     this.microphonePath = paths.microphone.path;
-    const voices = await Promise.all([
-      session.get(paths.other.path),
-      session.get(paths.agent.path),
-    ]);
-    if (voices.some((voice) => !voice.ok || !voice.body)) {
-      throw new DaemonError("the daemon ended the audio of the call");
-    }
     const options: PlayerOptions = {
       prebufferSamples: PREBUFFER_S * audio.sampleRate,
       limitSamples: LIMIT_S * audio.sampleRate,
@@ -132,8 +145,10 @@ export class CallAudio {
       this.levelsReport();
     };
     this.player.connect(audio.destination);
+    // Safari reports the response of a voice only once the voice has sound,
+    // which a call that rings does not have yet, so nothing waits here.
     void this.voicesPlay(
-      voices.map((voice) => voice.body as ReadableStream<Uint8Array>),
+      [session.get(paths.other.path), session.get(paths.agent.path)],
       audio.sampleRate,
     );
   }
@@ -229,17 +244,22 @@ export class CallAudio {
   }
 
   private async voicesPlay(
-    [other, agent]: ReadableStream<Uint8Array>[],
+    responses: Promise<Response>[],
     rate: number,
   ): Promise<void> {
     const upOther = new Resampler(16000, rate);
     const upAgent = new Resampler(24000, rate);
-    const others = framesRead(other, OTHER_FRAME);
-    const agents = framesRead(agent, AGENT_FRAME);
     // The two resamplers can end a frame a sample apart.
     let otherRest = new Float32Array(0);
     let agentRest = new Float32Array(0);
     try {
+      const [others, agents] = (await Promise.all(responses)).map(
+        (response, index) => {
+          // The daemon refuses the voices of a call that has just ended.
+          if (!response.ok || !response.body) throw new DaemonError("no voice");
+          return framesRead(response.body, index ? AGENT_FRAME : OTHER_FRAME);
+        },
+      );
       // The two voices cover the same time, frame by frame.
       for await (const otherFrame of others) {
         const { done, value: agentFrame } = await agents.next();

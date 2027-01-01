@@ -187,6 +187,10 @@ class AbstractClientServer(ABC):
         self._sessions[name] = session
         stream.respond(200, "application/x-ndjson",
                        fields={SESSION_HEADER: name, **_NOT_STORED})
+        # Safari reports a response only once the first byte of the body
+        # arrives, and the page waits for the response. An empty line brings
+        # the first byte.
+        stream.write(b"\n")
         session.client.rpc_open(stream)
         try:
             await stream.gone.wait()

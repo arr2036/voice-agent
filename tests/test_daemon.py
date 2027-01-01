@@ -216,7 +216,8 @@ class RawConnection:
             self._reading = asyncio.ensure_future(anext(self._lines))
         line = await asyncio.wait_for(asyncio.shield(self._reading), 5)
         self._reading = None
-        return json.loads(line)
+        # The daemon starts the response with an empty line.
+        return json.loads(line) if line else await self.read()
 
     def close(self) -> None:
         """Close the connection."""

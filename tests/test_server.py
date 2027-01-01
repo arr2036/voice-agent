@@ -86,6 +86,9 @@ class Browser:
         headers = await asyncio.wait_for(self._messages.response_wait(), 5)
         self.path = f"/session/{headers['x-session']}"
         self._lines = self._messages.lines()
+        # Safari waits for the first byte of the response before Safari
+        # reports the response, so a line comes before any request.
+        self.first_line = await asyncio.wait_for(anext(self._lines), 5)
         await self.call("ping", client="user")
 
     async def message(self) -> dict:
@@ -162,6 +165,7 @@ class AbstractServerTest(ABC):
     async def test_short_requests_get_replies_on_the_session(self) -> None:
         browser = await self._browser()
         await browser.session_open()
+        self.assertEqual(browser.first_line, b"")
         call_id = await self._call_start(browser)
         reply = await browser.call("call.list")
         self.assertEqual([call["call_id"] for call in reply["call"]],
