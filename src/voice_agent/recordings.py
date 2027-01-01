@@ -167,23 +167,30 @@ class CallRecordings:
             return None
         return self.folder / f"{seq}.flac"
 
-    def whole_save(self, heard: list[np.ndarray],
+    def whole_save(self, heard: list[np.ndarray] | None,
                    sent: tuple[int, list[np.ndarray]] | None) -> None:
-        """Start writing both sides of the whole call.
+        """Write `agent.json`, and start writing the audio of both sides of
+        the whole call. `wait()` returns once the audio files are complete.
 
-        The agent's audio goes in `agent.flac`, and the pieces of the audio
-        in `agent.json`. `heard` is the audio of the other person, as the
-        speech detector received the audio, and goes in `them.flac`. A line
-        that codes the agent's audio on the way out, such as SIP, also gives
-        `sent`, the rate and the audio as the line sent the audio, which goes
-        in `line.flac`. Each file holds silence in place of a private fact.
+        - `agent.flac` holds the audio of the agent.
+        - `agent.json` holds the text and the times of each piece of the
+          agent's audio.
+        - `them.flac` holds `heard`, the audio of the other person as the
+          speech detector received the audio. The line keeps the audio only
+          when the call starts with `audio.save` on. Otherwise `heard` is
+          None, and the file is empty.
+        - `line.flac` holds `sent`, the rate and the audio that the line sent.
+          Only a line that encodes the agent's audio, such as SIP, has `sent`.
+
+        Each audio file holds silence in place of a private fact, and
+        `agent.json` holds the label of the fact.
         """
         self.write(self.folder / "agent.flac", self.agent.audio(),
                    SPEAKING_RATE)
         pieces_path = self.folder / "agent.json"
         pieces_path.write_text(json.dumps(self.agent.pieces(), indent=1))
         pieces_path.chmod(0o600)
-        for name, rate, chunks in (("them", HEARING_RATE, heard),
+        for name, rate, chunks in (("them", HEARING_RATE, heard or []),
                                    ("line", *(sent or (0, None)))):
             if chunks is not None:
                 self.write(self.folder / f"{name}.flac",

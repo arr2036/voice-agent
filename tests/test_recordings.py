@@ -1,11 +1,15 @@
 """Tests for the recording of what the agent said."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+import soundfile
 
-from voice_agent.recordings import AgentRecording
+from voice_agent.recordings import AgentRecording, CallRecordings
 from voice_agent.pcm import SPEAKING_RATE
+from voice_agent.settings import CallSettings
 
 
 def chunk(seconds: float) -> np.ndarray:
@@ -50,6 +54,29 @@ class AgentRecordingTest(unittest.TestCase):
     def test_nothing_is_cut_after_the_last_chunk_played(self) -> None:
         self.recording.add(chunk(1.0), 10.0, "Goodbye.", 1)
         self.assertIsNone(self.recording.interrupt(11.5))
+
+
+class WholeSaveTest(unittest.IsolatedAsyncioTestCase):
+    """The files of the whole call."""
+
+    async def test_a_call_that_kept_no_heard_audio_saves_an_empty_file(
+            self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            recordings = CallRecordings(Path(folder), CallSettings())
+            recordings.whole_save(None, None)
+            await recordings.wait()
+            self.assertEqual(sorted(path.name for path
+                                    in Path(folder).iterdir()),
+                             ["agent.flac", "agent.json", "them.flac"])
+
+    async def test_saves_the_sent_audio_at_the_rate_of_the_line(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            recordings = CallRecordings(Path(folder), CallSettings())
+            chunk = np.zeros(80, np.float32)
+            recordings.whole_save([chunk], (8000, [chunk, chunk]))
+            await recordings.wait()
+            line = soundfile.info(Path(folder) / "line.flac")
+            self.assertEqual((line.samplerate, line.frames), (8000, 160))
 
 
 if __name__ == "__main__":
