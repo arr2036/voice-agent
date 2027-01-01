@@ -17,10 +17,10 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
 
-      - name: Install uv and Python 3.12
+      - name: Install uv and Python 3.14
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           enable-cache: true
 
       - name: Install the locked dependencies
@@ -42,10 +42,10 @@ jobs:
           # hatch-vcs reads the version from the tags.
           fetch-depth: 0
 
-      - name: Install uv and Python 3.12
+      - name: Install uv and Python 3.14
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Build the wheel
         run: uv build --wheel -o dist
@@ -55,10 +55,10 @@ jobs:
       # versions cannot install.
       - name: Install the wheel with pip in a new virtual environment
         run: |
-          "$(uv python find 3.12)" -m venv /tmp/pip-venv
-          # pip 25.0.1, which this Python brings, fails on the requirement
-          # markers of a dependency with "Invalid version: 'music'". pip
-          # 26.0 installs the wheel.
+          "$(uv python find 3.14)" -m venv /tmp/pip-venv
+          # pip 25.0.1 fails on the requirement markers of a dependency with
+          # "Invalid version: 'music'". pip 26.0 installs the wheel, so the
+          # step upgrades whichever pip this Python brings.
           /tmp/pip-venv/bin/python -m pip install --upgrade pip
           /tmp/pip-venv/bin/pip install dist/*.whl
 

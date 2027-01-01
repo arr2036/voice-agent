@@ -2,7 +2,7 @@
 name = "voice-agent"
 description = "Telephone voice agent with local speech models and Claude"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.14"
 dynamic = ["version"]
 dependencies = [
     "anthropic>=2.25,<3",
