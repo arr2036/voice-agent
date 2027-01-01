@@ -65,7 +65,6 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
     () => props.from?.audio.save ?? true,
   );
   const [isDebug, setIsDebug] = createSignal(() => props.from?.debug ?? false);
-  const [isStarting, setIsStarting] = createSignal(false);
   const [facts, setFacts] = createStore<Fact[]>((draft) => {
     draft.push(...factsOf(props.from));
   }, []);
@@ -110,9 +109,7 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
   async function start() {
     // The tap on the button lets the page play the audio of the call.
     audioUnlock();
-    setIsStarting(true);
     await app.callStart(request());
-    setIsStarting(false);
   }
 
   return (
@@ -137,10 +134,10 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
           type="submit"
           class="button button-primary"
           disabled={
-            isStarting() || (isTyped() && !to().trim()) || !goal().trim()
+            app.isStarting() || (isTyped() && !to().trim()) || !goal().trim()
           }
         >
-          {isStarting() ? "Starting" : "Call"}
+          {app.isStarting() ? "Starting" : "Call"}
         </button>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto">

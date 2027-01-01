@@ -3,11 +3,15 @@
 
 /** How many input samples on each side make one output sample. */
 const REACH = 16;
+// The filter is worked out once, at this many points for each input sample. A
+// phone has no time for a sine for each sample of a live call.
+const POINTS = 512;
 
 export class Resampler {
   private readonly step: number;
   private readonly cutoff: number;
   private readonly reach: number;
+  private readonly filter: Float32Array;
   // The input that the next output still needs, and the place of the next
   // output in that input.
   private kept: Float32Array;
@@ -18,6 +22,7 @@ export class Resampler {
     // Going down, a filter takes out what the lower rate cannot hold.
     this.cutoff = Math.min(1, to / from);
     this.reach = Math.ceil(REACH / this.cutoff);
+    this.filter = filterCreate(this.reach, this.cutoff);
     this.kept = new Float32Array(this.reach);
     this.position = this.reach;
   }
@@ -41,18 +46,29 @@ export class Resampler {
   }
 
   private sample(input: Float32Array, place: number): number {
+    const { filter, reach } = this;
+    const first = Math.floor(place) - reach + 1;
+    const last = Math.min(first + 2 * reach, input.length);
     let sum = 0;
-    const first = Math.floor(place) - this.reach + 1;
-    for (let index = first; index < first + 2 * this.reach; index++) {
-      const distance = index - place;
-      const angle = Math.PI * distance * this.cutoff;
-      const sinc = distance === 0 ? 1 : Math.sin(angle) / angle;
-      const window =
-        0.5 + 0.5 * Math.cos((Math.PI * distance) / (this.reach + 1));
-      sum += (input[index] ?? 0) * sinc * window * this.cutoff;
+    for (let index = Math.max(0, first); index < last; index++) {
+      sum +=
+        input[index] * filter[Math.round(Math.abs(index - place) * POINTS)];
     }
     return sum;
   }
+}
+
+/** The weight of an input sample, by the distance from the output sample. */
+function filterCreate(reach: number, cutoff: number): Float32Array {
+  const filter = new Float32Array((reach + 1) * POINTS + 1);
+  for (let point = 0; point < filter.length; point++) {
+    const distance = point / POINTS;
+    const angle = Math.PI * distance * cutoff;
+    const sinc = distance === 0 ? 1 : Math.sin(angle) / angle;
+    const window = 0.5 + 0.5 * Math.cos((Math.PI * distance) / (reach + 1));
+    filter[point] = sinc * window * cutoff;
+  }
+  return filter;
 }
 
 /** Joins the bytes of a stream into frames of 16-bit samples. */

@@ -63,6 +63,11 @@
     @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-card px-3 text-sm font-medium disabled:cursor-default disabled:opacity-45;
   }
 
+  /* A finger gets an answer at once, before the daemon answers. */
+  .button:not(:disabled):active {
+    @apply scale-97 brightness-85;
+  }
+
   @media (hover: hover) {
     .button:not(:disabled):hover {
       @apply border-dim;

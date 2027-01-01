@@ -54,11 +54,22 @@ export function CallView(props: { callId: string; seq?: number }) {
   // oxlint-disable-next-line solid/reactivity
   const feed = createFeed(app, props.callId);
   const [isDeleting, setIsDeleting] = createSignal(false);
+  const [isEnding, setIsEnding] = createSignal(false);
   onSettled(() => {
     void feed.open();
     return feed.close;
   });
   const isEnded = () => feed.state() === "ended";
+
+  /** Ends the call, and says so before the daemon answers. */
+  async function end() {
+    setIsEnding(true);
+    const isTaken = await app.tell("call.stop", {
+      call_id: props.callId,
+      reason: "stopped from the web page",
+    });
+    if (!isTaken) setIsEnding(false);
+  }
   const mode = () => app.audio.mode(props.callId);
 
   return (
@@ -112,14 +123,10 @@ export function CallView(props: { callId: string; seq?: number }) {
             <button
               type="button"
               class="button button-danger"
-              onClick={() =>
-                app.tell("call.stop", {
-                  call_id: props.callId,
-                  reason: "stopped from the web page",
-                })
-              }
+              disabled={isEnding()}
+              onClick={end}
             >
-              <PhoneOff size={18} /> End
+              <PhoneOff size={18} /> {isEnding() ? "Ending" : "End"}
             </button>
           </Show>
         </div>
@@ -136,6 +143,7 @@ export function CallView(props: { callId: string; seq?: number }) {
               <button
                 type="button"
                 class="button button-primary flex-1"
+                disabled={app.isStarting()}
                 onClick={() => app.redial(props.callId)}
               >
                 <Phone size={18} /> Redial

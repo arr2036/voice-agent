@@ -101,6 +101,7 @@ export function createApp() {
   const [isDebug, setIsDebug] = createSignal(false);
   const [total, setTotal] = createSignal(0);
   const [isMore, setIsMore] = createSignal(false);
+  const [isStarting, setIsStarting] = createSignal(false);
   const [toasts, setToasts] = createSignal<Toast[]>([]);
 
   let session: Session | null = null;
@@ -110,6 +111,7 @@ export function createApp() {
   let connectAgain: () => void = () => undefined;
   let hasOlder = false;
   let isPaging = false;
+  let startsNow = false;
 
   function notify(text: string, tone: Toast["tone"] = "info", callId?: string) {
     const id = ++toastId;
@@ -291,6 +293,68 @@ export function createApp() {
     return null;
   }
 
+  /** Runs one start of a call at a time, so that a second tap does not place a
+   * second call. */
+  async function once(step: () => Promise<void>): Promise<void> {
+    if (startsNow) return;
+    startsNow = true;
+    setIsStarting(true);
+    try {
+      await step();
+    } finally {
+      startsNow = false;
+      setIsStarting(false);
+    }
+  }
+
+  async function callStart(
+    fields: StartRequest,
+    wantsListen = false,
+  ): Promise<void> {
+    try {
+      const reply = await request<{ call_id: string }>("call.start", fields);
+      go({ name: "call", callId: reply.call_id }, current.name === "new");
+      if (wantsListen) void audio.modeSet(reply.call_id, "listen_in");
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  async function redial(callId: string): Promise<void> {
+    audioUnlock();
+    const from = await startedEvent(callId);
+    if (!from) return;
+    const facts = from.brief.private_fact ?? {};
+    if (Object.values(facts).some((fact) => fact.source === "text")) {
+      notify(
+        "Type the private facts again, no call log holds the values",
+        "info",
+      );
+      go({ name: "new", from });
+      return;
+    }
+    await callStart(
+      {
+        to: from.to,
+        brief: {
+          goal: from.brief.goal,
+          may_give_out: from.brief.may_give_out,
+          principal_name: from.brief.principal_name,
+          assist_request_allowed: from.brief.assist_request_allowed,
+          private_fact: Object.fromEntries(
+            Object.keys(facts).map((name) => [
+              name,
+              { source: "keychain" as const },
+            ]),
+          ),
+        },
+        audio: { save: from.audio.save ?? false },
+        debug: from.debug,
+      },
+      audio.wantsListen(),
+    );
+  }
+
   return {
     connection,
     view,
@@ -329,55 +393,15 @@ export function createApp() {
       }
     },
 
-    async callStart(fields: StartRequest, wantsListen = false) {
-      try {
-        const reply = await request<{ call_id: string }>("call.start", fields);
-        go({ name: "call", callId: reply.call_id }, current.name === "new");
-        if (wantsListen) void audio.modeSet(reply.call_id, "listen_in");
-      } catch (error) {
-        fail(error);
-      }
-    },
+    isStarting,
+    callStart: (fields: StartRequest) => once(() => callStart(fields)),
 
     async retry(callId: string): Promise<void> {
       const from = await startedEvent(callId);
       if (from) go({ name: "new", from });
     },
 
-    async redial(callId: string): Promise<void> {
-      audioUnlock();
-      const from = await startedEvent(callId);
-      if (!from) return;
-      const facts = from.brief.private_fact ?? {};
-      if (Object.values(facts).some((fact) => fact.source === "text")) {
-        notify(
-          "Type the private facts again, no call log holds the values",
-          "info",
-        );
-        go({ name: "new", from });
-        return;
-      }
-      await this.callStart(
-        {
-          to: from.to,
-          brief: {
-            goal: from.brief.goal,
-            may_give_out: from.brief.may_give_out,
-            principal_name: from.brief.principal_name,
-            assist_request_allowed: from.brief.assist_request_allowed,
-            private_fact: Object.fromEntries(
-              Object.keys(facts).map((name) => [
-                name,
-                { source: "keychain" as const },
-              ]),
-            ),
-          },
-          audio: { save: from.audio.save ?? false },
-          debug: from.debug,
-        },
-        audio.wantsListen(),
-      );
-    },
+    redial: (callId: string) => once(() => redial(callId)),
 
     /** Returns the ID of every ended call, page by page. */
     async endedIds(): Promise<string[]> {

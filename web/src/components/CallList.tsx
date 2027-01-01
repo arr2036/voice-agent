@@ -186,6 +186,7 @@ function CallRow(props: { call: Call }) {
           type="button"
           class="button button-quiet mr-2 text-primary"
           aria-label={`Call ${addressText(props.call.to)} again`}
+          disabled={app.isStarting()}
           onClick={() => app.redial(props.call.call_id)}
         >
           <Phone size={20} />
