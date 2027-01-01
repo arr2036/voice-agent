@@ -172,7 +172,7 @@ class ClientAudioTest(AbstractCallsTest):
             self) -> None:
         # The test sends more than a second of audio at once, which the
         # daemon would take for audio that arrives late.
-        patch = unittest.mock.patch.object(microphone, "_LATE_S", 60)
+        patch = unittest.mock.patch.object(microphone, "_BACKLOG_S", 60)
         patch.start()
         self.addCleanup(patch.stop)
         client = await self._connect()

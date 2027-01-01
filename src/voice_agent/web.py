@@ -1,10 +1,11 @@
-"""The web page: the files of the page, the secret of the page, and the TLS
-settings of the port. `TcpServer` in `server.py` serves the page.
+"""The web page: the files of the page, the token, and the TLS settings of the
+port. `TcpServer` in `server.py` serves the page.
 
-Any program on the network can reach the port, and any web page can make a
-browser send a request to the port. So each request of a session must hold
-the token, which only the user can read, and which another web page cannot
-send.
+When `address` is not a loopback address, any program on the network can reach
+the port. Any web page can also make a browser send a request to the port.
+Because of both risks, every request except a request for a file of the page
+must hold the token. Only the user can read the token file, and another web
+page does not have the token.
 """
 
 import argparse
@@ -14,7 +15,7 @@ import secrets
 import ssl
 from pathlib import Path
 
-from .config import ConfigError, WebSettings, web_settings_load
+from .config import WebSettings, web_settings_load
 from .paths import WEB_TOKEN_PATH
 from .server import PageFile
 
@@ -29,7 +30,8 @@ _CONTENT_TYPES = {".html": "text/html; charset=utf-8",
                   ".svg": "image/svg+xml", ".png": "image/png",
                   ".webmanifest": "application/manifest+json"}
 
-# The page runs only the scripts of the daemon, and talks only to the daemon.
+# The browser runs only scripts from the daemon, and lets the page connect only
+# to the daemon.
 _PAGE_FIELDS = {
     "content-security-policy":
         "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -40,7 +42,7 @@ _PAGE_FIELDS = {
     "referrer-policy": "no-referrer"}
 
 def token_read(path: Path = WEB_TOKEN_PATH) -> str:
-    """Return the token of the page, and create the token on first use."""
+    """Return the token, and create the token if the file does not exist."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
@@ -54,7 +56,8 @@ def token_read(path: Path = WEB_TOKEN_PATH) -> str:
 
 
 def page_load(page_path: Path = PAGE_PATH) -> dict[str, PageFile]:
-    """Return the files of the page, by the path of the request."""
+    """Return the files of the page, by the path of the request. Without a
+    built page, return no file, because programs do not need the page."""
     files = {}
     for path in page_path.rglob("*"):
         if path.suffix not in _CONTENT_TYPES:
@@ -65,16 +68,19 @@ def page_load(page_path: Path = PAGE_PATH) -> dict[str, PageFile]:
             if name.startswith("/assets/") else "no-cache"
         files[name] = PageFile(path.read_bytes(), _CONTENT_TYPES[path.suffix],
                                {**_PAGE_FIELDS, "cache-control": caching})
-    if "/index.html" not in files:
-        raise ConfigError(f"no web page in {page_path}, build the page with "
-                          "pnpm --dir web install and pnpm --dir web build")
-    files["/"] = files["/index.html"]
+    if "/index.html" in files:
+        files["/"] = files["/index.html"]
+    else:
+        LOG.warning("Serving programs only, no web page in %s. Build the page "
+                    "with pnpm --dir web install and pnpm --dir web build",
+                    page_path)
     return files
 
 
 def context_create(settings: WebSettings) -> ssl.SSLContext:
     """Return the TLS settings of the port. A connection that starts after
-    the certificate changes gets the new certificate."""
+    the certificate changes gets the new certificate. If the new certificate
+    does not load, the connection gets the old certificate."""
     def certificate_load() -> tuple[int, ssl.SSLContext]:
         loaded = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         loaded.minimum_version = ssl.TLSVersion.TLSv1_2

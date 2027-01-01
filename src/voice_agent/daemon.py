@@ -1,10 +1,11 @@
 """The voice-agent daemon: runs every call, and serves the control socket.
 
 The daemon loads the speech models once, and keeps the models for every
-call. Programs connect to the control socket in `paths.SOCKET_PATH`, and
-browsers to the TLS port of the web page, when the configuration has a
-`[web]` section. Both speak the protocol that docs/protocol.md describes.
-Every connection is asyncio, so nothing blocks and nothing polls.
+call. Programs connect to the control socket in `paths.SOCKET_PATH`.
+When the configuration has a `[web]` section, browsers and programs on other
+computers connect to a TLS port. Every client speaks the protocol that
+docs/protocol.md describes. Every connection is asyncio, so nothing blocks and
+nothing polls.
 
 Run `voice-agent daemon` to start the daemon by hand.
 """
@@ -53,9 +54,9 @@ async def _socket_prepare() -> None:
 
 
 async def _web_start(registry: CallRegistry) -> TcpServer | None:
-    """Serve the web page, when the configuration has a `[web]` section. A
-    web page that cannot start does not stop the daemon, because the calls do
-    not need the page."""
+    """Listen on the TLS port, when the configuration has a `[web]` section.
+    A port that does not open does not stop the daemon, because the calls do
+    not need the port."""
     try:
         settings = web_settings_load()
         if settings is None:
@@ -65,7 +66,7 @@ async def _web_start(registry: CallRegistry) -> TcpServer | None:
                            page_load())
         await server.start()
     except (OSError, ConfigError) as error:
-        LOG.error("Starting without the web page, %s", error)
+        LOG.error("Starting without the TLS port, %s", error)
         return None
     return server
 

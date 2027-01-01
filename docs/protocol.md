@@ -1,6 +1,6 @@
 # The voice-agent daemon protocol
 
-The voice-agent daemon runs every call. Clients start, follow, guide, and stop calls through the control socket of the daemon. The terminal interface (`voice-agent attach`) and the Model Context Protocol (MCP) server (`voice-agent mcp`) are both clients of the daemon.
+The voice-agent daemon runs every call. Clients start, follow, guide, and stop calls through the control socket of the daemon, or over TCP. The terminal interface (`voice-agent attach`), the web page, and the Model Context Protocol (MCP) server (`voice-agent mcp`) are clients of the daemon.
 
 The protocol is JSON-RPC 2.0. Two OpenRPC documents, a JSON format that describes JSON-RPC methods, describe every message, field by field:
 
@@ -38,19 +38,32 @@ The daemon listens on a Unix socket:
 
 Because the socket has mode 600, and the directory that holds the socket has mode 700, only the user who runs the daemon can connect.
 
-The daemon speaks HTTP/2 on the socket, without TLS and without an upgrade request (h2c with prior knowledge, RFC 9113, section 3.3). One connection carries the following streams:
+When the configuration has a `[web]` section, the daemon also listens on a TCP port, with Transport Layer Security (TLS). A client on the TCP port sends the token of the daemon in the header `authorization: Bearer <token>` with each request. Without the token, the daemon returns the status 401. Only a `GET` request for a file of the web page does not need the token. The socket does not need a token.
+
+The daemon uses HTTP/2 on the socket and on the TCP port. The socket uses HTTP/2 without TLS and without an upgrade request (h2c with prior knowledge, RFC 9113, section 3.3). A client sends the same requests on the socket and on the TCP port:
 
 | Request | Content |
 |---|---|
-| `POST /rpc` | The messages. The client opens the stream once, and keeps the stream open for as long as the client stays connected. The client writes messages in the body of the request, and the daemon writes messages in the body of the response. |
-| `GET /audio/<call_id>/other`, `GET /audio/<call_id>/agent`, `POST /audio/<call_id>/microphone` | The audio of one call, after `audio.open` (see [Hear a call](#hear-a-call)). |
-| `GET /recording/<call_id>/<seq>` | The recording of one event (see [Play a recording](#play-a-recording)). |
+| `POST /session` | Opens a session. The `x-session` header of the response names the session. The body of the response carries every message from the daemon, for as long as the session lasts. |
+| `POST /session/<id>/rpc` | The requests of the client, in the body. |
+| `GET /session/<id>/audio/<call_id>/other`, `GET /session/<id>/audio/<call_id>/agent` | The two voices of a call, after `audio.open` (see [Hear a call](#hear-a-call)). |
+| `POST /session/<id>/microphone/<call_id>/<number>` | The microphone of the client, after `audio.open`. |
+| `GET /session/<id>/recording/<call_id>/<seq>` | The recording of one event (see [Play a recording](#play-a-recording)). |
 
-The daemon returns the status 404 for any other path, for an audio stream without an audio session, and for a recording that does not exist.
+A client can send one `rpc` request, and keep writing to the request until the session ends. A client can also send each message in an `rpc` request of its own. A browser must send each message in a request of its own, because a browser cannot read the response to a request before the browser has sent the whole request. The replies always arrive in the response to `POST /session`.
+
+The daemon returns the status 404 in these cases:
+
+1. The session, the path, or the recording does not exist.
+2. The client requests a voice, or sends a microphone, without an audio session on the call.
+3. The client requests a voice that the audio session already sends.
+4. The client sends a microphone request with a number that the daemon has already passed.
 
 Every message is one JSON object on one line, in UTF-8, ended by a newline. This document pretty-prints the examples for reading. On the stream, each example is a single line.
 
-Closing the connection ends every subscription and every audio session that the connection holds. Closing the connection does not affect a call, except a call that the connection has taken over (see [Take a call over](#take-a-call-over)).
+A session ends when the client drops the response to `POST /session`, or when the connection closes. The end of a session ends every subscription and every audio session of the session. The end of a session does not affect a call, except a call that the session has taken over (see [Take a call over](#take-a-call-over)). One connection can carry several sessions. For example, several tabs of a browser can share one connection, and each tab has a session.
+
+In the sections below, and in the table under 'Terms', 'connection' means a session, not an HTTP/2 connection.
 
 ## Messages
 
@@ -76,7 +89,7 @@ A request names the parameters of the method in `params`, by name only. Every re
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": {"version": "0.2.0", "protocol": 4}
+  "result": {"version": "0.2.0", "protocol": 5}
 }
 ```
 
@@ -120,7 +133,7 @@ A notification carries the event in `params`: the `call_id` of the call, `time`,
 
 ## Parties
 
-A client declares the party of the connection in the `client` parameter of `ping`: `user` for the terminal interface, or `claude` for the MCP server. A connection can send `ping` at any time. A later `ping` must name the same client. `call.start`, `call.assist`, `call.stop`, `call.delete`, `audio.open`, and `audio.close` need a `ping` first, because each of the six methods needs the party. Every other method works without a `ping`.
+A client declares the party of the connection in the `client` parameter of `ping`: `user` for the terminal interface and the web page, or `claude` for the MCP server. A connection can send `ping` at any time. A later `ping` must name the same client. `call.start`, `call.assist`, `call.stop`, `call.delete`, `audio.open`, and `audio.close` need a `ping` first, because each of the six methods needs the party. Every other method works without a `ping`.
 
 The `by` field of an event names who did something on the call, from one set of actors:
 
@@ -128,7 +141,7 @@ The `by` field of an event names who did something on the call, from one set of 
 |---|---|
 | `agent` | The voice agent on the call |
 | `other` | The person at the other end of the line |
-| `user` | The user, through the terminal interface |
+| `user` | The user, through the terminal interface or the web page |
 | `claude` | Claude, through the MCP server |
 | `daemon` | The daemon itself, for an event that no other actor caused |
 
@@ -396,15 +409,17 @@ An assist request takes one answer. `call.assist` with `assist_id` null guides t
   "result": {
     "other": {"path": "/audio/20261229T014508Z/other", "rate": 16000},
     "agent": {"path": "/audio/20261229T014508Z/agent", "rate": 24000},
-    "microphone": {"path": "/audio/20261229T014508Z/microphone", "rate": 16000}
+    "microphone": {"path": "/microphone/20261229T014508Z", "rate": 16000}
   }
 }
 ```
 
-The client then opens the streams on the same connection:
+Add each path to the end of the path of the session, as in `/session/<id>/audio/20261229T014508Z/other`. The client then opens the streams:
 
 1. Open `other` and `agent` with `GET`. The daemon starts to send audio when both streams are open.
-2. Open `microphone` with `POST`, if the user can talk. The client can open `microphone` at any time during the audio session. While the user only listens, the client does not need to send audio on the `microphone` stream.
+2. Send the microphone with `POST`, if the user can talk. Add a number to the path. The number starts at 0 and counts up with each request. The daemon plays the requests in the order of the numbers. When a number is missing and more than 8 later requests wait, the daemon skips the missing number. A client can send the whole microphone in request 0, or a short piece in each request. The client can start the microphone at any time during the audio session. While the user only listens, the client does not need to send the microphone.
+
+The daemon drops microphone audio while more than 0.4 seconds of earlier microphone audio waits to play. Without the limit, the audio that arrives together after a pause of the network would delay every later word of the user. A client must send the microphone at the speed of the recording.
 
 Each stream holds signed 16-bit little-endian samples of one channel (pulse-code modulation, PCM), without a header. Because an HTTP/2 DATA frame can end in the middle of a sample, a client must join the bytes before the client reads the samples.
 
@@ -454,9 +469,9 @@ While `audio.output_mode` is not `agent`, the daemon does not start a reply. The
 On a `local:` call, the user of a client is the other person:
 
 1. The call rings until a client sends `audio.open`. The first client to send `audio.open` answers the call.
-2. The call starts when the client that answered the call opens the `microphone` stream.
+2. The call starts when the client that answered the call sends the first request of the microphone.
 3. For each audio frame that arrives on the `microphone` stream, the daemon sends the client the audio frame of the agent for the same time. A client must send audio without a pause, and must send silence for a muted microphone.
-4. The call ends with `call.hung_up` when the `microphone` stream ends.
+4. The call ends with `call.hung_up` when the audio session of the client ends.
 
 The call ends with `call.no_answer` when no client answers within 60 seconds.
 

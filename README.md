@@ -98,6 +98,7 @@ Claude Code starts calls to telephone numbers, through the MCP server (see [Use 
 | Command | What the command does |
 |---|---|
 | `voice-agent attach` | Choose a call, follow the transcript and the audio levels, and steer the call. Listen to a call, or talk on a call, with your headset. |
+| `voice-agent web` | Print the address of the web page (see [Use the web page](#use-the-web-page)). |
 | `voice-agent mictest` | Hold a practice call through the microphone and speakers of the Mac. |
 | `voice-agent check` | Transcribe the recorded speech of the agent in a call, to check the voice for mistakes. |
 | `voice-agent mcp` | Run the MCP server, so that Claude Code can start and steer calls. |
@@ -195,6 +196,72 @@ The daemon hangs up when a call is stuck: when the line stays silent for 75 seco
 **If you quit `attach`, or `attach` loses the connection to the daemon, while you have taken a call over, the daemon ends the call.** Without you on the call, the other person would not hear anybody.
 
 When the agent or Claude asks you to take a call over, the transcript of the call shows the request with the reason and two buttons. Click a button, or press Ctrl-T to take the call over or Ctrl-F to decline. On any other screen, `attach` shows a notification, and the request waits in the transcript. The agent can set a time limit for a request, such as 30 seconds when the other person does not want to wait. After that time, the agent carries on without you. The agent continues to run the call until you answer, and `attach` does not open the microphone before you accept.
+
+## Use the web page
+
+With the web page, you can start, follow, steer, and take over calls in a browser on the Mac, on a phone, or on another computer.
+
+A package that you install from the GitHub repository with `pip` does not contain the page. To get the page, install Node.js and pnpm. Then run the commands below in a copy of the repository, to build the page and install voice-agent with the page:
+
+```sh
+pnpm --dir web install
+pnpm --dir web build
+pip install .
+```
+
+The daemon serves the page only when `~/.config/voice-agent/config.ini` has a `[web]` section:
+
+```ini
+[web]
+host = mac.example.net
+address = 127.0.0.1
+certificate = ~/.config/voice-agent/web.crt
+key = ~/.config/voice-agent/web.key
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `host` | The host name in the address of the page. The certificate must name `host`. | None, required |
+| `certificate`, `key` | The files with the certificate and the private key, in the Privacy-Enhanced Mail (PEM) format. Use a certificate that the browser trusts, because a browser can refuse the microphone to a page with an untrusted certificate. The daemon reads a renewed certificate without a restart. | None, required |
+| `address` | The address of the Mac that the daemon listens on. The default accepts connections only from the Mac. To use the page on a phone, set `address` to the address of the Mac on a private network, such as a virtual private network (VPN). | `127.0.0.1` |
+| `port` | The TCP port. | 8642 |
+
+To restart the daemon, run `voice-agent setup` again. Then run `voice-agent web` to print the address of the page. Open the address once in each browser. The browser then stores the token.
+
+**The address contains a secret token. Anyone who has the address, and who can reach the port, can run your calls and hear your recordings.** To replace the token, delete `~/Library/Application Support/voice-agent/web-token`, and restart the daemon. Then open the new address in each browser, and store the new token in the keychain of each Mac that has a `[daemon]` section.
+
+When the page closes, or loses the connection, while you have taken a call over, the daemon ends the call. While you listen or talk, the page asks the browser to keep the screen of a phone on, because a phone that locks can close the connection. If the browser does not keep the screen on, do not let the phone lock.
+
+## Connect to a daemon on another computer
+
+`attach`, `mictest`, and the MCP server connect to the daemon on the same Mac. To connect to a daemon on another computer instead:
+
+1. On the other computer, add a `[web]` section (see [Use the web page](#use-the-web-page)). The other computer does not need the files of the page.
+2. In the `[web]` section, set `address` to an address of the other computer that the Mac can reach. The default accepts connections only from the other computer itself.
+3. Restart the daemon on the other computer.
+4. On the Mac, add a `[daemon]` section to `~/.config/voice-agent/config.ini`:
+
+```ini
+[daemon]
+host = server.example.net
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `host` | The `host` of the `[web]` section on the other computer. | None, required |
+| `port` | The `port` of the `[web]` section on the other computer. | 8642 |
+| `keychain_service` | The keychain item that holds the token. | `voice_agent_daemon` |
+| `authority` | A file with the certificate of the authority that signed the certificate of the daemon. Set `authority` when the Mac does not trust the authority. | The authorities that the Mac trusts |
+
+Run `voice-agent web --token` on the other computer to print the token. Then store the token in the keychain of the Mac:
+
+```sh
+security add-generic-password -s voice_agent_daemon -a server.example.net -w
+```
+
+The value of `-s` must match `keychain_service`, and the value of `-a` must match `host`.
+
+With a `[daemon]` section, `attach` does not connect again without your help. When `attach` loses the connection, press Enter to connect again.
 
 ## Use the agent from Claude Code
 

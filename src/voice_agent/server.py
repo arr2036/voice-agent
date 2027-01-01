@@ -1,8 +1,10 @@
 """The server side of the daemon protocol: HTTP/2, for programs and browsers.
 
-`AbstractClientServer` serves every request, and each subclass adds one way to
-connect: `UnixServer` the control socket, and `TcpServer` the TLS port of the
-web page. Both take the same requests:
+`AbstractClientServer` serves every request of the protocol, and each
+subclass adds one way to connect. `UnixServer` adds the control socket.
+`TcpServer` adds the TLS port for browsers and for programs on other
+computers, and also serves the files of the web page. Both servers take these
+requests:
 
 - `POST /session` opens a session. The `x-session` header of the response
   names the session, and the body carries the JSON-RPC messages from the
@@ -15,10 +17,10 @@ web page. Both take the same requests:
 - `GET /session/<id>/recording/<call_id>/<seq>` is a recording.
 
 A program keeps one `rpc` request and one `microphone` request open, and
-writes to the requests for as long as the session lasts. A browser cannot send
-and receive on one request at the same time, so a browser sends many short
-requests. The daemon reads each request as the data arrives, and does not
-tell the two apart.
+writes to the requests for as long as the session lasts. Because a browser
+cannot send and receive on one request at the same time, a browser sends many
+short requests. The daemon reads each request as the data arrives, and handles
+long and short requests in the same way.
 
 The sessions belong to the server, not to a connection, because a browser
 decides which connection carries a request.
@@ -69,14 +71,16 @@ class _Session:
     def microphone_open(self, call_id: str, number: int,
                         stream: Http2Stream) -> bool:
         """Take request `number` of the microphone for a call. Return false
-        when the client has no audio session on the call."""
-        # Request 0 starts the microphone of a new audio session.
-        if number == 0:
-            microphone = Microphone()
-            if self.client.microphone_open(call_id, microphone):
-                self._microphones[call_id] = microphone
+        when the client has no audio session on the call, or when the
+        microphone refuses the number."""
         microphone = self._microphones.get(call_id)
-        return microphone is not None and microphone.take(number, stream)
+        # The end of an audio session ends the microphone of the session.
+        if microphone is None or microphone.is_ended:
+            microphone = Microphone()
+            if not self.client.microphone_open(call_id, microphone):
+                return False
+            self._microphones[call_id] = microphone
+        return microphone.take(number, stream)
 
 
 class AbstractClientServer(ABC):
@@ -90,7 +94,7 @@ class AbstractClientServer(ABC):
 
         self._server: asyncio.Server | None = None
         self._sessions: dict[str, _Session] = {}
-        # Every connection, and every request that takes time.
+        # The task of each connection, each session, and each `rpc` request.
         self._tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
@@ -104,8 +108,8 @@ class AbstractClientServer(ABC):
         raise NotImplementedError()
 
     def stop(self) -> None:
-        """Stop listening, and keep the connections, so that the clients hear
-        how the calls end."""
+        """Stop listening, and keep the connections, so that the clients
+        receive the last events of each call."""
         self._server.close()
 
     async def close(self) -> None:
@@ -198,17 +202,24 @@ class AbstractClientServer(ABC):
 
 
 class UnixServer(AbstractClientServer):
-    """Serves the programs of this user, on the control socket. The mode of
-    the folder and of the socket keeps every other user out."""
+    """Serves the programs of the user who runs the daemon, on the control
+    socket. The mode of the folder and of the socket keeps every other user
+    out."""
 
     def __init__(self, registry, path: Path) -> None:
         self._path = path
         super().__init__(registry)
 
     async def _listen(self) -> asyncio.Server:
+        # A client connects as soon as the socket appears. The socket gets the
+        # name that clients know only once the daemon listens, with the mode
+        # set.
+        part = self._path.with_name(f"{self._path.name}.new")
+        part.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self._connection_run,
-                                                 path=str(self._path))
-        os.chmod(self._path, 0o600)
+                                                 path=str(part))
+        os.chmod(part, 0o600)
+        part.rename(self._path)
         LOG.info("Listening on %s", self._path)
         return server
 
@@ -219,10 +230,11 @@ class UnixServer(AbstractClientServer):
 
 
 class TcpServer(AbstractClientServer):
-    """Serves the web page and the sessions of browsers, over TLS.
+    """Serves the web page, and the sessions of browsers and programs, over
+    TLS.
 
-    `files` are the files of the page, by path, which anyone can read. Each
-    request of a session must hold `token` in the `authorization` header.
+    `files` are the files of the page, by path, which anyone can read. Every
+    other request must hold `token` in the `authorization` header.
     """
 
     def __init__(self, registry, address: tuple[str, int],
@@ -237,7 +249,7 @@ class TcpServer(AbstractClientServer):
     async def _listen(self) -> asyncio.Server:
         server = await asyncio.start_server(
             self._connection_run, *self._address, ssl=self._tls)
-        LOG.info("Serving the web page on %s port %d", *self._address)
+        LOG.info("Listening on %s port %d", *self._address)
         return server
 
     async def _connection_run(self, reader: asyncio.StreamReader,

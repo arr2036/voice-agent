@@ -12,6 +12,9 @@ lives in the macOS keychain, never in the file:
     keychain_service = voice_agent_sip
     keys_as_tones = false
 
+To store the password of the trunk: `security add-generic-password -s
+voice_agent_sip -a <username> -w`, which prompts for the password.
+
 The `[web]` section makes the daemon serve the web page. Without the section,
 the daemon listens only on the control socket:
 
@@ -24,15 +27,15 @@ the daemon listens only on the control socket:
 
 The `[daemon]` section makes the clients, such as `voice-agent attach`, connect
 to a daemon over TCP. Without the section, the clients connect to the control
-socket of this computer. The token lives in the keychain:
+socket of this computer. The macOS keychain holds the token:
 
     [daemon]
     host = server.example.net
     port = 8642
     keychain_service = voice_agent_daemon
 
-To store the password: `security add-generic-password -s voice_agent_sip
--a <username> -w`, which prompts for the password.
+To store the token: `security add-generic-password -s voice_agent_daemon -a
+<host> -w`, which prompts for the token.
 """
 
 import configparser
@@ -73,14 +76,14 @@ class ConfigError(Exception):
 class WebSettings:
     """The web page of the daemon. The defaults here are the only defaults.
 
-    `host` is the name in the address of the page, which the certificate must
-    name too. `address` is the address of this computer that the daemon
+    `host` is the host name in the address of the page. The certificate must
+    name `host`. `address` is the address of this computer that the daemon
     listens on, and the default takes connections from this computer only.
     """
 
     host: str
-    certificate: str
-    key: str
+    certificate: Path
+    key: Path
     address: str = "127.0.0.1"
     port: int = 8642
 
@@ -91,15 +94,15 @@ class DaemonSettings:
     defaults.
 
     The name of the keychain item that holds the token is `keychain_service`,
-    and the account of the item is `host`. `authority` is a file with the
-    certificate authority of the daemon, for a certificate that the system
-    does not trust.
+    and the account of the item is `host`. `authority` is a file
+    with the certificate of the authority that signed the certificate of the
+    daemon. Set `authority` when the system does not trust the authority.
     """
 
     host: str
     port: int = 8642
     keychain_service: str = "voice_agent_daemon"
-    authority: str = None
+    authority: Path = None
 
 
 def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
@@ -111,18 +114,23 @@ def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
 def web_settings_load(path: Path = CONFIG_PATH) -> WebSettings | None:
     """Return the settings of the web page from the configuration, or None
     without a `[web]` section."""
-    settings = _section_load(path, "web", WebSettings)
-    if settings is None:
-        return None
-    return dataclasses.replace(
-        settings, certificate=str(Path(settings.certificate).expanduser()),
-        key=str(Path(settings.key).expanduser()))
+    return _section_load(path, "web", WebSettings)
 
 
 def daemon_settings_load(path: Path = CONFIG_PATH) -> DaemonSettings | None:
     """Return the daemon that the clients connect to, or None without a
     `[daemon]` section."""
     return _section_load(path, "daemon", DaemonSettings)
+
+
+def _value_from(section: configparser.SectionProxy, item: dataclasses.Field):
+    """Return a value of the file as the type of the field. `bool("false")` is
+    True, so a bool takes the words of configparser: true or false, yes or no,
+    on or off, 1 or 0. A path can start with `~`."""
+    if item.type is bool:
+        return section.getboolean(item.name)
+    value = item.type(section[item.name])
+    return value.expanduser() if isinstance(value, Path) else value
 
 
 def _section_load(path: Path, name: str, settings_class):
@@ -138,11 +146,7 @@ def _section_load(path: Path, name: str, settings_class):
         if item.name not in section:
             continue
         try:
-            # Each field's type converts the text of the file: str, int, or
-            # float. bool("false") is True, so a bool takes the words of
-            # configparser: true or false, yes or no, on or off, 1 or 0.
-            values[item.name] = section.getboolean(item.name) \
-                if item.type is bool else item.type(section[item.name])
+            values[item.name] = _value_from(section, item)
         except ValueError as error:
             raise ConfigError(f"{item.name} in [{name}] of {path} has the "
                               "wrong type") from error

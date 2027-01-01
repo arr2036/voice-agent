@@ -1,7 +1,8 @@
 """How a client reaches the daemon: the control socket, or TLS over TCP.
 
-`transport_load()` picks the transport from `config.ini`. Everything after the
-connection is the same for both transports.
+`transport_load()` picks the transport from `config.ini`. After the connection
+opens, a client sends the same requests on both transports. `TcpTransport` adds
+the token to each request.
 """
 
 import asyncio
@@ -18,13 +19,13 @@ from .http2 import Http2Connection
 from .keychain import password_read
 from .paths import SOCKET_PATH
 
-# A network that goes away does not close a connection. The system closes a
-# connection whose other side does not answer for about this long, so that
-# the daemon ends a call that a lost client has taken over.
+# A network failure does not close a connection. After about 15 to 20 seconds
+# without an answer, the system closes the connection, and the daemon then ends
+# a call that the lost client has taken over.
 _SILENT_LIMIT_S = 15
 _PROBE_INTERVAL_S = 5
-# The longest wait for an answer to sent data. Python does not name the option
-# of macOS, which comes from <netinet/tcp.h>.
+# The option for the longest wait for an answer to sent data. Python does not
+# define `TCP_RXT_CONNDROPTIME`, so the value comes from `<netinet/tcp.h>`.
 _TCP_RXT_CONNDROPTIME = 0x80
 
 # How long a connection over TCP can take.
@@ -32,9 +33,11 @@ _CONNECT_LIMIT_S = 10
 
 
 def silence_limit_set(connection: socket.socket) -> None:
-    """Let the system close a TCP connection whose other side is gone."""
+    """Make the system close a TCP connection when the other side stops
+    answering."""
     connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    # Linux and macOS name the time before the first probe differently.
+    # The name of the option for the time before the first probe depends on the
+    # system.
     idle = socket.TCP_KEEPIDLE if hasattr(socket, "TCP_KEEPIDLE") \
         else socket.TCP_KEEPALIVE
     # The probes do not run while sent data waits for an answer.
@@ -49,7 +52,7 @@ def silence_limit_set(connection: socket.socket) -> None:
 
 
 class TransportError(Exception):
-    """No daemon answers. The message says where, and what to do."""
+    """The client cannot connect to the daemon. The message names the cause."""
 
 
 class AbstractTransport(ABC):
@@ -65,8 +68,8 @@ class AbstractTransport(ABC):
     @contextlib.contextmanager
     def watch(self) -> Iterator[asyncio.Event | FolderWatch]:
         """Watch for a daemon that starts, from now on. Each `wait()` of the
-        watch returns when a daemon may have started. A transport that gets
-        no sign of a daemon returns a watch that never returns."""
+        watch returns when a daemon may have started. When a transport cannot
+        detect that a daemon starts, `wait()` never returns."""
         yield asyncio.Event()
 
 
@@ -88,8 +91,7 @@ class UnixTransport(AbstractTransport):
 
     @contextlib.contextmanager
     def watch(self) -> Iterator[FolderWatch]:
-        # The daemon creates the socket once the daemon listens, so a change
-        # to the folder of the socket is the moment to connect.
+        # The socket appears in the folder once the daemon listens.
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with FolderWatch(self._path.parent) as watch:
             yield watch

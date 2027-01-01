@@ -52,6 +52,18 @@ The recognition and synthesis threads take messages from an inbox, and answer th
 
 **Cost:** On an M2 Max, both threads share one GPU, and a transcript takes longer while a reply renders. With four calls, the median transcript took about 80 ms, compared with about 55 ms when one thread ran both models. The time to the first sound of a reply did not change measurably.
 
+## The control socket and the TCP port have the same server
+
+**Decision:** `AbstractClientServer` in `server.py` serves every request of the protocol. `UnixServer` adds the control socket. `TcpServer` adds TLS, the token, and the files of the web page. On the client side, `UnixTransport` and `TcpTransport` in `transport.py` open the connection. `TcpTransport` also adds the token to each request, and `UnixTransport` also watches for a daemon that starts. Apart from the files of the web page, do not add a request that only `UnixServer` or only `TcpServer` serves.
+
+**Reason:** The daemon will move to a server, and every client must then work over TCP. With one set of requests, each test of the requests runs on the control socket and on the TCP port. Because a browser cannot read a response before the browser has sent the whole request, the daemon sends the replies in the response to `POST /session`. Programs receive the replies in the same way.
+
+## The web page does not share code with attach
+
+**Decision:** The web page is a client of the protocol, written in TypeScript with Solid 2, a library for user interfaces, in the folder `web`. Two files hold the wording that describes each event in the transcript: `transcript.py` and `web/src/lib/words.ts`. When you change the wording in one file, change the wording in the other file too.
+
+**Reason:** A browser draws the page and runs the audio, and the code of `attach` needs a terminal and the audio devices of the computer. The web page and `attach` have only the protocol in common.
+
 ## Library choices
 
 The measurements in this section come from an M2 Max Mac.
@@ -91,7 +103,7 @@ The measurements in this section come from an M2 Max Mac.
 
 **Decision:** `h2` carries the messages and the audio, and `jsonschema` checks the parameters of each request and notification, and each result, against the OpenRPC documents. The project does not use a JSON-RPC library.
 
-**Reason:** Because `h2` does not do input or output, `http2.py` can join `h2` to asyncio on a Unix socket. The JSON-RPC envelope is a small part of `connection.py` and `protocol.py`. Much of the code in the two modules handles subscriptions and `call.wait`. `validation.py` holds the checks against the OpenRPC documents.
+**Reason:** Because `h2` does not do input or output, `http2.py` can join `h2` to asyncio on a Unix socket. The JSON-RPC envelope is a small part of `session.py` and `protocol.py`. Much of the code in the two modules handles subscriptions and `call.wait`. `validation.py` holds the checks against the OpenRPC documents.
 
 ### Code that the project keeps instead of a library
 

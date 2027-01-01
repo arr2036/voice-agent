@@ -3,7 +3,7 @@
 The `h2` library turns bytes into HTTP/2 events and events into bytes, and
 does no input or output. `Http2Connection` joins `h2` to an asyncio reader
 and writer. On the control socket the connection is HTTP/2 without TLS and
-without an upgrade request (h2c with prior knowledge). For a browser, the
+without an upgrade request (h2c with prior knowledge). On the TCP port, the
 reader and the writer belong to a TLS connection.
 
 Each request is one `Http2Stream`, which carries data in both directions. A

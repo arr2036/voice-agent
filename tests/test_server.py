@@ -22,7 +22,7 @@ from voice_agent import line
 from voice_agent.call import CallResources
 from voice_agent.config import ConfigError, WebSettings, web_settings_load
 from voice_agent.http2 import Http2Connection, Http2Stream
-from voice_agent.pcm import pcm_from
+from voice_agent.pcm import SPEAKING_RATE, pcm_from
 from voice_agent.registry import CallRegistry
 from voice_agent.server import AbstractClientServer, TcpServer, UnixServer
 from voice_agent.web import context_create, page_load, token_read
@@ -50,8 +50,8 @@ def certificate_write(folder: Path) -> WebSettings:
     (folder / "web.key").write_bytes(key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption()))
-    return WebSettings("127.0.0.1", str(folder / "web.crt"),
-                       str(folder / "web.key"), port=0)
+    return WebSettings("127.0.0.1", folder / "web.crt",
+                       folder / "web.key", port=0)
 
 
 class Browser:
@@ -200,26 +200,49 @@ class AbstractServerTest(ABC):
         path = browser.path + reply["microphone"]["path"]
         heard = OpenLine.opened.heard_by_other
         heard.clear()
-        # Piece 1 arrives before piece 0 has ended, and waits.
-        first = browser.http.request("POST", f"{path}/0") \
-            if self.token is None else None
-        if first is None:
-            statuses = [browser.status("POST", f"{path}/{number}",
-                                       pcm_from(LOUD * (number + 1) / 4))
-                        for number in range(3)]
-            self.assertEqual(await asyncio.gather(*statuses), [204] * 3)
-        else:
-            later = [asyncio.ensure_future(browser.status(
-                "POST", f"{path}/{number}", pcm_from(LOUD * (number + 1) / 4)))
-                for number in (1, 2)]
-            await browser.call("call.list")
-            self.assertEqual(heard, [])
-            first.write(pcm_from(LOUD / 4))
-            first.end()
-            self.assertEqual(await asyncio.gather(*later), [204] * 2)
+        # Pieces 1 and 2 arrive before piece 0, and wait.
+        later = [asyncio.ensure_future(browser.status(
+            "POST", f"{path}/{number}", pcm_from(LOUD * (number + 1) / 4)))
+            for number in (1, 2)]
+        await browser.call("call.list")
+        self.assertEqual(heard, [])
+        self.assertEqual(await browser.status(
+            "POST", f"{path}/0", pcm_from(LOUD / 4)), 204)
+        self.assertEqual(await asyncio.gather(*later), [204] * 2)
         peaks = [float(np.abs(chunk).max()) for chunk in heard]
         self.assertEqual(len(peaks), 3)
         self.assertEqual(peaks, sorted(peaks))
+
+    async def test_audio_that_arrives_together_is_dropped(self) -> None:
+        browser = await self._browser()
+        await browser.session_open()
+        call_id = await self._call_start(browser)
+        reply = await browser.call("audio.open", call_id=call_id)
+        await browser.call("call.assist", call_id=call_id,
+                           audio={"output_mode": "user"})
+        heard = OpenLine.opened.heard_by_other
+        heard.clear()
+        # Two seconds of audio after a pause of the network. The line plays
+        # less than half a second of the audio, and the next words on time.
+        path = browser.path + reply["microphone"]["path"]
+        self.assertEqual(await browser.status(
+            "POST", f"{path}/0", pcm_from(LOUD)), 204)
+        for number in range(1, 64):
+            await browser.status("POST", f"{path}/{number}", pcm_from(LOUD))
+        seconds = sum(len(chunk) for chunk in heard) / SPEAKING_RATE
+        self.assertGreater(seconds, 0.3)
+        self.assertLess(seconds, 0.7)
+
+    async def test_a_new_audio_session_starts_a_new_microphone(self) -> None:
+        browser = await self._browser()
+        await browser.session_open()
+        call_id = await self._call_start(browser)
+        for _ in range(2):
+            reply = await browser.call("audio.open", call_id=call_id)
+            path = browser.path + reply["microphone"]["path"]
+            self.assertEqual(await browser.status(
+                "POST", f"{path}/0", pcm_from(LOUD)), 204)
+            await browser.call("audio.close", call_id=call_id)
 
     async def test_a_microphone_needs_an_audio_session(self) -> None:
         browser = await self._browser()
@@ -350,9 +373,10 @@ class WebFilesTest(unittest.TestCase):
         self.assertEqual(token_read(path), token)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_a_page_that_is_not_built_says_how_to_build(self) -> None:
-        with self.assertRaisesRegex(ConfigError, "pnpm"):
-            page_load(self.folder)
+    def test_without_a_page_the_port_serves_programs(self) -> None:
+        with self.assertLogs("voice_agent.daemon", "WARNING") as logs:
+            self.assertEqual(page_load(self.folder), {})
+        self.assertIn("pnpm", logs.output[0])
 
     def test_the_settings_need_a_host_and_a_certificate(self) -> None:
         path = self.folder / "config.ini"
@@ -366,7 +390,7 @@ class WebFilesTest(unittest.TestCase):
         settings = web_settings_load(path)
         self.assertEqual((settings.address, settings.port),
                          ("127.0.0.1", 8642))
-        self.assertEqual(settings.key, str(Path.home() / "web.key"))
+        self.assertEqual(settings.key, Path.home() / "web.key")
 
 
 if __name__ == "__main__":
