@@ -13,7 +13,7 @@ from mcp.client.extension import ClientExtension
 
 from voice_agent import mcp_server
 from voice_agent.call import CallResources
-from voice_agent.daemon import CallRegistry
+from voice_agent.registry import CallRegistry
 
 from test_daemon import ENDED_CALL, ENDED_CALL_ID, _serve
 

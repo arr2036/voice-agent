@@ -18,7 +18,7 @@ import soundfile
 from voice_agent import line
 from voice_agent.abstract_line import AbstractLine
 from voice_agent.call import CallResources
-from voice_agent.daemon import CallRegistry
+from voice_agent.registry import CallRegistry
 from voice_agent.pcm import HEARING_FRAME_SAMPLES, SPEAKING_FRAME_SAMPLES
 from voice_agent.protocol import ControlClient, ControlError
 

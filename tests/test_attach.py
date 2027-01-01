@@ -28,7 +28,7 @@ from voice_agent.protocol import PROTOCOL_VERSION
 from voice_agent.searchscreen import SearchScreen
 from voice_agent.transcript import Transcript, TranscriptLine
 from voice_agent.call import CallResources
-from voice_agent.daemon import CallRegistry
+from voice_agent.registry import CallRegistry
 from voice_agent.deletescreen import DeleteScreen
 from voice_agent.keypadwidget import Keypad
 

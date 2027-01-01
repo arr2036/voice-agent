@@ -27,8 +27,9 @@ import httpx2
 
 from voice_agent import daemon
 from voice_agent.call import CallResources
-from voice_agent.connection import ClientConnection, _Levels
-from voice_agent.daemon import CallRegistry
+from voice_agent.connection import ClientConnection
+from voice_agent.subscription import _Levels
+from voice_agent.registry import CallRegistry
 from voice_agent.events import EventBus
 from voice_agent.folderwatch import FolderWatch
 from voice_agent.http2 import Http2Connection, Http2Stream

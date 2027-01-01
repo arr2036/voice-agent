@@ -21,7 +21,7 @@ from voice_agent import pjsip_endpoint, pjsip_line
 from voice_agent.abstract_line import LineContext, LineFailure
 from voice_agent.call import CallResources
 from voice_agent.config import SipSettings
-from voice_agent.daemon import CallRegistry
+from voice_agent.registry import CallRegistry
 from voice_agent.meter import LevelMeter
 from voice_agent.pcm import SPEAKING_RATE
 from voice_agent.pjsip_endpoint import PjsipEndpoint
