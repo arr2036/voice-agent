@@ -183,3 +183,7 @@ The daemon records a call while `audio.save` is true, and records a practice cal
 ## Conduct
 
 The agent does not volunteer that the agent is an artificial intelligence (AI). When the other person sincerely asks whether the agent is an AI, the agent says that the agent is an AI. Do not use the agent to pretend to be a real person or a real company.
+
+## License
+
+voice-agent is free software under the GNU General Public License (GPL), version 3 or any later version. [LICENSE](LICENSE) holds the text of the license. The reason for the GPL is [PJSIP](https://www.pjsip.org), the library that places the telephone calls. PJSIP is under the GPL, version 2 or any later version.

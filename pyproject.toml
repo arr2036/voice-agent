@@ -2,6 +2,8 @@
 name = "voice-agent"
 description = "Telephone voice agent with local speech models and Claude"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dynamic = ["version"]
 dependencies = [
