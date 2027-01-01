@@ -5,6 +5,9 @@
 // goes out in a `POST` of its own, and the reply arrives on the long response.
 import type { CallEvent } from "./protocol";
 
+// How long the daemon can take to open a session.
+const OPEN_LIMIT_MS = 10_000;
+
 export class DaemonError extends Error {
   constructor(
     message: string,
@@ -75,7 +78,11 @@ export class Session {
     protocol: number;
     debug: boolean;
   }> {
-    const response = await this.fetch("/session", { method: "POST" });
+    // A network that drops everything would leave the page waiting.
+    const timer = setTimeout(() => this.abort.abort(), OPEN_LIMIT_MS);
+    const response = await this.fetch("/session", { method: "POST" }).finally(
+      () => clearTimeout(timer),
+    );
     const name = response.headers.get("x-session");
     if (!response.ok || !name || !response.body) {
       throw new DaemonError(`the daemon answered with ${response.status}`);

@@ -91,9 +91,9 @@ function ConnectionNotice() {
         <Match when={reason()}>
           {(why) => (
             <div class="flex flex-wrap items-center gap-3">
-              <span>Not connected: {why()}</span>
+              <span>Not connected: {why()}. Trying again.</span>
               <button type="button" class="button" onClick={app.connectAgain}>
-                Try again
+                Try now
               </button>
             </div>
           )}

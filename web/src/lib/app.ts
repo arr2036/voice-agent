@@ -21,6 +21,10 @@ import {
 
 const TOKEN_KEY = "voice-agent.token";
 const PAGE_SIZE = 30;
+// The wait before the page connects again, after the first failure and after
+// many.
+const RETRY_MIN_S = 0.5;
+const RETRY_MAX_S = 10;
 const LIST_EVENTS = [
   "call.started",
   "call.state",
@@ -111,6 +115,7 @@ export function createApp() {
   let connectAgain: () => void = () => undefined;
   let hasOlder = false;
   let isPaging = false;
+  let failures = 0;
   let startsNow = false;
 
   function notify(text: string, tone: Toast["tone"] = "info", callId?: string) {
@@ -235,6 +240,7 @@ export function createApp() {
         event: Object.fromEntries(LIST_EVENTS.map((name) => [name, {}])),
       });
       await pageLoad();
+      failures = 0;
       setConnection({ state: "ready" });
       await closed;
       return { state: "lost", reason: "The connection to the daemon ended." };
@@ -251,21 +257,33 @@ export function createApp() {
     }
   }
 
+  /** Waits before the next try: longer after each failure, and not at all
+   * once the network or the user is back. Nothing tells a page that a daemon
+   * has started, so the page has to ask. A hidden page does not ask. */
+  function retryWait(): Promise<void> {
+    const seconds = Math.min(RETRY_MAX_S, RETRY_MIN_S * 2 ** failures++);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (document.visibilityState === "visible") resolve();
+      }, seconds * 1000);
+      connectAgain = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
   async function run(): Promise<void> {
     while (true) {
-      const startedAt = performance.now();
       const ended = token ? await connect() : { state: "token" as const };
       setConnection(ended);
-      // A connection that worked is worth one more try at once. After that,
-      // the page waits for a sign that the network is back.
-      if (ended.state === "lost" && performance.now() - startedAt > 5_000) {
-        setConnection({ state: "connecting" });
-        continue;
+      // Only the user can bring another token.
+      if (ended.state === "lost") await retryWait();
+      else {
+        await new Promise<void>((resolve) => {
+          connectAgain = resolve;
+        });
       }
-      await new Promise<void>((resolve) => {
-        connectAgain = resolve;
-      });
-      setConnection({ state: "connecting" });
     }
   }
   addEventListener("online", () => connectAgain());
