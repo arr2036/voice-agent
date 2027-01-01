@@ -3,7 +3,12 @@ import { createSignal, createStore, For, Show, useContext } from "solid-js";
 import { AppContext, type StartRequest } from "../lib/app";
 import { audioUnlock } from "../lib/audio";
 import type { EventOf } from "../lib/protocol";
-import { addressText, toAddress } from "../lib/words";
+import {
+  addressText,
+  type CalleeKind,
+  calleeKind,
+  toAddress,
+} from "../lib/words";
 
 interface Fact {
   name: string;
@@ -35,10 +40,20 @@ function factsOf(from: EventOf<"call.started"> | undefined): Fact[] {
   return facts.length > 0 ? facts : [{ name: "", value: "", source: "public" }];
 }
 
+const CALLEES: { kind: CalleeKind; label: string }[] = [
+  { kind: "phone", label: "A phone number" },
+  { kind: "simulated", label: "Practice, with a simulated person" },
+  { kind: "local", label: "Practice, I play the other person" },
+  { kind: "address", label: "A SIP address" },
+];
+
 /** The form for a new call, filled from an earlier call if any. */
 export function NewCall(props: { from?: EventOf<"call.started"> }) {
   const app = useContext(AppContext);
   const [to, setTo] = createSignal(() => addressText(props.from?.to));
+  const [kind, setKind] = createSignal<CalleeKind>(() =>
+    calleeKind(props.from?.to),
+  );
   const [goal, setGoal] = createSignal(() => props.from?.brief.goal ?? "");
   const [principal, setPrincipal] = createSignal(
     () => props.from?.brief.principal_name ?? "",
@@ -55,12 +70,18 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
     draft.push(...factsOf(props.from));
   }, []);
 
+  // Practice calls are for debugging. A form filled from a call of another
+  // kind shows the kind, so that the user sees whom the call reaches.
+  const isKindShown = () => isDebug() || kind() !== "phone";
+  // A practice call needs no number.
+  const isTyped = () => kind() === "phone" || kind() === "address";
+
   function request(): StartRequest {
     const named = facts
       .map((fact) => ({ ...fact, name: fact.name.trim() }))
       .filter((fact) => fact.name);
     return {
-      to: toAddress(to()),
+      to: isTyped() ? toAddress(to()) : `${kind()}:`,
       brief: {
         goal: goal().trim(),
         principal_name: principal().trim() || null,
@@ -115,25 +136,59 @@ export function NewCall(props: { from?: EventOf<"call.started"> }) {
         <button
           type="submit"
           class="button button-primary"
-          disabled={isStarting() || !to().trim() || !goal().trim()}
+          disabled={
+            isStarting() || (isTyped() && !to().trim()) || !goal().trim()
+          }
         >
           {isStarting() ? "Starting" : "Call"}
         </button>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto">
         <div class="mx-auto flex max-w-2xl flex-col gap-5 p-4 pb-10">
-          <label class="flex flex-col gap-1 text-sm font-medium">
-            Number to call
-            <input
-              class="field"
-              type="text"
-              inputmode="tel"
-              autocomplete="off"
-              placeholder="+1 613 555 0123"
-              value={to()}
-              onInput={(event) => setTo(event.currentTarget.value)}
-            />
-          </label>
+          <Show when={isKindShown()}>
+            <label class="flex flex-col gap-1 text-sm font-medium">
+              Call
+              <select
+                class="field"
+                onChange={(event) => {
+                  setKind(event.currentTarget.value as CalleeKind);
+                  setTo("");
+                }}
+              >
+                <For each={CALLEES}>
+                  {(callee) => (
+                    <option
+                      value={callee.kind}
+                      selected={kind() === callee.kind}
+                    >
+                      {callee.label}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </Show>
+          <Show when={isTyped()}>
+            <label class="flex flex-col gap-1 text-sm font-medium">
+              {kind() === "phone" ? "Number" : "SIP address"}
+              <input
+                class="field"
+                type="text"
+                // A phone shows only digits for a number, and letters for an
+                // address.
+                inputmode={kind() === "phone" ? "tel" : "email"}
+                autocomplete="off"
+                autocapitalize="off"
+                placeholder={
+                  kind() === "phone"
+                    ? "+1 613 555 0123"
+                    : "sip:alice@example.com"
+                }
+                value={to()}
+                onInput={(event) => setTo(event.currentTarget.value)}
+              />
+            </label>
+          </Show>
           <label class="flex flex-col gap-1 text-sm font-medium">
             Goal
             <textarea

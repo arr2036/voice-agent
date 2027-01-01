@@ -2,6 +2,7 @@ import { expect, test } from "vite-plus/test";
 import type { AudioSettings, CallEvent } from "./protocol";
 import {
   addressText,
+  calleeKind,
   audioChangeText,
   callCreate,
   callsSort,
@@ -27,6 +28,16 @@ test("a number becomes a tel address, and an address stays", () => {
   expect(toAddress(" sip:alice@example.com ")).toBe("sip:alice@example.com");
   expect(addressText("tel:+16135550142")).toBe("+16135550142");
   expect(addressText(null)).toBe("");
+});
+
+test.each([
+  [null, "phone"],
+  ["tel:+16135550142", "phone"],
+  ["sip:alice@example.com", "address"],
+  ["simulated:", "simulated"],
+  ["local:", "local"],
+])("the form knows whom %s reaches", (to, kind) => {
+  expect(calleeKind(to)).toBe(kind);
 });
 
 test.each([

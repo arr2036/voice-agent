@@ -263,6 +263,16 @@ export function statusText(state: string, audio: AudioSettings): string {
   );
 }
 
+/** Whom a new call reaches. */
+export type CalleeKind = "phone" | "address" | "simulated" | "local";
+
+/** The kind of the `to` of an earlier call, or of a new call without one. */
+export function calleeKind(to: string | null | undefined): CalleeKind {
+  if (to?.startsWith("simulated:")) return "simulated";
+  if (to?.startsWith("local:")) return "local";
+  return !to || to.startsWith("tel:") ? "phone" : "address";
+}
+
 /** The `to` of a `call.start` request for the text of the To box. Worked
  * example: "+1 (613) 555-0142" becomes "tel:+16135550142". */
 export function toAddress(text: string): string {
