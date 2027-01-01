@@ -1,7 +1,13 @@
 // What the user of this page does on the calls: listen in, take over, or
 // answer a `local:` call. One call at a time has the audio of the page.
 import { createSignal } from "solid-js";
-import { type AudioDevices, CallAudio, type Levels } from "./audio";
+import {
+  type AudioDevices,
+  CallAudio,
+  type Levels,
+  outputChoose,
+} from "./audio";
+import { type OutputDevice, outputsRead } from "./output";
 import type { CallEvent } from "./protocol";
 import { DaemonError, type Session } from "./session";
 
@@ -25,6 +31,19 @@ function devicesLoad(): AudioDevices {
   }
 }
 
+/** The output in use. The browser lists the output that it uses by default
+ * first. */
+function outputOf(
+  all: OutputDevice[],
+  devices: AudioDevices,
+): OutputDevice | undefined {
+  return (
+    all.find(
+      (one) => one.id === (one.isMicrophone ? devices.input : devices.output),
+    ) ?? all[0]
+  );
+}
+
 export function createUserAudio(fail: (error: unknown) => void) {
   const [callId, setCallId] = createSignal<string | null>(null);
   const [takenId, setTakenId] = createSignal<string | null>(null);
@@ -32,6 +51,10 @@ export function createUserAudio(fail: (error: unknown) => void) {
   const [gainDb, setGainDb] = createSignal(0);
   const [devices, setDevices] = createSignal(devicesLoad());
   const [isChanging, setIsChanging] = createSignal(false);
+  // Whether the other person hears the user, and whether the user is muted.
+  const [isTalking, setIsTalking] = createSignal(false);
+  const [isMuted, setIsMuted] = createSignal(false);
+  const [outputs, setOutputs] = createSignal<OutputDevice[]>([]);
 
   // A signal changes only after the current step, so the steps below read
   // these.
@@ -46,9 +69,24 @@ export function createUserAudio(fail: (error: unknown) => void) {
   // One change at a time opens or closes the audio.
   let queue: Promise<unknown> = Promise.resolve();
 
+  function mute(isOn: boolean): void {
+    audio?.muteSet(isOn);
+    setIsMuted(isOn);
+  }
+
+  /** Reads the outputs, which the browser names once the microphone opens. */
+  async function outputsShow(): Promise<void> {
+    setOutputs(await outputsRead().catch(() => []));
+  }
+  navigator.mediaDevices?.addEventListener("devicechange", outputsShow);
+
   function show(): void {
     setCallId(audio?.callId ?? null);
     setTakenId(taken);
+    const talks = audio !== null && (audio.isCallee || audio.callId === taken);
+    setIsTalking(talks);
+    // Nobody stays muted from one take-over to the next without knowing.
+    if (!talks) mute(false);
   }
 
   /** Keeps the screen of a phone on. A phone that locks drops the connection,
@@ -120,6 +158,7 @@ export function createUserAudio(fail: (error: unknown) => void) {
         show();
         setIsChanging(false);
         await screenHold();
+        await outputsShow();
       }
     });
     queue = next;
@@ -138,6 +177,9 @@ export function createUserAudio(fail: (error: unknown) => void) {
     gainDb,
     devices,
     isChanging,
+    isTalking,
+    isMuted,
+    outputs,
     mode,
     wantsListen: () => wantsListen,
 
@@ -169,6 +211,32 @@ export function createUserAudio(fail: (error: unknown) => void) {
 
     answer(id: string): Promise<void> {
       return change(() => open(id, true));
+    },
+
+    muteToggle(): void {
+      mute(!isMuted());
+    },
+
+    output: () => outputOf(outputs(), devices()),
+
+    /** Moves the sound to the next output, such as from the speaker of a phone
+     * to the earpiece. */
+    outputNext(): Promise<void> {
+      const all = outputs();
+      const current = outputOf(all, chosen);
+      const next =
+        all[(all.findIndex((one) => one === current) + 1) % all.length];
+      if (!next) return Promise.resolve();
+      return change(async () => {
+        const moved = next.isMicrophone
+          ? { ...chosen, input: next.id }
+          : { ...chosen, output: next.id };
+        if (next.isMicrophone) await audio?.microphoneChange(moved);
+        else await outputChoose(next.id);
+        chosen = moved;
+        setDevices(moved);
+        localStorage.setItem(DEVICES_KEY, JSON.stringify(moved));
+      });
     },
 
     gainStep(stepDb: number): void {

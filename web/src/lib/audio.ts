@@ -1,5 +1,6 @@
 // The microphone and the speaker of the browser on a call, and the player of
 // recordings.
+import { Output } from "./output";
 import { limit, PcmFramer, pcmFrom, peakOf, Resampler } from "./resample";
 import { DaemonError, type Session } from "./session";
 import type { PlayerOptions } from "./worklet";
@@ -34,37 +35,39 @@ export interface AudioDevices {
 
 export type Levels = [fromLine: number, toLine: number];
 
-interface SinkContext extends AudioContext {
-  setSinkId?: (id: string) => Promise<void>;
-}
-
-let context: SinkContext | undefined;
+let context: AudioContext | undefined;
+let output: Output | undefined;
 let worklet: Promise<void> | undefined;
-
-/** Whether the browser lets a page choose the speaker. */
-export const canChooseSpeaker =
-  typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
 
 /** Starts the audio of the page. A browser plays audio only after a tap, so
  * each button that can lead to audio calls the function at once. */
 export function audioUnlock(): void {
   context ??= new AudioContext({ latencyHint: "interactive" });
+  output ??= new Output(context);
   worklet ??= context.audioWorklet.addModule(workletUrl);
   worklet.catch(() => undefined);
   if (context.state !== "running") context.resume().catch(() => undefined);
 }
 
-async function contextReady(devices: AudioDevices): Promise<SinkContext> {
+/** Plays on another device from now on. */
+export async function outputChoose(deviceId: string): Promise<void> {
   audioUnlock();
-  if (!context) throw new DaemonError("this browser has no audio");
-  await worklet;
-  if (context.setSinkId) {
-    await context.setSinkId(devices.output).catch(() => {
-      throw new DaemonError("the speaker did not open, choose another");
-    });
+  try {
+    await output?.choose(deviceId);
+  } catch {
+    throw new DaemonError("the speaker did not open, choose another");
   }
+}
+
+async function contextReady(
+  devices: AudioDevices,
+): Promise<{ audio: AudioContext; speaker: AudioNode }> {
+  audioUnlock();
+  if (!context || !output) throw new DaemonError("this browser has no audio");
+  await worklet;
   await started(context);
-  return context;
+  await outputChoose(devices.output);
+  return { audio: context, speaker: output.input };
 }
 
 /** Waits until the audio runs. Safari takes a moment to start the audio after
@@ -112,16 +115,17 @@ export class CallAudio {
   private played: Levels = [0, 0];
   private spoken = 0;
   private mutedUntil = 0;
+  private isMuted = false;
   private isClosed = false;
 
-  constructor(private readonly options: CallAudioOptions) {
+  constructor(private options: CallAudioOptions) {
     this.callId = options.callId;
     this.isCallee = options.isCallee;
     this.gainSet(options.gainDb);
   }
 
   async open(): Promise<void> {
-    const audio = await contextReady(this.options.devices);
+    const { audio, speaker } = await contextReady(this.options.devices);
     // Ask for the microphone before the call hears that the user answers.
     if (this.isCallee) await this.microphoneOpen();
     const { session, callId } = this.options;
@@ -144,7 +148,7 @@ export class CallAudio {
       }
       this.levelsReport();
     };
-    this.player.connect(audio.destination);
+    this.player.connect(speaker);
     // Safari reports the response of a voice only once the voice has sound,
     // which a call that rings does not have yet, so nothing waits here.
     void this.voicesPlay(
@@ -156,7 +160,7 @@ export class CallAudio {
   /** Starts to send the microphone to the other person. */
   async microphoneOpen(): Promise<void> {
     if (this.microphone) return;
-    const audio = await contextReady(this.options.devices);
+    const { audio } = await contextReady(this.options.devices);
     const { input } = this.options.devices;
     let stream: MediaStream;
     try {
@@ -207,10 +211,23 @@ export class CallAudio {
     };
   }
 
+  /** Goes on with another microphone, if the microphone is open. */
+  async microphoneChange(devices: AudioDevices): Promise<void> {
+    const wasOpen = this.microphone !== undefined;
+    this.options = { ...this.options, devices };
+    if (!wasOpen) return;
+    this.microphoneClose();
+    await this.microphoneOpen();
+  }
+
   microphoneClose(): void {
     this.microphone?.stop();
     this.microphone = undefined;
     this.spoken = 0;
+  }
+
+  muteSet(isMuted: boolean): void {
+    this.isMuted = isMuted;
   }
 
   gainSet(gainDb: number): void {
@@ -228,9 +245,11 @@ export class CallAudio {
     if (!this.microphonePath || this.piecesWaiting >= PIECES_WAITING_MAX) {
       return;
     }
-    const isMuted =
+    const isEchoMuted =
       this.options.devices.isMuteOn && performance.now() < this.mutedUntil;
-    if (isMuted) piece.fill(0);
+    // Silence goes out in place of the voice, because the microphone sets the
+    // pace of a `local:` call.
+    if (this.isMuted || isEchoMuted) piece.fill(0);
     this.spoken = peakOf(piece);
     this.levelsReport();
     this.piecesWaiting++;
@@ -331,7 +350,7 @@ export async function recordingPlay(
   onLevel: (level: number) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const audio = await contextReady(devices);
+  const { audio, speaker } = await contextReady(devices);
   const buffer = await audio.decodeAudioData(recording);
   if (signal.aborted) return;
   const source = audio.createBufferSource();
@@ -339,7 +358,7 @@ export async function recordingPlay(
   const meter = audio.createAnalyser();
   meter.fftSize = 1024;
   source.connect(meter);
-  meter.connect(audio.destination);
+  meter.connect(speaker);
   const samples = new Float32Array(meter.fftSize);
   let frame = 0;
   const measure = () => {

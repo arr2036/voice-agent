@@ -1,6 +1,6 @@
 import { createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { AppContext } from "../lib/app";
-import { canChooseSpeaker } from "../lib/audio";
+import { canChooseOutput } from "../lib/output";
 import { Dialog } from "./Dialog";
 
 /** Chooses the microphone and the speaker. */
@@ -81,7 +81,7 @@ export function Devices(props: { onClose: () => void }) {
             </For>
           </select>
         </label>
-        <Show when={canChooseSpeaker}>
+        <Show when={canChooseOutput}>
           <label class="flex flex-col gap-1 text-sm font-medium">
             Speaker
             <select

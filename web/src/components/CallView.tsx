@@ -4,6 +4,7 @@ import {
   EarOff,
   Grid3x3,
   Mic,
+  MicOff,
   Minus,
   Pause,
   Phone,
@@ -14,6 +15,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  Volume2,
 } from "@lucide/solid";
 import {
   createEffect,
@@ -495,7 +497,21 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
         </button>
       </div>
       <Show when={app.audio.callId() === callId()}>
-        <div class="flex items-center justify-center gap-2 text-sm">
+        <div class="flex flex-wrap items-center justify-center gap-2 text-sm">
+          <Show when={app.audio.isTalking()}>
+            <button
+              type="button"
+              class={["button", { "button-danger": app.audio.isMuted() }]}
+              aria-pressed={app.audio.isMuted() ? "true" : "false"}
+              onClick={() => app.audio.muteToggle()}
+            >
+              <Show when={app.audio.isMuted()} fallback={<Mic size={18} />}>
+                <MicOff size={18} />
+              </Show>
+              {app.audio.isMuted() ? "Muted" : "Mute"}
+            </button>
+          </Show>
+          <OutputButton />
           <button
             type="button"
             class="button"
@@ -505,8 +521,8 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
           >
             <Minus size={18} />
           </button>
-          <span class="w-32 text-center tabular-nums">
-            Volume {app.audio.gainDb() > 0 ? "+" : ""}
+          <span class="w-20 text-center tabular-nums" title="Volume">
+            {app.audio.gainDb() > 0 ? "+" : ""}
             {app.audio.gainDb()} dB
           </span>
           <button
@@ -561,5 +577,26 @@ function Controls(props: { feed: Feed; mode: UserMode }) {
         </button>
       </form>
     </>
+  );
+}
+
+/** Moves the sound of a phone between the speaker, the earpiece, and a
+ * headset. A computer chooses the speaker with the headphones button. */
+function OutputButton() {
+  const app = useContext(AppContext);
+  const isPhone = matchMedia("(pointer: coarse)").matches;
+  const label = () => app.audio.output()?.label ?? "Sound";
+  return (
+    <Show when={isPhone && app.audio.outputs().length > 1}>
+      <button
+        type="button"
+        class="button"
+        aria-label={`Sound plays on ${label()}, change`}
+        onClick={() => app.audio.outputNext()}
+      >
+        <Volume2 size={18} />
+        <span class="max-w-28 truncate">{label()}</span>
+      </button>
+    </Show>
   );
 }
