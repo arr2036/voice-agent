@@ -33,3 +33,53 @@ This page lists the decisions that a developer could mistake for an oversight or
 ## Only a user can delete a call
 
 **Decision:** The Model Context Protocol (MCP) server does not have a tool that deletes a call, and the daemon refuses `call.delete` from Claude. A user deletes calls in `attach`.
+
+## Library choices
+
+The measurements in this section come from an M2 Max Mac.
+
+### Telephone calls: PJSIP
+
+**Decision:** pjsua2, the Python interface of PJSIP, carries the Session Initiation Protocol (SIP) and the audio of a telephone call.
+
+**Reason:** PJSIP includes the jitter buffer, the jitter and loss statistics, Session Traversal Utilities for NAT (STUN), and the keypad events. PJSIP is written in C, and sends and receives the audio on threads of its own.
+
+**Rejected:**
+
+- Python libraries on asyncio, such as sipx, sipai, and opensip. The libraries that we found were young or not maintained. The daemon does not need an asyncio library for calls, because PJSIP runs on threads of its own.
+- baresip-python. See [Why not baresip-python](pjsip-plan.md#why-not-baresip-python).
+
+**Cost:** PJSIP makes the license of voice-agent GPL-3.0-or-later. Because PyPI does not have a pjsua2 wheel, the project patches PJSIP and builds the wheel (see [The wheel](pjsip-plan.md#the-wheel)).
+
+### Speech models: MLX and onnxruntime
+
+**Decision:** `mlx-audio` runs speech recognition, turn detection, and the voices on the graphics processing unit (GPU). `mlx-lm` runs the batch of Orpheus speeches. `onnxruntime` runs the voice activity model and the music model on the CPU.
+
+**Reason:** The voice activity model must score each frame within 32 ms. When MLX ran the voice activity model at the same time as Chatterbox, a Chatterbox render slowed from 0.3 s to 29 s.
+
+| Job | Model | Reason |
+|---|---|---|
+| Speech recognition | Parakeet | Whisper took about 315 ms for a turn, and Parakeet took about 90 ms. Nemotron, a streaming model, did not save useful time, and made more mistakes on bad lines. |
+| Voice | Orpheus | We chose the voice `leo` by ear, over Chatterbox. Chatterbox stays as the second voice. |
+| Music detection | Audio Spectrogram Transformer (AST) | Because AST scores music and speech separately, a voice over music still counts as speech. |
+
+### Batched speech: mlx-lm at one version
+
+**Decision:** `pyproject.toml` names one exact version of `mlx-lm`.
+
+**Reason:** `orpheus.py` overrides an internal method of `mlx-lm`, because the original method is too slow for four speeches in real time. Another version can change the method. Read the docstring of `orpheus.py` before you update `mlx-lm`.
+
+### Control socket: h2 and jsonschema
+
+**Decision:** `h2` carries the messages and the audio, and `jsonschema` checks the parameters of each request and notification, and each result, against the OpenRPC documents. The project does not use a JSON-RPC library.
+
+**Reason:** Because `h2` does not do input or output, `http2.py` can join `h2` to asyncio on a Unix socket. The JSON-RPC envelope is a small part of `connection.py` and `protocol.py`. Much of the code in the two modules handles subscriptions and `call.wait`. `validation.py` holds the checks against the OpenRPC documents.
+
+### Code that the project keeps instead of a library
+
+| Module | Reason |
+|---|---|
+| `resample.py` | `scipy.signal.resample_poly` damages the joins when audio arrives in pieces. We have not tried `soxr`. |
+| `music.py`, the audio features | The feature extractor in `transformers` needs PyTorch. `music.py` computes the same features with numpy. |
+| `folderwatch.py` | The watch must start before the constructor returns, so that the program does not miss a new file. We have not checked whether `watchfiles` gives the same guarantee. |
+| `executor.py` | MLX ties an array to one thread, and the thread pool of Python does not run jobs by priority. |
