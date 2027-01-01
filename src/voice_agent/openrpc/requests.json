@@ -938,6 +938,7 @@
           "audio.levels",
           "debug.speech",
           "debug.music",
+          "debug.line",
           "debug.detail"
         ]
       },

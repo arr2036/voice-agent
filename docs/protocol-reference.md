@@ -530,6 +530,33 @@ Fields:
 | `is_music_prob` | number | yes | From 0 to 1. |
 | `is_speech_prob` | number | yes | From 0 to 1. |
 
+### debug.line
+
+The quality of the audio of a SIP call over the last second.
+
+Only while debug is on, and only on a SIP call, once for each second of audio. The packet counts are totals since the other person answered. The delays cover the last second.
+
+Fields:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `call_id` | [CallId](#callid) | yes |  |
+| `time` | [Time](#time) | yes |  |
+| `seq` | [Seq](#seq) | yes |  |
+| `jitter_ms` | number | yes | The jitter of the audio packets from the other side. At least 0. |
+| `packets_received` | integer | yes | The audio packets received from the other side. At least 0. |
+| `packets_lost` | integer | yes | The audio packets from the other side that never arrived. At least 0. |
+| `packets_lost_by_other` | integer | yes | The audio packets of the daemon that the other side reports as lost. At least 0. |
+| `round_trip_ms` | number or null | yes | The round trip to the other side. Null until the RTP Control Protocol (RTCP) has measured a round trip. At least 0. |
+| `handoff_ms` | object | yes | The delay from the media thread to the event loop of the daemon. |
+| `handoff_ms.median` | number | yes | At least 0. |
+| `handoff_ms.p99` | number | yes | At least 0. |
+| `handoff_ms.max` | number | yes | At least 0. |
+| `frame_late_ms` | object | yes | How late each 20 ms frame of audio arrived. |
+| `frame_late_ms.median` | number | yes | At least 0. |
+| `frame_late_ms.p99` | number | yes | At least 0. |
+| `frame_late_ms.max` | number | yes | At least 0. |
+
 ### debug.detail
 
 A diagnostic detail of the audio or the timing of the agent.
@@ -632,7 +659,7 @@ The state of the call. The part before the dot says whether the agent listens; t
 
 ### EventType
 
-`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `audio.modify`, `call.stopped`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.detail`.
+`call.started`, `call.state`, `line.said`, `line.keys`, `line.interrupted`, `reply.latency`, `assist.request`, `assist.action`, `audio.modify`, `call.stopped`, `call.error`, `audio.levels`, `debug.speech`, `debug.music`, `debug.line`, `debug.detail`.
 
 ### EventFilter
 

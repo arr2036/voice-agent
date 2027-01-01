@@ -962,6 +962,139 @@
       ]
     },
     {
+      "name": "debug.line",
+      "summary": "The quality of the audio of a SIP call over the last second",
+      "description": "Only while debug is on, and only on a SIP call, once for each second of audio. The packet counts are totals since the other person answered. The delays cover the last second.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "$ref": "requests.json#/components/schemas/CallId"
+          }
+        },
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Time"
+          }
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Seq"
+          }
+        },
+        {
+          "name": "jitter_ms",
+          "required": true,
+          "schema": {
+            "type": "number",
+            "minimum": 0,
+            "description": "The jitter of the audio packets from the other side."
+          }
+        },
+        {
+          "name": "packets_received",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audio packets received from the other side."
+          }
+        },
+        {
+          "name": "packets_lost",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audio packets from the other side that never arrived."
+          }
+        },
+        {
+          "name": "packets_lost_by_other",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audio packets of the daemon that the other side reports as lost."
+          }
+        },
+        {
+          "name": "round_trip_ms",
+          "required": true,
+          "schema": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The round trip to the other side. Null until the RTP Control Protocol (RTCP) has measured a round trip."
+          }
+        },
+        {
+          "name": "handoff_ms",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "median",
+              "p99",
+              "max"
+            ],
+            "description": "The delay from the media thread to the event loop of the daemon.",
+            "properties": {
+              "median": {
+                "type": "number",
+                "minimum": 0
+              },
+              "p99": {
+                "type": "number",
+                "minimum": 0
+              },
+              "max": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "frame_late_ms",
+          "required": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "median",
+              "p99",
+              "max"
+            ],
+            "description": "How late each 20 ms frame of audio arrived.",
+            "properties": {
+              "median": {
+                "type": "number",
+                "minimum": 0
+              },
+              "p99": {
+                "type": "number",
+                "minimum": 0
+              },
+              "max": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "debug.detail",
       "summary": "A diagnostic detail of the audio or the timing of the agent",
       "description": "Only while debug is on. code says what the event reports, and detail holds the fields that the code defines; components.schemas.DebugDetail lists each code with its fields. The line.said event of each piece goes out before any audio of the piece plays, so a debug.detail can always refer to the piece by said_seq.",
