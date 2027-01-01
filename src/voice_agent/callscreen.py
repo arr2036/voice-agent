@@ -25,6 +25,10 @@ GAIN_STEP_DB = 3.0
 HEADSET_GAIN_DB_MIN = -20.0
 HEADSET_GAIN_DB_MAX = 30.0
 
+# The longest wait for the verdict on a call, which is longer than the daemon
+# waits for Claude.
+_VERDICT_LIMIT_S = 180
+
 # What the user of this client does on a call, which Ctrl-L and Ctrl-T switch
 # to, from each such mode.
 _AUDIO_KEYS = {"agent": {"ctrl+l": "listen_in", "ctrl+t": "take_over"},
@@ -79,6 +83,8 @@ class CallScreen(KeyRoutingScreen):
 
         # The newest `seq` of the call when the screen opened.
         self._replay_end = 0
+        # The `seq` of the last event that the screen showed.
+        self._seq = 0
         self._details: dict = {}
         self._state = "?"
         self._audio = {"input_mode": "agent", "output_mode": "agent"}
@@ -118,12 +124,28 @@ class CallScreen(KeyRoutingScreen):
         async for event in self.app.client.subscribe(
                 self.call_id, on_subscribed=self._replay_end_set):
             self._event_show(event)
+            self._seq = event.get("seq", self._seq)
             if event.get("seq", 0) >= self._replay_end:
                 self._answer_check()
                 if self._show_seq is not None:
                     self._transcript.line_show(self._show_seq)
                     self._show_seq = None
         self._transcript.line_add(TranscriptLine(Text("The stream ended.", "dim")))
+        if self._state == "ended":
+            await self._verdict_follow()
+
+    async def _verdict_follow(self) -> None:
+        """Show the verdict of a call that has just ended. The subscription
+        ends before Claude has judged the call. The subscription to a call
+        that ended earlier already returns any verdict."""
+        # An older daemon, without the `call.verdict` event, refuses the
+        # request. A daemon that stops ends the request.
+        with contextlib.suppress(ControlError):
+            reply = await self.app.client.request(
+                "call.wait", call_id=self.call_id, seq_pos=self._seq,
+                event={"call.verdict": {}}, timeout_s=_VERDICT_LIMIT_S)
+            for event in reply["event"]:
+                self._event_show(event)
 
     def _replay_end_set(self, seq: int) -> None:
         self._replay_end = seq

@@ -32,7 +32,8 @@ from voice_agent.daemon import CallRegistry
 from voice_agent.deletescreen import DeleteScreen
 from voice_agent.keypadwidget import Keypad
 
-from test_daemon import ENDED_CALL, ENDED_CALL_ID, FakeCall, _serve
+from test_daemon import (ENDED_CALL, ENDED_CALL_ID, VERDICT, FakeCall,
+                         FakeJudge, _serve)
 
 
 class FakeHeadset:
@@ -115,7 +116,8 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         (folder / ENDED_CALL_ID / "events.jsonl").write_text(
             "".join(json.dumps(event) + "\n" for event in ENDED_CALL))
         self.socket_path = folder / "daemon.sock"
-        self.registry = CallRegistry(CallResources(None, None, folder))
+        self.judge = FakeJudge()
+        self.registry = CallRegistry(CallResources(None, self.judge, folder))
         self._server = await asyncio.start_unix_server(
             functools.partial(_serve, self.registry),
             path=str(self.socket_path))
@@ -155,6 +157,35 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Them:  Hello?", transcript)
             self.assertIn("Agent: Goodbye.", transcript)
             self.assertIn("Stopped by agent (goal_result.completed): done", transcript)
+
+    async def test_the_verdict_joins_a_call_that_has_just_ended(
+            self) -> None:
+        self.judge.gate.clear()
+        call = FakeCall("20261229T160000Z", Path(self._folder.name))
+        await self.registry.run(call)
+        app = AttachApp(call.call_id, socket_path=self.socket_path)
+        async with app.run_test() as pilot:
+            await self._screen_wait(pilot, app, CallScreen)
+            screen = app.screen
+            call.stop("other", "call.hung_up")
+            # The end of the call shows before Claude has answered.
+            await self._until(pilot, lambda: screen._transcript.lines
+                              and screen._transcript.lines[-1].text
+                              == "The stream ended.")
+            self.judge.gate.set()
+            await self._screen_workers_wait(screen)
+            await self._until(pilot, lambda: VERDICT["summary"]
+                              in screen._transcript.lines[-1].text)
+            # A call that ended earlier shows the verdict from the log, once.
+            await pilot.press("escape")
+            app.call_open(call.call_id)
+            await self._screen_wait(pilot, app, CallScreen)
+            await self._screen_workers_wait(app.screen)
+            await pilot.pause()
+            self.assertEqual(
+                [VERDICT["summary"] in line.text
+                 for line in app.screen._transcript.lines][-3:],
+                [False, True, False])
 
     async def test_an_interruption_drops_the_pieces_nobody_heard(
             self) -> None:

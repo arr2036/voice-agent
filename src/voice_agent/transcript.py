@@ -19,6 +19,9 @@ from textual.widgets import Button, Static
 FLOOR_DB = -60
 METER_WIDTH = 40
 
+# The width of the time at the start of each line, as in "00:12.500 ".
+_TIME_WIDTH = 10
+
 
 def meter_text(label: str, peak: float, note: str,
                is_speech: bool = False) -> Text:
@@ -177,6 +180,30 @@ def _assist_text(event: dict) -> str:
         + (event["text"] or f"changed {changed}")
 
 
+# The words and the style of each outcome of a verdict.
+_OUTCOMES = {"met": ("goal met", "bold green"),
+             "partly_met": ("goal partly met", "bold yellow"),
+             "not_met": ("goal not met", "bold red"),
+             "voicemail": ("reached voicemail", "bold yellow"),
+             "nobody_reached": ("nobody reached", "bold yellow")}
+
+
+def _verdict_text(event: dict) -> Text:
+    """Return the lines of a verdict: the outcome with the summary, each
+    fact, and the next step. Each later line aligns with the text of the
+    first line, to the right of the time."""
+    outcome, style = _OUTCOMES[event["outcome"]]
+    indent = "\n" + " " * _TIME_WIDTH
+    text = Text.assemble((f"Verdict: {outcome}. ", style), event["summary"])
+    for fact in event["fact"]:
+        text.append(f"{indent}{fact['description']}: ", "bold")
+        text.append(fact["value"])
+    if event["next_step"] is not None:
+        text.append(f"{indent}Next step: ", "bold")
+        text.append(event["next_step"])
+    return text
+
+
 def event_text(event: dict, audio_before: dict | None = None,
                is_on_hold: bool = False) -> Text | None:
     """Return the log line for an event, or None for an event not shown.
@@ -221,6 +248,8 @@ def event_text(event: dict, audio_before: dict | None = None,
         case "call.stopped":
             line = Text(f"Stopped by {event['by']} ({event['code']}): "
                         f"{event['reason']}", "bold")
+        case "call.verdict":
+            line = _verdict_text(event)
         case "call.error":
             line = Text(f"Error ({event['code']}): {event['reason']}",
                         "bold red")

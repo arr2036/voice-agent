@@ -108,7 +108,7 @@ To start a new call, press Ctrl-N on the list, or Enter while the list is empty.
 
 To call again, select a call. Then press Ctrl-E to open the form filled from the call, or Ctrl-Y to redial the call at once with the same details. If you were listening on your last call, a redial starts with you listening in, at the headset gain that you set last. Otherwise, a redial starts with the agent alone. When you quit `attach`, `attach` does not save whether you were listening, or the headset gain. Ctrl-E and Ctrl-Y work on a call too.
 
-Press Ctrl-F on the list to search every call. The matches show while you type: what each party said, the goals, the numbers, your guidance, and why each call ended. Every word must be in the same line, and double quotes keep words together, such as `"reference number"`. Use the arrow keys to select a match, and press Enter to open the call at that line. Escape goes back to the matches.
+Press Ctrl-F on the list to search every call. The matches show while you type: what each party said, the goals, the numbers, your guidance, why each call ended, and the verdicts. Every word must be in the same line, and double quotes keep words together, such as `"reference number"`. Use the arrow keys to select a match, and press Enter to open the call at that line. Escape goes back to the matches.
 
 Press Backspace or Delete to delete the selected ended call, the transcript of the call, and every recording of the call. Because you cannot restore a deleted call, `attach` asks for confirmation before `attach` deletes the call. Press Enter to delete the call, or Escape to keep the call.
 
@@ -128,6 +128,19 @@ On a call, press:
 To press keys on the phone keypad, for example to answer an automated menu, click the keys of the keypad in the bottom right of a running call, or type a digit, `*`, or `#` while the guidance box does not have the focus. While you have the call, each key goes out at once. While the agent has the call, the keypad collects the keys, and passes the keys to the agent after 2 seconds without a key. The agent also presses keys without help when an automated menu asks for a key.
 
 `attach` shows each shortcut only while the shortcut would change the call.
+
+### Read the verdict
+
+A few seconds after a call ends, a verdict appears at the end of the transcript. Claude reads the goal and the whole transcript, and says whether the call met the goal. The agent on the call does not take part in the verdict. The verdict can differ from the result that the agent gave when the agent hung up. The verdict shows:
+
+- The outcome: goal met, goal partly met, goal not met, reached voicemail, or nobody reached.
+- A summary, which names each difference between the goal and what happened, such as another date.
+- The facts worth keeping, such as a reference number, a name, or a price.
+- The next step, when you have something left to do.
+
+Claude judges the words of the transcript, and speech recognition can write a wrong word. To check an important detail, click the line to play the recording.
+
+A call has no verdict when the daemon stops before the verdict arrives, or when the request to Claude fails. The daemon log names the reason.
 
 ### Choose the headset
 

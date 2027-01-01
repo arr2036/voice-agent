@@ -3,11 +3,12 @@
 import unittest
 
 from voice_agent.meter import LevelMeter
-from voice_agent.transcript import (FLOOR_DB, METER_WIDTH,
+from voice_agent.transcript import (_OUTCOMES, FLOOR_DB, METER_WIDTH,
                                     audio_change_text, recorded_by,
                                     audio_text,
                                     elapsed_text, event_text, log_text,
                                     meter_text, take_over_is_asked)
+from voice_agent.validation import document
 
 
 class LevelMeterTest(unittest.TestCase):
@@ -98,6 +99,26 @@ class EventTextTest(unittest.TestCase):
         self.assertIsNone(event_text({"type": "call.state", "state": "speaking"}))
         self.assertIsNone(event_text({"type": "debug.detail", "code": "speaker.gap",
                                       "detail": {}}))
+
+    def test_a_verdict_shows_the_facts_and_the_next_step(self) -> None:
+        event = {"type": "call.verdict", "outcome": "partly_met",
+                 "summary": "The cleaning is on the 14th.",
+                 "fact": [{"description": "reference number",
+                           "value": "QX 42"}],
+                 "next_step": "Check the date."}
+        self.assertEqual(event_text(event).plain,
+                         "Verdict: goal partly met. The cleaning is on the "
+                         "14th.\n          reference number: QX 42\n"
+                         "          Next step: Check the date.")
+        self.assertEqual(event_text({**event, "outcome": "met", "fact": [],
+                                     "next_step": None}).plain,
+                         "Verdict: goal met. The cleaning is on the 14th.")
+
+    def test_every_outcome_has_words(self) -> None:
+        for outcome in document("events.json")["components"]["schemas"] \
+                ["VerdictOutcome"]["enum"]:
+            with self.subTest(outcome=outcome):
+                self.assertIn(outcome, _OUTCOMES)
 
     def test_dropped_music_shows_the_words_and_names_the_recording(
             self) -> None:
