@@ -14,19 +14,18 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 
-# The speech of the turn that holds priority: a reply that plays must not
-# run short of audio.
-PRIORITY_TURN = 0
 # Speech recognition and the turn model: every call waits on these to reply.
-PRIORITY_HEARING = 1
-# The speech of every other turn, in the order that the turns started.
-PRIORITY_SPEECH = 2
+PRIORITY_HEARING = 0
+# The speech of every reply. Each step of the speech batch is a separate job.
+# Because of the separate jobs, a hearing job waits for at most one step of
+# the batch, not for a whole speech.
+PRIORITY_SPEECH = 1
 # Work that no call waits on, such as loading and the simulated caller.
-PRIORITY_BACKGROUND = 3
+PRIORITY_BACKGROUND = 2
 
 
 class PriorityExecutor:
-    """Runs submitted functions on one thread, the lowest priority first."""
+    """Runs submitted functions on one thread, the lowest number first."""
 
     def __init__(self, name: str) -> None:
         self._jobs: list[tuple[int, int, Callable, tuple, Future]] = []

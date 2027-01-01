@@ -4,8 +4,7 @@ import threading
 import unittest
 
 from voice_agent.executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
-                                  PRIORITY_SPEECH, PRIORITY_TURN,
-                                  PriorityExecutor)
+                                  PRIORITY_SPEECH, PriorityExecutor)
 
 
 class PriorityExecutorTest(unittest.TestCase):
@@ -25,18 +24,18 @@ class PriorityExecutorTest(unittest.TestCase):
         order: list[str] = []
         futures = [self.executor.submit(priority, order.append, name)
                    for priority, name in ((PRIORITY_BACKGROUND, "load"),
-                                          (PRIORITY_SPEECH, "other turn"),
-                                          (PRIORITY_TURN, "this turn"),
+                                          (PRIORITY_SPEECH, "speech"),
                                           (PRIORITY_HEARING, "transcribe"),
-                                          (PRIORITY_TURN, "this turn too"))]
+                                          (PRIORITY_SPEECH, "more speech"),
+                                          (PRIORITY_HEARING, "turn"))]
         self.release.set()
         for future in futures:
             future.result(timeout=5)
-        self.assertEqual(order, ["this turn", "this turn too", "transcribe",
-                                 "other turn", "load"])
+        self.assertEqual(order, ["transcribe", "turn", "speech",
+                                 "more speech", "load"])
 
     def test_a_failure_reaches_the_caller(self) -> None:
-        future = self.executor.submit(PRIORITY_TURN, int, "not a number")
+        future = self.executor.submit(PRIORITY_SPEECH, int, "not a number")
         self.release.set()
         with self.assertRaises(ValueError):
             future.result(timeout=5)

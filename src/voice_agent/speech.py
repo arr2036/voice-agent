@@ -14,14 +14,16 @@ import math
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from typing import Self
 
 import numpy as np
 
 from .executor import (PRIORITY_BACKGROUND, PRIORITY_HEARING,
-                       PRIORITY_SPEECH, PRIORITY_TURN, PriorityExecutor)
+                       PRIORITY_SPEECH, PriorityExecutor)
 from .joiner import ChunkJoiner
 from .music import HoldTracker, MusicDetector
+from .orpheus import Speech, SpeechBatch
 from .pcm import HEARING_FRAME_SAMPLES, HEARING_RATE, SPEAKING_RATE
 from .turn import SpeechGate
 
@@ -46,21 +48,26 @@ SILERO_CONTEXT = 64
 # renders the whole text again for each chunk, and the timing of each render
 # drifts. Because of the drift, sound repeats or goes missing at each join,
 # and the speech sounds garbled. Because Chatterbox renders each piece whole,
-# the joins fall at the punctuation between pieces. Orpheus renders only
-# about 1.5 times faster than real time. At that speed, Orpheus cannot render
+# the joins fall at the punctuation between pieces. Orpheus renders less
+# than twice as fast as real time. At that speed, Orpheus cannot render
 # a piece whole before the piece plays. Orpheus renders in the chunks that
-# `orpheus.CHUNK_FRAMES` sets, and the chunks join cleanly.
+# `orpheus.CHUNK_FRAMES` sets, and the chunks join cleanly. Orpheus also
+# renders the pieces of several calls at once, in a `SpeechBatch`.
 STREAMED_MODELS = {ORPHEUS}
 
 # The starting value of the estimate of the time from the first chunk of a
 # streamed piece to the second chunk. Each streamed piece then moves the
 # estimate toward the measured time. The value is the time measured with
 # Orpheus on an M2 Max.
-_FIRST_CHUNK_INTERVAL_S = 0.33
-# The first chunk of a piece plays this much longer than the time to the
-# second chunk, to cover a slow render, which delivers the second chunk up to
-# about 120 ms later than the engine expects.
+_FIRST_CHUNK_INTERVAL_S = 0.24
+# The first chunk of a piece ends at least this long after the engine expects
+# the second chunk. A slow render delivers the second chunk up to about 120 ms
+# later than the engine expects.
 _CHUNK_MARGIN_S = 0.13
+# The margin while more than one piece renders. Each step of a larger batch
+# takes longer, and a piece that joins holds up the pieces already in the
+# batch. Both delay the second chunk by more than `_CHUNK_MARGIN_S` covers.
+_CHUNK_MARGIN_SHARED_S = 0.38
 
 # Each join between streamed chunks overlaps by this much. The joiner holds
 # this much audio back, so the crossfade adds the same delay. A crossfade
@@ -161,9 +168,13 @@ class SpeechEngine:
         self._turn = None
         self._openers: dict[str, np.ndarray] = {}
         self._vad = None
-        # The turns that render speech, oldest first. The oldest turn holds
-        # the priority of the speech thread until the turn ends.
-        self._turns: list[object] = []
+        # Only the speech thread calls the batch, and only the speech thread
+        # reads or sets `_is_step_queued`.
+        self._batch: SpeechBatch = None
+        self._is_step_queued = False
+        # The speeches that render or wait in the batch, each with the turn
+        # that the speech belongs to. Only the event loop uses the dictionary.
+        self._speeches: dict[Speech, object | None] = {}
 
     async def __aenter__(self) -> Self:
         # pylint: disable=import-outside-toplevel
@@ -179,6 +190,8 @@ class SpeechEngine:
         return self
 
     async def __aexit__(self, *exc) -> None:
+        if self._batch is not None:
+            await self.run(self._batch.close, priority=PRIORITY_HEARING)
         self._executor.shutdown()
         self._vad_executor.shutdown()
         self._music_executor.shutdown()
@@ -192,23 +205,40 @@ class SpeechEngine:
         return await asyncio.wrap_future(
             self._executor.submit(priority, function, *args))
 
-    def _speech_priority(self, turn: object | None) -> int:
-        """Return the priority of the next chunk of speech of `turn`.
-
-        A whole turn takes priority once the turn starts to render, so that
-        the reply plays without gaps, and later turns wait their turn.
-        """
-        if turn is None:
-            return PRIORITY_SPEECH
-        if turn not in self._turns:
-            self._turns.append(turn)
-        return PRIORITY_TURN if self._turns[0] is turn else PRIORITY_SPEECH
-
     def turn_end(self, turn: object) -> None:
-        """Release the priority of a turn that has finished rendering."""
-        if turn in self._turns:
-            self._turns.remove(turn)
+        """Drop the speech that a finished or cancelled turn still renders.
 
+        The `speak_stream()` of a dropped speech yields nothing more and does
+        not end. The caller must close or cancel the stream.
+        """
+        for speech in [speech for speech, owner in self._speeches.items()
+                       if owner is turn]:
+            self._speech_drop(speech)
+
+    def _speech_drop(self, speech: Speech) -> None:
+        if speech in self._speeches:
+            del self._speeches[speech]
+            self._executor.submit(PRIORITY_SPEECH, self._batch.leave, speech)
+
+    def _batch_join(self, speech: Speech) -> None:
+        self._batch.join(speech)
+        if not self._is_step_queued:
+            self._is_step_queued = True
+            self._executor.submit(PRIORITY_SPEECH, self._batch_step)
+
+    def _batch_step(self) -> None:
+        # Each step queues the next step, so that the hearing of every call
+        # runs between two steps.
+        self._is_step_queued = False
+        try:
+            self._batch.step()
+            if self._batch.is_active:
+                self._executor.submit(PRIORITY_SPEECH, self._batch_step)
+                self._is_step_queued = True
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            # Nothing waits on the future of a step. Each speech in the batch
+            # gets the failure instead.
+            self._batch.fail(error)
 
     async def _vad_run(self, function, *args):
         loop = asyncio.get_running_loop()
@@ -242,8 +272,12 @@ class SpeechEngine:
 
         # The first call compiles the Metal kernels. Run every model once, so
         # that the first reply is as fast as the later replies.
-        for _ in self._speak_start("Hello, this is a warm up."):
-            pass
+        if self._is_streamed:
+            self._batch = SpeechBatch(self._tts)
+            self._batch.render("Hello, this is a warm up.",
+                               self._voice_name or None)
+        else:
+            self._render_whole("Hello, this is a warm up.")
         for opener in OPENERS + GREETINGS if self._use_openers else ():
             self._openers[_opener_key(opener)] = self._render_whole(opener)
 
@@ -267,23 +301,17 @@ class SpeechEngine:
             providers=["CPUExecutionProvider"])
 
     def _speak_start(self, text: str):
-        """Return an iterator of (audio, is_final) pairs for `text`"""
-        if self._tts_model == ORPHEUS:
-            # pylint: disable-next=import-outside-toplevel
-            from .orpheus import chunks_generate
-            return chunks_generate(self._tts, text, self._voice_name or None)
+        """Return an iterator of the rendered sentences of `text`"""
         options = {"voice": self._voice_name} if self._voice_name else {}
-        return ((result.audio, result.is_final_chunk)
-                for result in self._tts.generate(text, **options))
+        return iter(self._tts.generate(text, **options))
 
-    def _speak_next(self, chunks) -> tuple[np.ndarray, bool] | None:
+    def _speak_next(self, results) -> np.ndarray | None:
         # The conversion to numpy reads the MLX array, so the conversion must
         # run on this thread, as the generation does.
-        step = next(chunks, None)
-        if step is None:
+        result = next(results, None)
+        if result is None:
             return None
-        audio, is_final = step
-        return np.asarray(audio, dtype=np.float32).reshape(-1), bool(is_final)
+        return np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
     def _transcribe(self, audio: np.ndarray) -> str:
         if self._stt_model == WHISPER:
@@ -299,46 +327,74 @@ class SpeechEngine:
         result = self._turn.predict_endpoint(audio, sample_rate=HEARING_RATE)
         return float(result.probability)
 
+    async def _batch_chunks(self, text: str, turn: object | None
+                            ) -> AsyncIterator[tuple[np.ndarray, bool]]:
+        """Yield (audio, is_final) pairs for `text`, from the batch"""
+        loop = asyncio.get_running_loop()
+        steps: asyncio.Queue = asyncio.Queue()
+        speech = Speech(text, self._voice_name or None,
+                        lambda step: loop.call_soon_threadsafe(
+                            steps.put_nowait, step))
+        self._speeches[speech] = turn
+        is_final = False
+        first_at: float | None = None
+        try:
+            await self.run(self._batch_join, speech, priority=PRIORITY_SPEECH)
+            while not is_final:
+                step = await steps.get()
+                if isinstance(step, Exception):
+                    raise RuntimeError("the speech batch failed") from step
+                # The time from the first chunk to the second tells the reply
+                # how long a first chunk waits.
+                if first_at is None:
+                    first_at = loop.time()
+                elif first_at > 0:
+                    self._chunk_interval_s = 0.7 * self._chunk_interval_s \
+                        + 0.3 * (loop.time() - first_at)
+                    first_at = 0.0
+                _, is_final = step
+                yield step
+        finally:
+            self._speech_drop(speech)
+
+    async def _whole_chunks(self, text: str
+                            ) -> AsyncIterator[tuple[np.ndarray, bool]]:
+        """Yield (audio, is_final) pairs for `text`, one whole sentence each"""
+        results = await self.run(self._speak_start, text,
+                                 priority=PRIORITY_SPEECH)
+        while (audio := await self.run(self._speak_next, results,
+                                       priority=PRIORITY_SPEECH)) is not None:
+            yield audio, True
+
     async def speak_stream(self, text: str, turn: object | None = None
                            ) -> AsyncIterator[np.ndarray]:
         """Yield speech for the text in chunks at `SPEAKING_RATE`.
 
-        The first chunk starts at the first sound, and the chunk that the
-        model marks as final ends at the last sound. Each chunk is yielded as
+        The first chunk starts at the first sound. With Chatterbox, each
+        sentence ends at the last sound. Orpheus speech keeps the silence at
+        the end, because the final chunk is empty. Each chunk is yielded as
         soon as the model returns the chunk, less the crossfade that
         `ChunkJoiner` holds back for the next join. `turn` names the reply
-        that the speech belongs to, for the priority of the speech thread,
-        and `turn_end()` releases the turn.
+        that the speech belongs to, and `turn_end()` drops the speech that
+        the turn still renders.
         """
-        chunks = await self.run(self._speak_start, text,
-                                priority=self._speech_priority(turn))
         joiner = ChunkJoiner(self._crossfade_samples)
         is_first = True
-        loop = asyncio.get_running_loop()
-        first_at: float | None = None
-        while (step := await self.run(
-                self._speak_next, chunks,
-                priority=self._speech_priority(turn))) is not None:
-            chunk, is_final = step
-            # The time from the first chunk to the second tells the reply how
-            # long a first chunk waits.
-            if first_at is None:
-                first_at = loop.time()
-            elif first_at > 0:
-                self._chunk_interval_s = 0.7 * self._chunk_interval_s \
-                    + 0.3 * (loop.time() - first_at)
-                first_at = 0.0
-            # Without streaming, each result is a whole sentence.
-            is_final = is_final or not self._is_streamed
-            if is_first:
-                chunk = _leading_silence_trim(chunk)
-                is_first = False
-            ready = joiner.push(chunk)
-            if is_final:
-                ready = _trailing_silence_trim(
-                    np.concatenate([ready, joiner.flush()]))
-            if ready.size:
-                yield ready
+        chunks = self._batch_chunks(text, turn) if self._is_streamed \
+            else self._whole_chunks(text)
+        # When a caller closes this stream early, `aclosing` closes `chunks`,
+        # and `_batch_chunks()` then takes the speech out of the batch.
+        async with aclosing(chunks):
+            async for chunk, is_final in chunks:
+                if is_first:
+                    chunk = _leading_silence_trim(chunk)
+                    is_first = False
+                ready = joiner.push(chunk)
+                if is_final:
+                    ready = _trailing_silence_trim(
+                        np.concatenate([ready, joiner.flush()]))
+                if ready.size:
+                    yield ready
         if (rest := joiner.flush()).size:
             yield rest
 
@@ -352,7 +408,9 @@ class SpeechEngine:
         second chunk starts sooner than a first chunk that waits for the
         second chunk itself.
         """
-        return max(0.0, self._chunk_interval_s - chunk_s) + _CHUNK_MARGIN_S
+        margin_s = _CHUNK_MARGIN_S if len(self._speeches) < 2 \
+            else _CHUNK_MARGIN_SHARED_S
+        return max(0.0, self._chunk_interval_s - chunk_s) + margin_s
 
     @property
     def opener_words(self) -> frozenset[str]:

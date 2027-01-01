@@ -132,13 +132,11 @@ class CallerLine:
 
     def _caller_speak(self, text: str) -> np.ndarray:
         # pylint: disable=import-outside-toplevel
-        from .orpheus import chunks_generate
+        from .orpheus import SpeechBatch
         if self._voice is None:
             from mlx_audio.tts.utils import load_model
-            self._voice = load_model(ORPHEUS)
-        audio = np.concatenate([np.asarray(chunk, np.float32).reshape(-1)
-                                for chunk, _ in chunks_generate(
-                                    self._voice, text, CALLER_VOICE)])
+            self._voice = SpeechBatch(load_model(ORPHEUS))
+        audio = self._voice.render(text, CALLER_VOICE)
         # Down to the 8 kHz of a phone line, then up to the hearing rate.
         phone = resample_poly(silence_trim(audio), 1, 3)
         return resample_poly(phone, 2, 1).astype(np.float32)

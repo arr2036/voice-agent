@@ -13,6 +13,10 @@ dependencies = [
     "jsonschema>=4.18,<5",
     "mcp>=2.4,<3",
     "mlx-audio[stt,tts]>=0.6",
+    # `orpheus.py` overrides an internal method of mlx-lm, and another version
+    # can change the method. Before an update, read the docstring of
+    # `orpheus.py`.
+    "mlx-lm==0.32.2",
     "num2words>=0.5.14",
     "numpy>=2.4.6",
     "onnxruntime>=1.32.0",
