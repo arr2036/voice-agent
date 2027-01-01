@@ -174,7 +174,7 @@ Register the MCP server once:
 claude mcp add --scope user voice-agent -- voice-agent mcp
 ```
 
-Claude Code then has the tools `start`, `list`, `search`, `get`, `wait`, `assist`, and `stop`. Ask Claude Code to make a call, or to find something in an earlier call. Claude Code then starts the call, follows the call, and answers the questions of the agent.
+Claude Code then has the tools `start`, `list`, `search`, `get`, `wait`, `assist`, and `stop`. Ask Claude Code to make a call, or to find something in an earlier call. Claude Code then starts the call, follows the call, answers the questions of the agent, and reads the verdict after the call.
 
 To let Claude follow a call as the call happens, the server offers the MCP event `call.event`, through the MCP events extension. The extension is a beta of Claude Code 2.1.345 and later, and Claude Code offers the extension only when Claude Code starts with the variable set:
 

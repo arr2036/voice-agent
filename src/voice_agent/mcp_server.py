@@ -54,6 +54,13 @@ To run a call:
    timeout_s, if the request has one, or guide the agent unprompted
    (assist_id null). Facts go in brief.may_give_out.
 4. stop: end the call, if the agent has not ended the call already.
+5. After the call ends, call wait with event ["call.verdict"], and with the
+   seq_pos of the last result, or 0. The result holds what the call achieved:
+   the outcome, a summary, the facts worth keeping, and the next step for the
+   user. Claude judges the transcript in a separate request, some seconds
+   after the call. The outcome can differ from the code of call.stopped, in
+   which the agent grades its own work. Trust the verdict. An empty result
+   before timeout_s passes means that the call has no verdict.
 
 Every event, and the logs of ended calls, stay available to list and get
 after the call ends.
@@ -159,7 +166,9 @@ def _event_descriptor() -> dict[str, Any]:
             "the type. With call_id, the events of one call; the cursor is "
             "the seq of the last event, and a subscription with a cursor "
             "replays the logged events after the cursor. Without call_id, "
-            "the new events of every call, without a cursor."),
+            "the new events of every call, without a cursor. A subscription "
+            "to a running call ends before the call.verdict event, which the "
+            "wait tool returns."),
         "delivery": ["push"],
         "inputSchema": {
             "type": "object", "additionalProperties": False,
@@ -345,7 +354,7 @@ async def list_calls(include_ended: bool = True, limit: int = 20) -> dict:
 async def search(text: str, limit: int = 20) -> dict:
     """Search the transcripts of every call, running and ended, newest call
     first. A search covers what every party said, the goal, the number or
-    address called, the guidance, and why the call ended.
+    address called, the guidance, why the call ended, and the verdict.
 
     text: words that must all occur in the same line, in any order, such as
     "refund account". Double quotes keep words together, such as
@@ -380,7 +389,8 @@ async def wait(call_id: str, seq_pos: int, event: list[str] | None = None,
     the previous result every time after, so that no event is missed or
     read twice.
     event: the event types to wait for, such as ["assist.request",
-    "call.stopped"]. Null waits for any event.
+    "call.stopped"]. Null waits for any event. After the call has ended,
+    ["call.verdict"] waits for the verdict on the call.
     timeout_s: the longest wait, up to 300 seconds. When the wait passes
     without a matching event, the result has an empty event list.
     """
