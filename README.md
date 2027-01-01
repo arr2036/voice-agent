@@ -232,6 +232,10 @@ To restart the daemon, run `voice-agent setup` again. Then run `voice-agent web`
 
 **The address contains a secret token. Anyone who has the address, and who can reach the port, can run your calls and hear your recordings.** To replace the token, delete `~/Library/Application Support/voice-agent/web-token`, and restart the daemon. Then open the new address in each browser, and store the new token in the keychain of each Mac that has a `[daemon]` section.
 
+On a phone, the speaker button moves the sound between the speaker, the earpiece, and a headset. The speaker button is on the form for a new call and on every call. The page remembers the output that you choose, and sets the output before the page plays a call.
+
+To play on an output other than the speaker, the page opens the microphone while you listen. The page does not send any sound from the microphone until you take the call over. After you hand a call back, the microphone stays open until you stop listening or the call ends. The open microphone keeps the sound on the same output. Safari asks for the microphone once per page load, unless the Safari settings for the site allow the microphone.
+
 When the page closes, or loses the connection, while you have taken a call over, the daemon ends the call. While you listen or talk, the page asks the browser to keep the screen of a phone on, because a phone that locks can close the connection. If the browser does not keep the screen on, do not let the phone lock.
 
 ## Connect to a daemon on another computer
