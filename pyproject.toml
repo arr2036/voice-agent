@@ -58,5 +58,5 @@ packages = ["src/voice_agent"]
 
 [tool.pylint.design]
 # The call engine and the speech engine hold the state of a live call.
-max-attributes = 23
+max-attributes = 24
 min-public-methods = 1

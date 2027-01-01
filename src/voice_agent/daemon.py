@@ -38,6 +38,7 @@ from .paths import (CALL_ID, CALL_LOG_NAME, CALLS_PATH, SOCKET_PATH,
 from .connection import ClientConnection
 from .pjsip_endpoint import PjsipEndpoint
 from .search import CallSearch
+from .private_fact import PrivateFacts
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_create)
 from .speech import DEFAULT_VOICE, SpeechEngine
@@ -133,9 +134,11 @@ class CallRegistry:
         # each call as the call joins the registry.
         self._start_queues: set[asyncio.Queue] = set()
 
-    def start(self, request: dict, by: str) -> Call:
+    def start(self, request: dict, by: str,
+              fact_values: dict[str, str] | None = None) -> Call:
         """Check a `call.start` request, whose `params` match the schema, and
-        return the call, not yet opened."""
+        return the call, not yet opened. `fact_values` holds the values of the
+        private facts that the brief names."""
         to = request["to"]
         line_scheme_check(to, self._resources.sip)
         settings = CallSettings(audio=AudioSettings(**request.get("audio", {})),
@@ -148,7 +151,7 @@ class CallRegistry:
                                "of a call")
         return Call(self._call_id_create(),
                     CallStart(to, brief_create(request["brief"]), settings,
-                              by),
+                              by, PrivateFacts(fact_values)),
                     self._resources)
 
     async def run(self, call: Call) -> None:

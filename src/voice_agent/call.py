@@ -20,7 +20,7 @@ import dataclasses
 import functools
 import json
 from collections.abc import AsyncIterator, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +36,7 @@ from .meter import LevelMeter
 from .operator_audio import OperatorAudio
 from .paths import call_log_path
 from .pjsip_endpoint import PjsipEndpoint
+from .private_fact import PrivateFacts
 from .recordings import CallRecordings
 from .settings import (AudioSettings, CallSettings, ErrorCode, RequestError,
                        brief_update)
@@ -65,13 +66,15 @@ class CallStart:
 
     `to` is the URI of the other person, whose scheme picks the line. `by` is
     the party that started the call. `assist` can change `brief` and
-    `settings` during the call.
+    `settings` during the call. `facts` holds the values of the private facts
+    that `brief` names.
     """
 
     to: str
     brief: CallBrief
     settings: CallSettings
     by: str
+    facts: PrivateFacts = field(default_factory=PrivateFacts)
 
 
 class Call:
@@ -131,6 +134,7 @@ class Call:
                     self._resources.client.beta.messages.stream,
                     **MODELS[self._resources.model]),
                 start.brief, self.events, start.settings)
+            self.conversation.facts = start.facts
             self.conversation.recordings = self._recordings
             self.conversation.on_assist_request = self._assist_request
             self.line = line_create(start.to, LineContext(
@@ -225,6 +229,9 @@ class Call:
         self.line.write(chunk)
 
     def _user_said(self, text: str, audio: np.ndarray) -> None:
+        masked = self.start.facts.mask(text)
+        if masked != text:
+            text, audio = masked, np.zeros_like(audio)
         self.conversation.said_publish("user", text, audio)
         self.conversation.notice(f"The user said to the other person: {text}")
 
@@ -289,7 +296,8 @@ class Call:
         self.audio_close(client, "daemon")
 
     def assist(self, by: str, request: dict,
-               client: Hashable | None = None) -> int:
+               client: Hashable | None = None,
+               fact_values: dict[str, str] | None = None) -> int:
         """Apply a `call.assist` request, and return the `seq` of the
         `assist.action` event.
 
@@ -297,10 +305,13 @@ class Call:
         schema of `call.assist`. The checks that a schema cannot make run
         before any change, so a refused request changes nothing. `client` is
         the connection of a client that can take the call over, or None for
-        a client that cannot, such as Claude.
+        a client that cannot, such as Claude. `fact_values` holds the values
+        of the private facts that the brief of the request adds.
         """
         assist_id = request.get("assist_id")
         text = request.get("text")
+        if text:
+            text = self.start.facts.mask(text)
         keys = request.get("keys")
         if not any(request.get(name) is not None
                    for name in ("text", "brief", "audio", "debug", "keys")):
@@ -319,6 +330,7 @@ class Call:
             brief=request.get("brief"), audio=request.get("audio"),
             debug=debug, keys=keys)
         if brief is not None:
+            self.start.facts.update(fact_values or {})
             self.start.brief = brief
             self.conversation.brief = brief
         if text:
@@ -494,7 +506,8 @@ class Call:
         in `agent.json`. The audio of the other person, as the speech
         detector received the audio, goes in `them.flac`. A line that codes
         the agent's audio on the way out, such as SIP, also gives
-        `line.flac`, the audio exactly as the line sent the audio.
+        `line.flac`, the audio as the line sent the audio. Each file holds
+        silence in place of a private fact.
         """
         recordings = self._recordings
         recording = recordings.agent
@@ -545,6 +558,19 @@ class _CallSpeaker:
     def keys_press(self, keys: str) -> None:
         """Press keys on the keypad of the line."""
         self._call.line.keys_press(keys)
+
+    @property
+    def is_private(self) -> bool:
+        """Whether the recordings leave out what the line plays."""
+        return self._call.line.is_private
+
+    def private_set(self, is_private: bool) -> None:
+        """Start or stop keeping what the line plays out of the recordings."""
+        self._call.line.private_set(is_private)
+
+    def heard_erase(self, frames: list[np.ndarray]) -> None:
+        """Take frames of the other person out of the recordings."""
+        self._call.line.heard_erase(frames)
 
 
 def mode_message(before: AudioSettings, after: AudioSettings) -> str | None:

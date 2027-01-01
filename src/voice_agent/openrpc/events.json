@@ -3,7 +3,7 @@
   "info": {
     "title": "voice-agent daemon: events",
     "description": "The JSON-RPC 2.0 notifications that the voice-agent daemon sends to a client that follows calls with call.subscribe. Each method is one event type; a notification has no id and no reply. params hold call_id, time, and, for a logged event, seq, then the fields of the event. In the call log, and in the event array of call.get, the same event is stored with type in place of the method, and without call_id. requests.json describes the methods that the daemon serves.",
-    "version": "3"
+    "version": "4"
   },
   "methods": [
     {
@@ -135,7 +135,7 @@
     {
       "name": "line.said",
       "summary": "A party said something",
-      "description": "by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the microphone of the client. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon, and GET /recording/<call_id>/<seq> returns the file: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false.",
+      "description": "by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the microphone of the client. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon, and GET /recording/<call_id>/<seq> returns the file: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false. A private fact appears as the name of the fact in square brackets, such as [account PIN], whoever says the fact. When the other person or the user says only a part of the fact, the text is [part of account PIN], and [account PIN, wrong] when the value has a small mistake, such as one wrong digit. One or two digits inside a sentence, or a word of up to three letters, stay in the text. The recording of the piece or the turn then holds silence.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -192,7 +192,7 @@
     {
       "name": "line.keys",
       "summary": "Keys were pressed on the phone keypad",
-      "description": "by agent: the agent pressed the keys with the keys_press tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
+      "description": "by agent: the agent pressed the keys with the keys_press tool, or sent a private fact with the fact_send tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -242,9 +242,23 @@
           "name": "keys",
           "required": true,
           "schema": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "title": "1 to 32 keys of 0 to 9, *, #, and A to D",
-            "pattern": "^[0-9*#A-D]{1,32}$"
+            "pattern": "^[0-9*#A-D]{1,32}$",
+            "description": "Null when the keys enter a private fact."
+          }
+        },
+        {
+          "name": "fact",
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the private fact that the keys enter, or null. Absent in a log that an older daemon wrote."
           }
         }
       ]
@@ -509,8 +523,8 @@
     },
     {
       "name": "assist.action",
-      "summary": "A client sent call.assist: the request exactly as sent",
-      "description": "Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.modify and call.state once the sentence that plays has finished. Inside brief.may_give_out, a key set to null withdraws the fact.",
+      "summary": "A client sent call.assist: the request as sent, without the values of private facts",
+      "description": "Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.modify and call.state once the sentence that plays has finished. Inside brief.may_give_out and brief.private_fact, a key set to null withdraws the fact. The daemon removes each value from brief.private_fact, and puts a label in place of a private fact in text, before the daemon logs the event.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1254,6 +1268,7 @@
               "speaker.underflows",
               "voice.chunk",
               "voice.piece_start",
+              "voice.fact_check",
               "claude.text",
               "claude.tool",
               "recognition.heard_nothing",
@@ -1640,7 +1655,42 @@
               "code",
               "detail"
             ],
-            "description": "The call is in a menu and the reply called keys_press or silence, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence, or while the call is on hold.",
+            "description": "Speech recognition checked the digits of a private fact in the speech before the speech plays. When is_right is false, the voice says the fact again, and after attempt 4 the speech plays anyway. name names the fact.",
+            "properties": {
+              "code": {
+                "const": "voice.fact_check"
+              },
+              "detail": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "attempt",
+                  "is_right"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "attempt": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "is_right": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "description": "The call is in a menu and the reply called keys_press, silence, or fact_send with keys, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply made one of these calls, or while the call is on hold.",
             "properties": {
               "code": {
                 "const": "menu.text_dropped"

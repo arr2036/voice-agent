@@ -30,7 +30,7 @@ LOG = logging.getLogger("voice_agent.protocol")
 # Raise the version when a message changes so that a peer that is one
 # version behind would misread the message, such as a field that a client
 # needs and an older daemon leaves out.
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 
 # The path of the HTTP/2 stream that carries the JSON-RPC messages.
 RPC_PATH = "/rpc"

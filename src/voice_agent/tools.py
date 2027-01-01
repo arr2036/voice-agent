@@ -123,10 +123,45 @@ SILENCE_TOOL = {
     "eager_input_streaming": True,
 }
 
-# The tools for an automated menu, a recording, or hold music. The call is in
-# a menu while the last turn of the agent called a tool of `MENU_TOOLS`, or
-# while the call is on hold (see `Conversation._is_menu`).
-MENU_TOOLS = ("keys_press", "silence")
+
+
+def fact_send_tool(names: list[str]) -> dict:
+    """Return the tool that gives out a private fact, one of `names`."""
+    return {
+        "name": "fact_send",
+        "description": ("Give the other side one of your private facts, which "
+                        "you cannot see. voice: the voice says the fact right "
+                        "after the words of this reply, so lead up to the "
+                        "fact, for example: \"Sure, it's\". keys: the fact "
+                        "goes in on the phone keypad, for an automated menu "
+                        "that asks for the keys. Do not write text before "
+                        "calling this tool with keys."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "enum": names},
+                "by": {"type": "string", "enum": ["voice", "keys"]},
+            },
+            "required": ["name", "by"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+        "eager_input_streaming": True,
+    }
+
+
+def is_menu_tool(tool_use: dict) -> bool:
+    """Whether a `tool_use` block answers an automated menu, a recording, or
+    hold music.
+
+    The call is in a menu while the last turn of the agent called such a tool,
+    or while the call is on hold (see `Conversation._is_menu`).
+    """
+    fields = tool_use["input"]
+    return tool_use["name"] in ("keys_press", "silence") \
+        or (tool_use["name"] == "fact_send" and isinstance(fields, dict)
+            and fields.get("by") == "keys")
+
 
 # The most keys that one `keys_press` call or one `call.assist` request presses.
 KEYS_MAX = 32

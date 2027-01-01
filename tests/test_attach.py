@@ -428,6 +428,38 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(to_address("sip:alice@example.com"),
                          "sip:alice@example.com")
 
+    async def test_the_form_hides_the_value_of_a_private_fact(self) -> None:
+        app = AttachApp(socket_path=self.socket_path)
+        async with app.run_test(size=(80, 50)) as pilot:
+            await pilot.pause()
+            await app.push_screen(NewCallScreen({"brief": {"private_fact": {
+                "PIN": {"source": "text"}, "card": {"source": "keychain"}}}}))
+            await pilot.pause()
+            pin, card = app.screen.query(FactRow)
+            value = pin.query_one(".fact-value", Input)
+            self.assertTrue(value.display and value.password)
+            self.assertFalse(card.query_one(".fact-value").display)
+            # Every part of the row fits in a narrow window.
+            for part in pin.children:
+                self.assertGreater(part.region.width, 4, part)
+                self.assertLessEqual(part.region.right, 80, part)
+            value.value = "4821"
+            self.assertEqual(app.screen.request()["brief"]["private_fact"], {
+                "PIN": {"source": "text", "value": "4821"},
+                "card": {"source": "keychain"}})
+            # A public fact has no source, and a box that shows the value.
+            pin.query_one(".fact-private", Checkbox).value = False
+            await pilot.pause()
+            self.assertFalse(pin.query_one(".fact-source").display)
+            self.assertFalse(value.password)
+            self.assertEqual(app.screen.request()["brief"]["may_give_out"],
+                             {"PIN": "4821"})
+            # Enter moves on from a fact that has no box for the value.
+            card.query_one(".fact-key", Input).focus()
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(len(app.screen.query(FactRow)), 3)
+
     async def test_the_form_builds_the_start_request(self) -> None:
         app = AttachApp(socket_path=self.socket_path)
         async with app.run_test(notifications=True) as pilot:
@@ -461,7 +493,7 @@ class AttachTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request["to"], "tel:+16135550123")
             self.assertEqual(request["brief"], {
                 "goal": "Book a table.", "may_give_out": {"party size": "2"},
-                "principal_name": None, "assist_request_allowed": True})
+                "private_fact": {}, "principal_name": None, "assist_request_allowed": True})
             self.assertEqual(request["audio"], {"save": True})
             self.assertTrue(request["debug"])
             # The test daemon has no SIP trunk, so the daemon refuses the

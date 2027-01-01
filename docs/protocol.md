@@ -76,7 +76,7 @@ A request names the parameters of the method in `params`, by name only. Every re
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": {"version": "0.2.0", "protocol": 3}
+  "result": {"version": "0.2.0", "protocol": 4}
 }
 ```
 
@@ -183,6 +183,28 @@ Later versions of the daemon add event types, `code` values, and event fields. B
 }
 ```
 
+`private_fact` in the brief names the facts whose values the agent gives out but never sees:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "call.start",
+  "params": {
+    "to": "tel:+15555550134",
+    "brief": {
+      "goal": "Ask Acme Insurance for the payment day of the policy.",
+      "private_fact": {
+        "account PIN": {"source": "keychain"},
+        "date of birth": {"source": "text", "value": "1980-02-03"}
+      }
+    }
+  }
+}
+```
+
+For `source` `keychain`, the daemon reads the macOS keychain item of the service `voice_agent_fact` whose account is the name of the fact. Only the user can send `source` `text`. Because the daemon takes each `value` out of the request before the daemon logs the request, the `brief` in an event never holds a `value`. A `line.said` event can still hold a part of a value that the other person says, such as one digit. The daemon logs the `keys` of a `call.assist` as sent.
+
 The scheme of `to` selects the line:
 
 - `tel:` dials a phone number in the international format (E.164), such as `+15555550134`, through the SIP provider (the SIP trunk).
@@ -252,7 +274,7 @@ Every subscription to a running call, and every `call.wait` on a running call, e
 
 ### Read the verdict
 
-The agent on the call chooses the `goal_result` code of `call.stopped`, and so grades its own work. Once the call has closed, the daemon sends the transcript to Claude in one separate request, with the goal, `may_give_out`, and `principal_name` of the brief. The transcript leaves out the words that the other person never heard. The daemon adds the answer to the call log as a `call.verdict` event. Claude does not see the `goal_result` code, and the verdict can differ from the code.
+The agent on the call chooses the `goal_result` code of `call.stopped`, and so grades its own work. Once the call has closed, the daemon sends the transcript to Claude in one separate request, with the goal, `may_give_out`, the names in `private_fact`, and `principal_name` of the brief. The transcript leaves out the words that the other person never heard. The daemon adds the answer to the call log as a `call.verdict` event. Claude does not see the `goal_result` code, and the verdict can differ from the code.
 
 Claude usually needs a few seconds to judge a call. Because nobody should have to wait for the verdict to see the end of the call, every subscription to the call ends before the verdict. To get the verdict as soon as the verdict exists, send `call.wait` for `call.verdict` after the call has ended:
 
@@ -492,13 +514,14 @@ The daemon ends a call that is stuck. A line that stays silent for 75 seconds af
 
 ## The tools of the agent
 
-The agent on a call has four tools. The tools are Claude tool schemas that the daemon passes to Claude, separate from the OpenRPC documents.
+The agent on a call has up to five tools. The tools are Claude tool schemas that the daemon passes to Claude, separate from the OpenRPC documents.
 
 | Tool | Input | Effect |
 |---|---|---|
 | `call_end` | `code` (`goal_result.completed`, `goal_result.not_completed`, or `goal_result.voicemail`), and `reason` | Ends the call, with a `call.stopped` event that has `by` set to `agent`. |
 | `keys_press` | `keys`, and `reason` | Presses `keys` on the phone keypad after the words of the same reply have played. The daemon publishes a `line.keys` event with `by` set to `agent`. |
+| `fact_send` | `name`, and `by` (`voice` or `keys`) | Gives out a private fact. With `voice`, the daemon says the value after the words of the same reply, and publishes a `line.said` event with the name of the fact in square brackets. With `keys`, the daemon enters the value on the keypad, and publishes a `line.keys` event with `keys` null and the name in `fact`. The agent has the tool only when the brief has a `private_fact`. |
 | `silence` | `reason` | Says nothing for the turn. The agent calls `silence` for a recording, an automated menu, or hold music. The daemon does not publish an event. |
 | `assist_request` | `mode` (`text`, `listen_in`, or `take_over`), `reason`, `needed`, and `timeout_s` (seconds, or null for no limit) | Asks the user for help. The daemon publishes an `assist.request` event. The agent has the tool only when `brief.assist_request_allowed` is true. |
 
-The call is in a menu while the last reply of the agent called `keys_press` or `silence`, or while the call is on hold. In a menu, a reply that calls `keys_press` or `silence` does not say any words, because an automated menu takes any words as an answer.
+The call is in a menu while the last reply of the agent called `keys_press`, `silence`, or `fact_send` with `keys`, or while the call is on hold. In a menu, a reply that makes one of these calls does not say any words, because an automated menu takes any words as an answer.

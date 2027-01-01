@@ -20,6 +20,7 @@ from .call import Call
 from .events import time_now
 from .http2 import Http2Connection, Http2Error, Http2Stream
 from .pcm import HEARING_RATE, SPEAKING_RATE
+from .private_fact import brief_split
 from .protocol import PROTOCOL_VERSION, RPC_PATH, audio_path
 from .settings import ErrorCode, RequestError
 from .validation import document, params_check
@@ -387,7 +388,9 @@ class ClientConnection:
                 "protocol": PROTOCOL_VERSION}
 
     async def _start(self, params: dict) -> dict:
-        call = self._registry.start(params, self._party)
+        brief, values = await brief_split(params["brief"], self._party)
+        call = self._registry.start({**params, "brief": brief}, self._party,
+                                    values)
         await self._registry.run(call)
         return {"call_id": call.call_id}
 
@@ -617,11 +620,17 @@ class ClientConnection:
         call = self._registry.running(params["call_id"])
         fields = {name: value for name, value in params.items()
                   if name != "call_id"}
+        values: dict[str, str] = {}
+        if fields.get("brief") is not None:
+            fields["brief"], values = await brief_split(fields["brief"],
+                                                        self._party)
+            # The call can end while the daemon reads the keychain.
+            call = self._registry.running(params["call_id"])
         # Only the user can take a call over, so a request from Claude names
         # no client.
         if self._party != "user":
-            return {"seq": call.assist(self._party, fields)}
-        seq = call.assist(self._party, fields, self)
+            return {"seq": call.assist(self._party, fields, None, values)}
+        seq = call.assist(self._party, fields, self, values)
         self._join(call)
         return {"seq": seq}
 

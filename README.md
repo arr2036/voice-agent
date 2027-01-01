@@ -104,7 +104,7 @@ Pass `--help` after a subcommand for the options of the subcommand.
 
 `voice-agent attach` keeps the list of calls up to date as calls start, change, and end. The list shows as many calls as fit the window, and the total number of calls. Scroll to the end of the list to load older calls.
 
-To start a new call, press Ctrl-N on the list, or Enter while the list is empty. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S.
+To start a new call, press Ctrl-N on the list, or Enter while the list is empty. Fill in the number, the goal, and the facts that the agent may give out. Then press Ctrl-S. Tick Private for a fact that Claude must not see (see [Give out a private fact](#give-out-a-private-fact)).
 
 To call again, select a call. Then press Ctrl-E to open the form filled from the call, or Ctrl-Y to redial the call at once with the same details. If you were listening on your last call, a redial starts with you listening in, at the headset gain that you set last. Otherwise, a redial starts with the agent alone. When you quit `attach`, `attach` does not save whether you were listening, or the headset gain. Ctrl-E and Ctrl-Y work on a call too.
 
@@ -128,6 +128,34 @@ On a call, press:
 To press keys on the phone keypad, for example to answer an automated menu, click the keys of the keypad in the bottom right of a running call, or type a digit, `*`, or `#` while the guidance box does not have the focus. While you have the call, each key goes out at once. While the agent has the call, the keypad collects the keys, and passes the keys to the agent after 2 seconds without a key. The agent also presses keys without help when an automated menu asks for a key.
 
 `attach` shows each shortcut only while the shortcut would change the call.
+
+### Give out a private fact
+
+A private fact, such as the PIN of an account, reaches the other person without reaching Claude. Claude gets only the name of the fact. When the other person asks for the fact, Claude tells the daemon which fact to send. The daemon then says the value or enters the value on the keypad. Before a number plays, the daemon checks that the voice says every digit correctly. The agent does not ask you first.
+
+To use a private fact, tick Private beside the fact in the form for a new call. Then choose where the value comes from:
+
+- Text: type the value in the box. The daemon keeps the value in memory only, and never writes the value to a file. To redial the call, type the value again.
+- Keychain: the daemon reads the value from your keychain. The name of the fact must match the account of the keychain item, which is the name after `-a` in the command below. The row has no box for the value.
+
+To add a keychain item, run the command below with the name of the fact. The command asks for the value.
+
+```
+security add-generic-password -s voice_agent_fact -a "account PIN" -w
+```
+
+Claude Code can start a call with a private fact from the keychain, such as `{"account PIN": {"source": "keychain"}}`. Claude Code can name only the keychain items of the service `voice_agent_fact`. The daemon does not send the value of a keychain item to Claude Code.
+
+The transcript shows the name of the fact in square brackets, such as `[account PIN]`, and the recordings are silent while the value plays. When the other person reads the value back, the transcript shows `[account PIN]` too, and the recording of that turn is silent. `[part of account PIN]` marks a part of the value, and `[account PIN, wrong]` marks a value with a small mistake, such as one wrong digit.
+
+A value, or a part of a value, can still get out in these cases:
+
+- You hear the value when you listen in.
+- When you type the value in the goal, or press the value on the keypad yourself, Claude and the transcript get the value.
+- When the other person says only one or two digits in a sentence, such as "the last digit is 1", or a word of up to three letters, Claude and the transcript get that part.
+- When the other person says the value with several mistakes, or speech recognition writes the value in a form that the daemon does not recognize, Claude, the transcript, and the recordings get what the other person said.
+- When the telephone network echoes the tones of the keypad, the recording of the next turn can hold the echo.
+- When you say the value yourself after you take over, the recording of the audio that the daemon sent (`line.flac`) keeps your voice.
 
 ### Read the verdict
 

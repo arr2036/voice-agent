@@ -86,7 +86,8 @@ class PjsipMedia:
     """The queues of audio from and to the other person on one call.
 
     With `is_audio_kept`, `sent` keeps every sample that the line sent, at
-    `LINE_RATE`. Make the object on the event loop.
+    `LINE_RATE`, with silence while `is_private` is true. Make the object on
+    the event loop.
     """
 
     def __init__(self, events: MediaEvents, meter: LevelMeter,
@@ -94,6 +95,9 @@ class PjsipMedia:
         self._events = events
         self._meter = meter
         self.sent: list[np.ndarray] | None = [] if is_audio_kept else None
+        # While true, `sent` gets silence. The event loop writes the flag, and
+        # the media thread reads the flag.
+        self.is_private = False
 
         self._loop = asyncio.get_running_loop()
         # Audio from the other person. Only the event loop uses these.
@@ -200,7 +204,8 @@ class PjsipMedia:
         samples += self._noise.normal(
             0, 10 ** (COMFORT_NOISE_DB / 20), FRAME_SAMPLES).astype(np.float32)
         if self.sent is not None:
-            self.sent.append(samples)
+            self.sent.append(np.zeros_like(samples) if self.is_private
+                             else samples)
         self._loop.call_soon_threadsafe(self._meter.update, None,
                                         float(np.abs(samples).max()))
         if is_drained:

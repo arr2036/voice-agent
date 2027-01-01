@@ -76,7 +76,7 @@ from .headset import HeadsetError, RecordingPlayer
 from .headsetscreen import HeadsetScreen
 from .headsetsettings import (ATTACH_SETTINGS_PATH, HeadsetSettings,
                               headset_settings_load, headset_settings_save)
-from .newcall import start_request
+from .newcall import NewCallScreen, is_value_missing, start_request
 from .paths import SOCKET_PATH
 from .protocol import (PROTOCOL_VERSION, ControlClient, ControlError,
                        DaemonAbsentError)
@@ -343,6 +343,11 @@ class AttachApp(App):
         """Starts the call of the `call.started` event again, and opens the
         new call, with the user listening when the user listened on the last
         call."""
+        if is_value_missing(call):
+            self.notify("Type the private facts again, no call log holds the "
+                        "values")
+            self.push_screen(NewCallScreen(call), self.call_open)
+            return
         try:
             reply = await self.client.request("call.start",
                                               **start_request(call))

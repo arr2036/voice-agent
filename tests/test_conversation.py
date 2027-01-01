@@ -124,6 +124,7 @@ class FakeSpeaker:
     """Takes chunks and plays them at once, and notes each press of keys."""
 
     is_playing = False
+    is_private = False
     underflows = 0
 
     def __init__(self) -> None:
@@ -132,6 +133,9 @@ class FakeSpeaker:
     def keys_press(self, keys: str) -> None:
         """Note the keys."""
         self.keys.append(keys)
+
+    def private_set(self, _is_private: bool) -> None:
+        """Keep nothing: the fake has no recordings."""
 
     def write(self, _chunk: np.ndarray) -> None:
         """Drop the chunk."""

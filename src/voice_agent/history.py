@@ -39,12 +39,12 @@ class History:
         self._tool_results = tool_results
 
     @property
-    def last_tool_names(self) -> set[str]:
-        """The names of the tools that the last assistant turn called."""
+    def last_tool_uses(self) -> list[dict]:
+        """The `tool_use` blocks of the last assistant turn."""
         if not self.messages or self.messages[-1]["role"] != "assistant":
-            return set()
-        return {block["name"] for block in self.messages[-1]["content"]
-                if block["type"] == "tool_use"}
+            return []
+        return [block for block in self.messages[-1]["content"]
+                if block["type"] == "tool_use"]
 
     @property
     def last_text(self) -> str | None:

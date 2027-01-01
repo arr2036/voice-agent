@@ -31,6 +31,9 @@ The user message is a JSON object:
 - "goal": what the user wanted from the call.
 - "principal_name": the name that the agent could give for the user, or null.
 - "may_give_out": the facts that the user gave the agent for the call.
+- "private_fact": the names of the facts that the agent could give out without
+  seeing them. In the transcript, the name in square brackets, such as
+  "[account PIN]", stands for the fact itself.
 - "call_time": when the call started, in UTC.
 - "transcript": what happened on the call, in order. "by" names who spoke: \
 "other" is the person or the machine at the other end, "agent" is the voice \
@@ -128,7 +131,8 @@ def _transcript(events: list[dict]) -> list[dict]:
             case "line.said":
                 entry = {"by": event["by"], "said": event["text"]}
             case "line.keys":
-                entry = {"by": event["by"], "keys_pressed": event["keys"]}
+                entry = {"by": event["by"], "keys_pressed":
+                         event["keys"] or f"[{event['fact']}]"}
             case "line.interrupted":
                 entries[event["said_seq"]]["cut_off"] = True
                 for seq in event["unplayed_said_seq"]:
@@ -157,6 +161,7 @@ def _question(events: list[dict]) -> str:
     return json.dumps({"goal": brief.goal,
                        "principal_name": brief.principal_name,
                        "may_give_out": brief.may_give_out,
+                       "private_fact": list(brief.private_fact),
                        "call_time": started["time"],
                        "transcript": _transcript(events)},
                       ensure_ascii=False)

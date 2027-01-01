@@ -9,7 +9,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import (Button, Checkbox, Footer, Input, Label,
+from textual.widgets import (Button, Checkbox, Footer, Input, Label, Select,
                              TextArea)
 
 from .protocol import ControlError
@@ -41,33 +41,69 @@ def address_text(to: str | None) -> str:
 
 
 class FactRow(Horizontal):
-    """One fact that the agent may give out: what the fact is, and the
-    value.
+    """One fact that the agent may give out: what the fact is, whether the
+    fact is private, and the value.
 
-    `is_focused` puts the cursor in the first box once the row exists. `key`
-    and `value` fill the row, for a call that starts again.
+    The agent does not see the value of a private fact. The value of a private
+    fact comes from a box that hides the value, or from the keychain item with
+    the name of the fact, which needs no box.
+
+    `is_focused` puts the cursor in the first box once the row exists. `key`,
+    `value`, and `source` fill the row, for a call that starts again. `source`
+    is the source of a private fact, or None for a public fact.
     """
 
     def __init__(self, is_focused: bool = False, key: str = "",
-                 value: str = "") -> None:
+                 value: str = "", source: str | None = None) -> None:
         self._is_focused = is_focused
         self._key = key
         self._value = value
+        self._source = source
         super().__init__()
 
     def on_mount(self) -> None:
-        """Puts the cursor in the first box, for a row that the user
-        added."""
+        """Shows the parts that the row needs, and puts the cursor in the
+        first box, for a row that the user added."""
+        self._parts_show()
         if self._is_focused:
             self.query_one(".fact-key", Input).focus()
 
     def compose(self) -> ComposeResult:
-        """Lays out the two boxes and the button that removes the row."""
+        """Lays out the boxes, the choices, and the button that removes the
+        row."""
         yield Input(self._key,
                     placeholder="What it is, such as account number",
                     classes="fact-key")
+        yield Checkbox("Private", self._source is not None,
+                       classes="fact-private")
+        yield Select([("Text", "text"), ("Keychain", "keychain")],
+                     value=self._source or "text", allow_blank=False,
+                     classes="fact-source")
         yield Input(self._value, placeholder="Value", classes="fact-value")
         yield Button("✕", classes="fact-remove")
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        """Shows the source of a private fact."""
+        event.stop()
+        self._parts_show()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Shows the box for the value of a fact that the user types."""
+        event.stop()
+        self._parts_show()
+
+    def _parts_show(self) -> None:
+        value = self.query_one(".fact-value", Input)
+        self.query_one(".fact-source").display = self.source is not None
+        value.display = self.source != "keychain"
+        value.password = self.source is not None
+
+    @property
+    def source(self) -> str | None:
+        """The source of a private fact, or None for a public fact."""
+        if not self.query_one(".fact-private", Checkbox).value:
+            return None
+        return self.query_one(".fact-source", Select).value
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Removes the row."""
@@ -75,10 +111,10 @@ class FactRow(Horizontal):
         self.remove()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Enter moves from the description to the value, and from the
-        value to the next row. The screen decides what follows the value
-        of the last row."""
-        if "fact-key" in event.input.classes:
+        """Enter moves from the description to the value, and from the last
+        box of the row to the next row. The screen decides what follows the
+        last row."""
+        if "fact-key" in event.input.classes and self.source != "keychain":
             event.stop()
             self.query_one(".fact-value", Input).focus()
 
@@ -91,8 +127,16 @@ class FactRow(Horizontal):
 
 # The fields of a `call.started` event that a new call starts from: the fields that
 # the form for a new call shows.
-_BRIEF_FIELDS = ("goal", "may_give_out", "principal_name",
+_BRIEF_FIELDS = ("goal", "may_give_out", "private_fact", "principal_name",
                  "assist_request_allowed")
+
+
+def is_value_missing(call: dict) -> bool:
+    """Whether the call of a `call.started` event used a private fact that the
+    user typed, which the user has to type again, because no log holds the
+    value."""
+    return any(fact["source"] == "text" for fact
+               in call["brief"].get("private_fact", {}).values())
 
 
 def start_request(call: dict) -> dict:
@@ -100,7 +144,9 @@ def start_request(call: dict) -> dict:
     `call.started` event again, with the fields that the form for a new call shows.
     """
     return {"to": call["to"],
-            "brief": {name: call["brief"][name] for name in _BRIEF_FIELDS},
+            # A call of an older daemon has no `private_fact`.
+            "brief": {name: call["brief"][name] for name in _BRIEF_FIELDS
+                      if name in call["brief"]},
             "audio": {"save": call["audio"]["save"]},
             "debug": call["debug"]}
 
@@ -126,6 +172,7 @@ class NewCallScreen(Screen[str | None]):
     NewCallScreen FactRow { height: auto; }
     NewCallScreen .fact-key { width: 2fr; }
     NewCallScreen .fact-value { width: 3fr; }
+    NewCallScreen .fact-source { width: 16; }
     NewCallScreen .fact-remove { min-width: 5; width: 5; }
     """
 
@@ -140,6 +187,8 @@ class NewCallScreen(Screen[str | None]):
         audio = self._start.get("audio", {})
         facts = [FactRow(key=key, value=value) for key, value
                  in (brief.get("may_give_out") or {}).items()] \
+            + [FactRow(key=key, source=fact["source"]) for key, fact
+               in (brief.get("private_fact") or {}).items()] \
             or [FactRow()]
         with VerticalScroll():
             yield Label("To")
@@ -170,13 +219,13 @@ class NewCallScreen(Screen[str | None]):
         self.query_one("#to", Input).focus()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Enter on the value of a fact moves to the next row. On the last
+        """Enter on the last box of a fact moves to the next row. On the last
         row, Enter adds a row, or moves on to Calling for when the row is
         empty, so that Enter cannot pile up empty rows."""
-        if "fact-value" not in event.input.classes:
+        row = event.input.parent
+        if not isinstance(row, FactRow):
             return
         rows = list(self.query(FactRow))
-        row = event.input.parent
         index = rows.index(row)
         if index + 1 < len(rows):
             rows[index + 1].query_one(".fact-key", Input).focus()
@@ -193,14 +242,26 @@ class NewCallScreen(Screen[str | None]):
 
     def request(self) -> dict:
         """Return the fields of the `call.start` request that the form holds."""
-        facts = dict(row.fact for row in self.query(FactRow)
-                     if row.fact[0])
+        facts = {}
+        private_facts = {}
+        for row in self.query(FactRow):
+            name, value = row.fact
+            if not name:
+                continue
+            match row.source:
+                case None:
+                    facts[name] = value
+                case "text":
+                    private_facts[name] = {"source": "text", "value": value}
+                case "keychain":
+                    private_facts[name] = {"source": "keychain"}
         principal = self.query_one("#principal", Input).value.strip()
         return {
             "to": to_address(self.query_one("#to", Input).value),
             "brief": {
                 "goal": self.query_one("#goal", TextArea).text.strip(),
                 "may_give_out": facts,
+                "private_fact": private_facts,
                 "principal_name": principal or None,
                 "assist_request_allowed":
                     self.query_one("#assist", Checkbox).value},

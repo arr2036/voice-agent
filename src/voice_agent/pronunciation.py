@@ -16,7 +16,7 @@ _REWRITES = (
     (re.compile(r"\bon behalf of\s+(?=[A-Z])"), "for "),
 )
 
-_DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
+DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
                 "eight", "nine")
 
 # Because `_DIGIT_RUN` reads a year such as "2027" as "two zero two seven",
@@ -105,7 +105,7 @@ def _digits_say(match: re.Match) -> str:
     groups = re.findall(r"\d+", match.group())
     if sum(len(group) for group in groups) < _MIN_DIGITS:
         return match.group()
-    spoken = ", ".join(" ".join(_DIGIT_WORDS[int(digit)] for digit in group)
+    spoken = ", ".join(" ".join(DIGIT_WORDS[int(digit)] for digit in group)
                        for group in groups)
     # Keep the whitespace around the run, which the pattern can include.
     lead = match.group()[:len(match.group()) - len(match.group().lstrip())]
@@ -116,6 +116,14 @@ def _digits_say(match: re.Match) -> str:
 def _number_say(match: re.Match) -> str:
     text = match.group().replace(",", "")
     return num2words(float(text) if "." in text else int(text))
+
+
+def is_date(text: str) -> bool:
+    """Whether the whole of `text` is a date that `pronunciation_fix()` turns
+    into words."""
+    match = _MONTH_DATE.fullmatch(text)
+    return _NUMERIC_DATE.fullmatch(text) is not None \
+        or (match is not None and match.group("day") is not None)
 
 
 def pronunciation_fix(text: str) -> str:

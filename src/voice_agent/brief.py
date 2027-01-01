@@ -8,6 +8,10 @@ the agent knows what each fact is and when the fact is relevant.
 
 A brief without a principal name never puts the name in front of the model,
 so that the model cannot say the name on the call.
+
+A private fact has a name and no value in the brief, so that neither the model
+nor the call log gets the value from the brief. `private_fact.py` holds the
+values.
 """
 
 from dataclasses import dataclass, field
@@ -59,7 +63,7 @@ Honesty:
 - Never claim to be a human, and never claim to be {who}.
 
 Limits:
-- Give out only the facts listed under "You may give out". For anything else,
+- Give out only the facts that this brief lists. For anything else,
   say that you cannot share that, and that {who} can follow up.
 - Never agree to pay anything, never accept that a debt is owed, and never
   agree to a contract, a charge, or a change to an account.
@@ -101,12 +105,32 @@ _NAME_PRIVATE = """\
 - Never give a name for {who}, even when asked. Say that you cannot share it.
 """
 
+_PRIVATE = """
+
+Private facts:
+- You may also give out each private fact in the list below. You see only the
+  name. To give one out, use fact_send. The voice says the fact right after the
+  words of your reply, so write only the words that lead to the fact, such as
+  "Sure, it's". Never write a value, or a name in square brackets.
+- Send a private fact as soon as the other person asks for the fact. You do not
+  need to ask anybody first. Never offer or name a private fact that the other
+  person has not asked for.
+- When the other person says a private fact, you read the name in square
+  brackets instead. "[account PIN]" means that they said all of the fact
+  correctly. "[part of account PIN]" means that they said a part correctly.
+  "[account PIN, wrong]" means that they made a mistake, so say that it is not
+  right, and send the fact again.
+Your private facts:
+"""
+
 
 @dataclass(frozen=True)
 class CallBrief:
     """What the agent is trying to do on one call.
 
     `may_give_out` maps the description of each fact to the fact.
+    `private_fact` maps the name of each private fact to the source of the
+    value, such as {"source": "keychain"}, and never holds the value.
     `principal_name` is the name that the agent may say on the call. Leave the
     name out to keep the name private. `assist_request_allowed` lets the
     agent ask a person for help during the call.
@@ -114,6 +138,7 @@ class CallBrief:
 
     goal: str
     may_give_out: dict[str, str] = field(default_factory=dict)
+    private_fact: dict[str, dict] = field(default_factory=dict)
     principal_name: str | None = None
     assist_request_allowed: bool = False
 
@@ -134,4 +159,7 @@ class CallBrief:
                                 openers=openers)
                 + (_ASSIST if self.assist_request_allowed else "")
                 + f"\nGoal: {self.goal}\n\nYou may give out:\n"
-                + (facts or "- Nothing beyond your goal."))
+                + (facts or "- Nothing beyond your goal.")
+                + (_PRIVATE + "\n".join(f"- {name}"
+                                        for name in self.private_fact)
+                   if self.private_fact else ""))

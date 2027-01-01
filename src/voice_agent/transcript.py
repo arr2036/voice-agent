@@ -225,8 +225,10 @@ def event_text(event: dict, audio_before: dict | None = None,
             # does.
             style = _SPEAKERS[event["by"]][1] if event["by"] in _SPEAKERS \
                 else "bold yellow"
-            line = Text(f"Keys pressed by {event['by']}: {event['keys']}",
-                        style)
+            # The event names a private fact instead of the keys.
+            keys = event["keys"] if event["keys"] is not None \
+                else f"[{event['fact']}]"
+            line = Text(f"Keys pressed by {event['by']}: {keys}", style)
         case "debug.detail" if event["code"] == "music.dropped":
             line = Text(f"Dropped as music: {event['detail']['heard']}",
                         "dim magenta")

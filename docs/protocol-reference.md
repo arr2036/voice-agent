@@ -232,7 +232,7 @@ Errors: -32003 (unknown call).
 
 Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off.
 
-Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.
+Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out and brief.private_fact each merge, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.
 
 Parameters:
 
@@ -381,7 +381,7 @@ Fields:
 
 A party said something.
 
-by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the microphone of the client. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon, and GET /recording/<call_id>/<seq> returns the file: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false.
+by other: one turn, published when the turn ends, from speech recognition of the line. by agent: one piece (a sentence or a clause), published when the piece starts to play, with the text that the agent sent to the voice. by user: one turn, during a take-over only, from speech recognition of the microphone of the client. audio_path names calls/<call_id>/<seq>.flac on the computer that runs the daemon, and GET /recording/<call_id>/<seq> returns the file: the turn as recognised at 16 kHz, or the piece as rendered at 24 kHz and cut where the other person interrupted the piece. The file of a turn exists shortly after the event; the file of a piece exists once the piece has finished playing or has been cut off. audio_path is null while audio.save is false. A private fact appears as the name of the fact in square brackets, such as [account PIN], whoever says the fact. When the other person or the user says only a part of the fact, the text is [part of account PIN], and [account PIN, wrong] when the value has a small mistake, such as one wrong digit. One or two digits inside a sentence, or a word of up to three letters, stay in the text. The recording of the piece or the turn then holds silence.
 
 Fields:
 
@@ -398,7 +398,7 @@ Fields:
 
 Keys were pressed on the phone keypad.
 
-by agent: the agent pressed the keys with the keys_press tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.
+by agent: the agent pressed the keys with the keys_press tool, or sent a private fact with the fact_send tool, after the words of the same reply had played. by user or claude: the keys of a call.assist, and assist_seq names the assist.action event. The daemon sends each key as an RFC 4733 event over RTP when the call is a SIP call, the SDP answer of the other side offers telephone-event/8000, and keys_as_tones is not true in the [sip] section of the configuration; in every other case, including local: and simulated: calls, the daemon plays the tones of the keys in the audio.
 
 Fields:
 
@@ -409,7 +409,8 @@ Fields:
 | `seq` | [Seq](#seq) | yes |  |
 | `by` | `agent`, `user`, `claude` | yes |  |
 | `assist_seq` | integer or null | yes | At least 1. |
-| `keys` | string | yes | 1 to 32 keys of 0 to 9, *, #, and A to D. |
+| `keys` | string or null | yes | Null when the keys enter a private fact. 1 to 32 keys of 0 to 9, *, #, and A to D. |
+| `fact` | string or null | no | The name of the private fact that the keys enter, or null. Absent in a log that an older daemon wrote. |
 
 ### line.interrupted
 
@@ -473,9 +474,9 @@ Fields:
 
 ### assist.action
 
-A client sent call.assist: the request exactly as sent.
+A client sent call.assist: the request as sent, without the values of private facts.
 
-Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.modify and call.state once the sentence that plays has finished. Inside brief.may_give_out, a key set to null withdraws the fact.
+Records every call.assist: an answer to an assist.request (assist_id set), unprompted guidance, a change of the brief or the audio, a change of debug, or keys. Each field that the request did not hold is null, so every assist.action has the same fields. The fields hold the request as sent, not as applied: the effect of an audio change shows in audio.modify and call.state once the sentence that plays has finished. Inside brief.may_give_out and brief.private_fact, a key set to null withdraws the fact. The daemon removes each value from brief.private_fact, and puts a label in place of a private fact in text, before the daemon logs the event.
 
 Fields:
 
@@ -669,7 +670,7 @@ Fields:
 | `call_id` | [CallId](#callid) | yes |  |
 | `time` | [Time](#time) | yes |  |
 | `seq` | [Seq](#seq) | yes |  |
-| `code` | `speaker.gap`, `speaker.underflows`, `voice.chunk`, `voice.piece_start`, `claude.text`, `claude.tool`, `recognition.heard_nothing`, `music.dropped`, `menu.text_dropped`, `reply.dropped` | yes |  |
+| `code` | `speaker.gap`, `speaker.underflows`, `voice.chunk`, `voice.piece_start`, `voice.fact_check`, `claude.text`, `claude.tool`, `recognition.heard_nothing`, `music.dropped`, `menu.text_dropped`, `reply.dropped` | yes |  |
 | `detail` | object | yes |  |
 
 ### subscription.ended
@@ -709,7 +710,8 @@ string, a call ID.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `goal` | string | yes | What the agent calls to achieve. Not empty. |
-| `may_give_out` | object | no | Facts that the agent may tell the other person. Each key describes the value, because the agent learns what each fact is from the key. The agent keeps private every fact that may_give_out does not list. Default `{}`. |
+| `may_give_out` | object | no | Facts that the agent may tell the other person. Each key describes the value, because the agent learns what each fact is from the key. The agent does not give out a fact that neither may_give_out nor private_fact lists. Default `{}`. |
+| `private_fact` | object | no | Facts whose values the agent gives out but never sees. Each key names the fact, such as account PIN, and the agent sees only the name. The daemon says the value or presses the value on the keypad when the agent calls fact_send. A name cannot be in may_give_out too. Default `{}`. |
 | `principal_name` | string or null | no | The name of the person that the agent calls for. Null keeps the name private. Default `None`. |
 | `assist_request_allowed` | boolean | no | When true, the agent has the assist_request tool, to ask the user for help or to add the user to the call. Default `False`. |
 
@@ -781,6 +783,7 @@ One event in call log form; events.json describes the fields of each type.
 |---|---|---|---|
 | `goal` | string | no | Not empty. |
 | `may_give_out` | object | no |  |
+| `private_fact` | object | no |  |
 | `principal_name` | string or null | no |  |
 | `assist_request_allowed` | boolean | no |  |
 
@@ -793,6 +796,15 @@ A change of the audio modes of the call, or of save. call.assist describes who c
 | `input_mode` | `agent`, `user`, `agent+user` | no |  |
 | `output_mode` | `agent`, `user`, `none` | no |  |
 | `save` | boolean | no |  |
+
+### PrivateFact
+
+Where the daemon gets the value of a private fact.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `source` | `text`, `keychain` | yes | Text: the client sends the value. Only the user can send a value, so Claude always uses keychain. keychain: the daemon reads the value from the macOS keychain item of the service voice_agent_fact whose account is the name of the fact. |
+| `value` | string | no | The value, for source text only. The daemon takes the value out of the request before the daemon logs the request, and the brief in an event never holds the value. |
 
 ### Time
 
@@ -905,7 +917,17 @@ The 3 seconds before the pause were music, so the agent does not reply; heard ho
 | `detail.heard` | string | yes |  |
 | `detail.audio_path` | string or null | yes |  |
 
-The call is in a menu and the reply called keys_press or silence, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply called keys_press or silence, or while the call is on hold.
+Speech recognition checked the digits of a private fact in the speech before the speech plays. When is_right is false, the voice says the fact again, and after attempt 4 the speech plays anyway. name names the fact.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `code` | `"voice.fact_check"` | yes |  |
+| `detail` | object | yes |  |
+| `detail.name` | string | yes |  |
+| `detail.attempt` | integer | yes | At least 1. |
+| `detail.is_right` | boolean | yes |  |
+
+The call is in a menu and the reply called keys_press, silence, or fact_send with keys, so the agent did not say text, which Claude wrote before the tool call. The call is in a menu while the last reply made one of these calls, or while the call is on hold.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|

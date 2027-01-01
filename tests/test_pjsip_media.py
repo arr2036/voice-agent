@@ -108,6 +108,16 @@ class PjsipMediaTest(unittest.IsolatedAsyncioTestCase):
                              else ["1", "#"])
         self.assertGreater(np.abs(_samples(media.requested())).max(), 0.4)
 
+    async def test_private_audio_goes_out_and_is_not_kept(self) -> None:
+        media = self._media(is_audio_kept=True)
+        media.write(np.full(4800, 0.5, dtype=np.float32))
+        media.is_private = True
+        self.assertGreater(np.abs(_samples(media.requested())).max(), 0.1)
+        media.is_private = False
+        media.requested()
+        self.assertEqual(np.abs(media.sent[0]).max(), 0)
+        self.assertGreater(np.abs(media.sent[1]).max(), 0.1)
+
     async def test_sent_audio_is_kept(self) -> None:
         media = self._media(is_audio_kept=True)
         media.write(tone(SPEECH_FRAME * 2, SPEAKING_RATE))

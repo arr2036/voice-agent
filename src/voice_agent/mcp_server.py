@@ -330,6 +330,11 @@ async def start(to: str, brief: dict, audio: dict | None = None,
       may_give_out: facts the agent may tell the other person, each key
         describing its value, such as {"callback number": "555 0134"}.
         Anything not listed stays private.
+      private_fact: facts the agent gives out without you or the agent
+        seeing them, each key naming the fact, such as
+        {"account PIN": {"source": "keychain"}}. The value comes from the
+        keychain item that the user added for that name. Ask the user for
+        the name, never for the value.
       principal_name: the person the agent calls for. Null keeps the name
         private.
       assist_request_allowed: true lets the agent ask for help during

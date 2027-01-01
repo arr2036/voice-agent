@@ -22,12 +22,13 @@ from .brief import CallBrief
 from .events import EventBus
 from .history import History
 from .music import HoldChange
+from .private_fact import PrivateFacts, PrivatePiece
 from .recordings import CallRecordings
 from .reply import Reply
 from .settings import CallSettings
 from .speech import HEARING_RATE, SPEAKING_RATE, VAD_FRAME_SAMPLES, SpeechEngine
-from .tools import (ASSIST_TOOL, CALL_END_TOOL, KEYS_PRESS_TOOL, MENU_TOOLS,
-                    SILENCE_TOOL)
+from .tools import (ASSIST_TOOL, CALL_END_TOOL, KEYS_PRESS_TOOL,
+                    SILENCE_TOOL, fact_send_tool, is_menu_tool)
 from .turn import PauseDetector, TurnEvent
 
 # If the model refuses, the API runs the same request on a fallback model
@@ -166,6 +167,8 @@ class Conversation:
         self._spoken: list[str] = []
         self._drained = asyncio.Event()
         self._drained_at = 0.0
+        # Set by the call, which gets the values from the request.
+        self.facts = PrivateFacts()
         # Set by the call, which decides whether the call keeps recordings.
         self.recordings = CallRecordings()
         self._state = CallState.LISTENING
@@ -318,8 +321,9 @@ class Conversation:
         """Return the `system`, `messages`, and `tools` of the request for
         the reply to what the agent just heard.
 
-        The agent has the tools call_end, keys_press, and silence, and the
-        assist tool when the brief allows.
+        The agent has the tools call_end, keys_press, and silence, the
+        fact_send tool when the brief has a private fact, and the assist tool
+        when the brief allows.
         """
         messages = self._history.messages \
             + [self._history.user_message(heard)]
@@ -329,6 +333,8 @@ class Conversation:
         tools = [CALL_END_TOOL, KEYS_PRESS_TOOL, SILENCE_TOOL]
         if self._brief.assist_request_allowed:
             tools.append(ASSIST_TOOL)
+        if self._brief.private_fact:
+            tools.append(fact_send_tool(list(self._brief.private_fact)))
         return {"system": self._brief.system_prompt(), "messages": messages,
                 "tools": tools}
 
@@ -378,7 +384,7 @@ class Conversation:
 
     def _reply_start(self) -> None:
         self._reply_drop()
-        self._reply = Reply(self, np.concatenate(self._frames),
+        self._reply = Reply(self, list(self._frames),
                             list(self._instructions),
                             self._speech_detector.hold, self._is_menu)
 
@@ -423,9 +429,9 @@ class Conversation:
     @property
     def _is_menu(self) -> bool:
         """Whether the other side is an automated menu, a recording, or hold
-        music: the last turn of the agent called a tool of `MENU_TOOLS`, or
-        the call is on hold."""
-        return bool(self._history.last_tool_names & set(MENU_TOOLS)) \
+        music: the last turn of the agent called a tool for a menu, or the
+        call is on hold."""
+        return any(map(is_menu_tool, self._history.last_tool_uses)) \
             or self._speech_detector.hold.is_on_hold
 
     @property
@@ -450,14 +456,13 @@ class Conversation:
         self._playback = asyncio.create_task(self._play(reply))
 
     async def _play(self, reply: Reply) -> None:
-        loop = asyncio.get_running_loop()
         await reply.heard_known.wait()
         if reply.heard and not reply.is_prompted:
             self.said_publish("other", reply.heard, reply.audio)
         is_cut = False
         item = await reply.chunks.get()
         while item is not None:
-            piece, chunk, arrived_ms = item
+            piece = item[0]
             if not self.is_agent_speaking and (not self._spoken
                                                or self._spoken[-1] is not piece):
                 # Muted during the reply: the sentence that plays finishes,
@@ -465,25 +470,7 @@ class Conversation:
                 is_cut = True
                 reply.task.cancel()
                 break
-            # The speaker ran out of audio before this chunk arrived, so the
-            # other person heard a gap in the middle of the reply.
-            is_gap = bool(self._spoken) and not self.speaker.is_playing
-            # Every piece is published before any of its audio plays, so
-            # that the debug events can refer to the piece.
-            if not self._spoken or self._spoken[-1] is not piece:
-                self._piece_start(reply, piece)
-            if is_gap:
-                self.debug("speaker.gap", said_seq=reply.piece_seq,
-                           gap_ms=round((loop.time() - self._drained_at)
-                                        * 1000))
-            self.debug("voice.chunk", said_seq=reply.piece_seq,
-                       at_ms=arrived_ms)
-            reply.times.setdefault("played", loop.time())
-            self._latency_publish(reply, is_final=False)
-            self._drained.clear()
-            self.recordings.agent.add(chunk, loop.time(), piece,
-                                      reply.piece_seq)
-            self.speaker.write(chunk)
+            await self._chunk_play(reply, *item)
             item = await reply.chunks.get()
         # The task puts the end of the chunks before the task finishes, so
         # the playback waits for the task, or an exception would go unseen.
@@ -496,15 +483,52 @@ class Conversation:
             await self._drained.wait()
         # The keys go out once the words of the reply have played, so that a
         # key never cuts a sentence short.
-        if reply.keys is not None and not is_cut:
+        if reply.sends.keys and not is_cut:
             self._reply_keys_press(reply)
         self._finish(reply, interrupted=is_cut)
+        # The other side still waits for a fact that the agent could not send.
+        for error in reply.sends.fact_errors.values():
+            self.notice(error)
+            self._want_reply = True
         if self.on_assist_request is not None:
             for request in reply.assist_requests:
                 self.on_assist_request(request)
         if reply.call_end is not None and not is_cut:
             await self._hang_up(*reply.call_end)
         self._prompted_reply_check()
+
+    async def _chunk_play(self, reply: Reply, piece: str, chunk: np.ndarray,
+                          arrived_ms: int) -> None:
+        """Queue one chunk of a reply, and publish the piece at the first chunk
+        of the piece."""
+        loop = asyncio.get_running_loop()
+        # The speaker ran out of audio before this chunk arrived, so the
+        # other person heard a gap in the middle of the reply.
+        is_gap = bool(self._spoken) and not self.speaker.is_playing
+        # The recordings leave out everything that the line plays while
+        # the line is private, so a private piece never shares the queue
+        # of the line with another piece.
+        is_private = isinstance(piece, PrivatePiece)
+        if is_private != self.speaker.is_private and self.speaker.is_playing:
+            await self._drained.wait()
+        self.speaker.private_set(is_private)
+        # Every piece is published before any of its audio plays, so
+        # that the debug events can refer to the piece.
+        if not self._spoken or self._spoken[-1] is not piece:
+            self._piece_start(reply, piece)
+        if is_gap:
+            self.debug("speaker.gap", said_seq=reply.piece_seq,
+                       gap_ms=round((loop.time() - self._drained_at)
+                                    * 1000))
+        self.debug("voice.chunk", said_seq=reply.piece_seq,
+                   at_ms=arrived_ms)
+        reply.times.setdefault("played", loop.time())
+        self._latency_publish(reply, is_final=False)
+        self._drained.clear()
+        self.recordings.agent.add(
+            np.zeros_like(chunk) if is_private else chunk, loop.time(),
+            piece, reply.piece_seq)
+        self.speaker.write(chunk)
 
     async def _hang_up(self, code: str, reason: str) -> None:
         """End the call for the agent, once the other person has heard the
@@ -531,7 +555,12 @@ class Conversation:
 
     def on_speaker_drained(self) -> None:
         """Called by the speaker when the speaker has played every chunk."""
+        # The call from the media thread can arrive after the conversation has
+        # queued more audio, and that audio drains in turn.
+        if self.speaker.is_playing:
+            return
         self._drained_at = asyncio.get_running_loop().time()
+        self.speaker.private_set(False)
         self._drained.set()
 
     def _piece_start(self, reply: Reply, piece: str) -> None:
@@ -565,14 +594,30 @@ class Conversation:
     def _reply_keys_press(self, reply: Reply) -> None:
         # The result of the keys_press tool call tells the agent that the
         # keys went out, as an act of the agent, not as guidance.
-        self._keys_send(reply.keys, "agent", None)
-        reply.keys_result = f"Pressed the keys {reply.keys}."
+        for keys, fact in reply.sends.keys:
+            self._keys_send(keys, "agent", None, fact)
+            if fact is None:
+                reply.sends.keys_result = f"Pressed the keys {keys}."
         reply.times.setdefault("keys", asyncio.get_running_loop().time())
 
-    def _keys_send(self, keys: str, by: str, assist_seq: int | None) -> int:
+    def _keys_send(self, keys: str, by: str, assist_seq: int | None,
+                   fact: str | None = None) -> int:
+        """Press the keys, and publish the `line.keys` event, which names the
+        private fact `fact` instead of the keys."""
+        if fact is not None:
+            self.speaker.private_set(True)
+        # The next reply waits for the tones of the keys before the line stops
+        # being private.
+        self._drained.clear()
         self.speaker.keys_press(keys)
+        # A line drains after the tones of the keys, or after the quiet noise
+        # that follows keypad events. A line that queued no audio never
+        # drains, so the line stops being private here.
+        if not self.speaker.is_playing:
+            self.speaker.private_set(False)
         return self._events.publish("line.keys", by=by, assist_seq=assist_seq,
-                                    keys=keys)
+                                    keys=keys if fact is None else None,
+                                    fact=fact)
 
     def said_publish(self, by: str, text: str,
                      heard_audio: np.ndarray | None = None) -> int:
@@ -622,7 +667,10 @@ class Conversation:
         # The last piece has played, or the other person cut the piece off.
         if reply.piece_seq is not None:
             self._piece_fragment_write(reply.piece_seq)
-        said = " ".join(self._spoken)
+        # Claude would copy a label into the text of a later reply, so the
+        # result of the fact_send call says what the other person heard.
+        said = " ".join(piece for piece in self._spoken
+                        if not isinstance(piece, PrivatePiece))
         # A prompted reply that the other person cut off before the first
         # word leaves the instructions for the next reply. A prompted reply
         # that chose to say nothing has answered the instructions.
@@ -653,7 +701,9 @@ class Conversation:
                 content.append({"type": "text", "text": NOTHING_SPOKEN})
             self._history.assistant_add(content, [
                 {"type": "tool_result", "tool_use_id": tool_use["id"],
-                 "content": self._tool_result_text(reply, tool_use["name"])}
+                 "content": self._fact_result_text(reply, tool_use, interrupted)
+                 if tool_use["name"] == "fact_send"
+                 else self._tool_result_text(reply, tool_use["name"])}
                 for tool_use in reply.tool_uses])
         # The instructions of a reply reached Claude, unless the muted agent
         # only listened to the turn.
@@ -665,11 +715,29 @@ class Conversation:
         if self._state is CallState.SPEAKING:
             self._state_set(CallState.LISTENING)
 
+    def _fact_result_text(self, reply: Reply, tool_use: dict,
+                          interrupted: bool) -> str:
+        """Return what became of a fact_send call."""
+        error = reply.sends.fact_errors.get(tool_use["id"])
+        if error is not None:
+            return error
+        name = tool_use["input"]["name"]
+        piece = reply.sends.fact_pieces.get(tool_use["id"])
+        if piece is None:
+            return f"{name} went in on the keypad." if "keys" in reply.times \
+                else f"{name} was not sent."
+        if not any(spoken is piece for spoken in self._spoken):
+            return f"The other person did not hear {name}."
+        if interrupted and self._spoken[-1] is piece:
+            return (f"The other person cut in while the voice said {name}, "
+                    "and may have missed a part.")
+        return f"The other person heard {name}."
+
     @staticmethod
     def _tool_result_text(reply: Reply, name: str) -> str:
         match name:
             case "keys_press":
-                return reply.keys_result
+                return reply.sends.keys_result
             case "silence":
                 return "You stayed silent."
             case "call_end":
@@ -739,6 +807,7 @@ class Conversation:
         cut = self.recordings.agent.interrupt(
             asyncio.get_running_loop().time())
         self.speaker.clear()
+        self.speaker.private_set(False)
         self._playback.cancel()
         reply.task.cancel()
         if cut is not None:
@@ -754,7 +823,7 @@ class Conversation:
         # menu waits for, so the keys of a finished reply still go out. The
         # keys go out after the speech is cleared, which would clear keys
         # that a line plays as tones.
-        if reply.keys is not None and is_finished and want_keys:
+        if reply.sends.keys and is_finished and want_keys:
             self._reply_keys_press(reply)
         # The playback publishes the words of the turn once the reply has
         # confirmed the words, which an interruption can come before. Words
@@ -783,6 +852,10 @@ class Conversation:
         seq = self._events.publish("call.stopped", by=by, code=code,
                                    reason=reason)
         self._reply_drop()
+        # Nobody transcribes a turn that the end of the call cuts off, so the
+        # recordings leave out the turn when the turn could hold a fact.
+        if self._brief.private_fact:
+            self.speaker.heard_erase(self._frames)
         if self._playing is not None:
             self.speaker.clear()
             if self._playback is not None:

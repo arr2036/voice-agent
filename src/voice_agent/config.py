@@ -16,11 +16,12 @@ To store the password: `security add-generic-password -s voice_agent_sip
 -a <username> -w`, which prompts for the password.
 """
 
-import asyncio
 import configparser
 import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
+
+from .keychain import password_read
 
 CONFIG_PATH = Path.home() / ".config/voice-agent/config.ini"
 
@@ -78,15 +79,12 @@ def sip_settings_load(path: Path = CONFIG_PATH) -> SipSettings | None:
 
 async def sip_password_read(settings: SipSettings) -> str:
     """Return the password of the trunk from the macOS keychain."""
-    process = await asyncio.create_subprocess_exec(
-        "security", "find-generic-password", "-s", settings.keychain_service,
-        "-a", settings.username, "-w", stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL)
-    password, _ = await process.communicate()
-    if process.returncode != 0:
+    password = await password_read(settings.keychain_service,
+                                   settings.username)
+    if password is None:
         raise ConfigError(
             f"no keychain item for service {settings.keychain_service} and "
             f"account {settings.username}, add the password with: security "
             f"add-generic-password -s {settings.keychain_service} -a "
             f"{settings.username} -w")
-    return password.decode().rstrip("\n")
+    return password

@@ -3,7 +3,7 @@
   "info": {
     "title": "voice-agent daemon: requests",
     "description": "The JSON-RPC 2.0 methods that the voice-agent daemon serves on its control socket. The messages travel on the HTTP/2 stream POST /rpc, each message one JSON object on one line. Parameters go by name only. events.json describes the notifications that the daemon sends. GET /recording/<call_id>/<seq> returns the FLAC recording of a line.said or music.dropped event, or the status 404 when no such recording exists.",
-    "version": "3"
+    "version": "4"
   },
   "methods": [
     {
@@ -520,7 +520,7 @@
     {
       "name": "call.assist",
       "summary": "Guide the agent, update the brief, change the audio modes, press keys, or turn debug on or off",
-      "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out merges, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.",
+      "description": "Needs a ping first. Answers an assist.request (assist_id set) or arrives unprompted (assist_id null); an assist.request takes one answer. When text is set, the agent replies to text as soon as the other person is not speaking, whether the request answers an assist.request or arrives unprompted. At least one of text, brief, audio, debug, or keys is required. The daemon sends text and any change to the brief to the agent as one system message, and a change of the audio modes as a separate system message. brief.goal replaces the goal; brief.may_give_out and brief.private_fact each merge, and a key set to null withdraws the fact; brief.principal_name replaces the name. audio.output_mode none pauses the agent once the sentence that plays has finished; any other change applies at once. From the user, audio.output_mode user takes the call over: the daemon cuts the agent off in the middle of the sentence, with a line.interrupted event, and the take-over belongs to the connection that sent the request. One connection at a time holds the take-over. audio.output_mode agent, from any client, hands the call back. When the connection that holds the take-over closes, the call ends with client.lost. From Claude, audio.output_mode user changes nothing by itself: the clients of the user show the request, and the user decides. audio.input_mode agent ends every audio session of the call, for every client; a client that stops listening for itself alone sends audio.close. audio.input_mode with user changes nothing while no client has an audio session, because audio.open adds the user.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -923,7 +923,15 @@
               ]
             },
             "default": {},
-            "description": "Facts that the agent may tell the other person. Each key describes the value, because the agent learns what each fact is from the key. The agent keeps private every fact that may_give_out does not list."
+            "description": "Facts that the agent may tell the other person. Each key describes the value, because the agent learns what each fact is from the key. The agent does not give out a fact that neither may_give_out nor private_fact lists."
+          },
+          "private_fact": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PrivateFact"
+            },
+            "default": {},
+            "description": "Facts whose values the agent gives out but never sees. Each key names the fact, such as account PIN, and the agent sees only the name. The daemon says the value or presses the value on the keypad when the agent calls fact_send. A name cannot be in may_give_out too."
           },
           "principal_name": {
             "type": [
@@ -1208,6 +1216,19 @@
               ]
             }
           },
+          "private_fact": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PrivateFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
           "principal_name": {
             "type": [
               "string",
@@ -1242,6 +1263,27 @@
             "type": "boolean"
           }
         }
+      },
+      "PrivateFact": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "enum": [
+              "text",
+              "keychain"
+            ],
+            "description": "text: the client sends the value. Only the user can send a value, so Claude always uses keychain. keychain: the daemon reads the value from the macOS keychain item of the service voice_agent_fact whose account is the name of the fact."
+          },
+          "value": {
+            "type": "string",
+            "description": "The value, for source text only. The daemon takes the value out of the request before the daemon logs the request, and the brief in an event never holds the value."
+          }
+        },
+        "description": "Where the daemon gets the value of a private fact."
       }
     }
   }

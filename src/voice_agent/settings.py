@@ -73,17 +73,24 @@ def brief_create(fields: dict) -> CallBrief:
 def brief_update(brief: CallBrief, fields: dict) -> CallBrief:
     """Return `brief` with the partial update of an `call.assist` request.
 
-    `may_give_out` merges into the facts of the brief: a new key adds a fact,
-    an existing key replaces the fact, and a key set to null withdraws the
-    fact.
+    `may_give_out` and `private_fact` each merge into the facts of the brief:
+    a new key adds a fact, an existing key replaces the fact, and a key set to
+    null withdraws the fact.
     """
     changes = dict(fields)
-    if "may_give_out" in changes:
-        facts = dict(brief.may_give_out)
-        for description, value in changes["may_give_out"].items():
-            if value is None:
-                facts.pop(description, None)
+    for field_name in ("may_give_out", "private_fact"):
+        if field_name not in changes:
+            continue
+        facts = dict(getattr(brief, field_name))
+        for name, fact in changes[field_name].items():
+            if fact is None:
+                facts.pop(name, None)
             else:
-                facts[description] = value
-        changes["may_give_out"] = facts
-    return dataclasses.replace(brief, **changes)
+                facts[name] = fact
+        changes[field_name] = facts
+    brief = dataclasses.replace(brief, **changes)
+    for name in brief.private_fact:
+        if name in brief.may_give_out:
+            raise RequestError(f'the fact "{name}" is both in may_give_out '
+                               "and in private_fact")
+    return brief

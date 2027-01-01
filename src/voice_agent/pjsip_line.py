@@ -197,6 +197,10 @@ class PjsipLine(AbstractLine):
         # silence, which the conversation reports as a gap.
         return 0
 
+    def private_set(self, is_private: bool) -> None:
+        self._media.is_private = is_private
+        super().private_set(is_private)
+
     def write(self, chunk: np.ndarray) -> None:
         self._media.write(chunk)
 
