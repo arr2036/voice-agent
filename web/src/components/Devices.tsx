@@ -115,7 +115,7 @@ export function Devices(props: { onClose: () => void }) {
           other person hears an echo.
         </label>
         <div class="flex justify-end gap-2">
-          <button type="button" class="button" onClick={props.onClose}>
+          <button type="button" class="button" onClick={() => props.onClose()}>
             Cancel
           </button>
           <button type="submit" class="button button-primary">

@@ -14,6 +14,10 @@ import {
 
 // The daemon sends the levels this often, which a phone network can carry.
 const LEVELS = { resolution_db: 2, max_refresh_hz: 10 };
+const AGENT_ALONE: AudioSettings = {
+  input_mode: "agent",
+  output_mode: "agent",
+};
 // Longer than the daemon waits for Claude.
 const VERDICT_LIMIT_S = 180;
 
@@ -36,10 +40,7 @@ export function createFeed(app: App, callId: string) {
     null,
   );
   const [state, setState] = createSignal("");
-  const [audio, setAudio] = createSignal<AudioSettings>({
-    input_mode: "agent",
-    output_mode: "agent",
-  });
+  const [audio, setAudio] = createSignal(AGENT_ALONE);
   const [levels, setLevels] = createSignal({ from: 0, to: 0, isSpeech: false });
   const [asked, setAsked] = createSignal<TakeOverRequest | null>(null);
   const [playingSeq, setPlayingSeq] = createSignal<number | null>(null);
@@ -47,7 +48,7 @@ export function createFeed(app: App, callId: string) {
   const [isLoaded, setIsLoaded] = createSignal(false);
 
   let startTime = "";
-  let settings = audio();
+  let settings = AGENT_ALONE;
   let isLocal = false;
   let isOnHold = false;
   let isEnded = false;
