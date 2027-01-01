@@ -9,6 +9,7 @@ voice-agent places telephone calls with the Session Initiation Protocol (SIP), a
 | Module | Content |
 |---|---|
 | `pjsip_endpoint.py` | `PjsipEndpoint`: the one PJSIP endpoint of the daemon, the command thread, the account, and the PJSIP log. |
+| `pjsip_call.py` | `PjsipCall`: one call of PJSIP, with the audio port and the measurements of the call. Outside the callbacks, only the command thread uses a `PjsipCall`. |
 | `pjsip_media.py` | `PjsipMedia`: the audio queues of one call, between the media thread and the event loop. The module does not import pjsua2. |
 | `pjsip_line.py` | `PjsipLine`: one call, as an `AbstractLine`. |
 | `packaging/pjsua2/` | The build script, the compile-time settings, and the two patches of the pjsua2 wheel. |

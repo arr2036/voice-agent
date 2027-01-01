@@ -16,7 +16,8 @@ from .abstract_line import AbstractLine, LineContext, LineFailure
 from .config import ConfigError, sip_password_read
 from .keypad import keys_tail
 from .pcm import SPEAKING_RATE
-from .pjsip_endpoint import CallReports, CallState, PjsipCall
+from .pjsip_call import PjsipCall, SipCallState
+from .pjsip_endpoint import CallReports
 from .pjsip_media import LINE_RATE, MediaEvents, PjsipMedia, Spread
 from .settings import ErrorCode, RequestError
 
@@ -128,7 +129,7 @@ class PjsipLine(AbstractLine):
             raise self._failure
         await self._media_connect()
 
-    def _state_take(self, state: CallState) -> None:
+    def _state_take(self, state: SipCallState) -> None:
         match state.state:
             case pjsua2.PJSIP_INV_STATE_CONFIRMED if state.has_audio:
                 self._is_answered = True
