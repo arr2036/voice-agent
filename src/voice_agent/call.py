@@ -142,8 +142,8 @@ class Call:
         return self
 
     def _conversation_set(self, conversation: Conversation) -> None:
-        """Take the conversation of the call, and create the parts that
-        change the conversation."""
+        """Set the conversation of the call, and create the `AudioModes` and
+        the `AssistRequests` that act on the conversation."""
         self.conversation = conversation
         self._modes = AudioModes(self.start.settings, self.events,
                                  conversation, self.operator)

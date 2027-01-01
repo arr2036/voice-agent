@@ -1,5 +1,7 @@
-"""The assist requests of the agent on one call: the numbers, the answers, and
-the time limits.
+"""The assist requests of the agent on one call.
+
+`AssistRequests` numbers and publishes each request, checks that a request can
+still get an answer, and ends a request that passes the time limit.
 """
 
 import asyncio
@@ -12,7 +14,7 @@ from .summary import call_summary
 
 class AssistRequests:
     """Every assist request of one call. The events of the call hold the
-    requests and the answers, and this class holds the timers."""
+    requests and the answers, and `AssistRequests` holds only the timers."""
 
     def __init__(self, call_id: str, events: EventBus,
                  conversation: Conversation) -> None:

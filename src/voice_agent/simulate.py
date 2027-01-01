@@ -31,8 +31,9 @@ REPLY_TIMEOUT_S = 25
 
 @dataclass(frozen=True)
 class CallerTurn:
-    """What the caller says. A pause in seconds splits `text` from `more`.
-    The caller says `interruption` while the agent replies to the turn."""
+    """What the caller says. The caller says `text`, waits `pause_s` seconds,
+    and says `more`. Without `more`, the turn ends after `text`. The caller
+    says any `interruption` while the agent speaks the reply to the turn."""
 
     text: str
     pause_s: float = 0.0
@@ -148,11 +149,13 @@ class CallerLine:
         return np.concatenate(parts)
 
     async def _say(self, audio: np.ndarray) -> None:
+        """Play `audio` to the agent, and return once the audio has played."""
         self._audio_done.clear()
         self._audio = audio
         await self._audio_done.wait()
         # The agent can start a reply in a pause of the turn, and stop when
-        # the caller carries on. Such a reply does not answer the turn.
+        # the caller carries on. Because such a reply does not answer the
+        # turn, the loop reads the queued states and keeps only the latest.
         while not self._states.empty():
             self._state_note(self._states.get_nowait())
 
@@ -170,10 +173,12 @@ class CallerLine:
         return self._state.startswith(state)
 
     async def _turn_play(self, turn: CallerTurn) -> bool:
-        """Say one turn, and return once the agent has replied. Return false
-        if the call ends first."""
-        # The interruption is rendered before the turn, because the reply
-        # can end while the voice model renders.
+        """Say one turn, and any interruption of the turn. Return true once
+        the agent has replied and listens again, or false if the call ends
+        first. Raise `TimeoutError` when the agent does not start or finish a
+        reply within `REPLY_TIMEOUT_S`."""
+        # The voice model renders the interruption before the caller says the
+        # turn, because the reply to the turn could end during the rendering.
         audio = await self._turn_audio(turn)
         interruption = await self._caller_speak(turn.interruption) \
             if turn.interruption else None

@@ -1,7 +1,9 @@
-"""The audio modes of one call: who hears the call, and who speaks on it.
+"""The audio modes of one call: who hears the call, and who speaks to the other
+person.
 
-A change of mode can wait, because a pause lets the sentence that plays
-finish. `AudioModes` applies the change, and tells the agent.
+A change of mode can take effect late, because a paused agent first finishes
+the current sentence. `AudioModes` applies the change, and tells the agent
+about a change that affects the agent.
 """
 
 import asyncio
@@ -58,9 +60,13 @@ class AudioModes:
 
     def set(self, audio: AudioSettings, by: str, assist_seq: int | None,
             want_reply: bool = False) -> None:
-        """Change the audio settings. The agent replies once the change has
-        taken effect, when `want_reply` is true, or when the agent gets the
-        call back."""
+        """Change the audio settings. A change of mode can take effect after
+        the function returns. Any other change takes effect at once.
+
+        The agent replies when `want_reply` is true, and when the change gives
+        the call back to the agent. After a change of mode, the reply waits
+        until the change takes effect.
+        """
         before = self._settings.audio
         self._settings.audio = audio
         if (audio.input_mode, audio.output_mode) == (before.input_mode,

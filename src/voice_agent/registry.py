@@ -1,7 +1,8 @@
 """Every call of the daemon: the running calls, and the ended calls on disk.
 
-`CallRegistry` runs each call as a task, and answers the requests of the
-connections about the calls. `callstore.py` reads and erases the files.
+`CallRegistry` runs each call as a task, and serves the requests about calls
+that each connection passes on. `callstore.py` reads and erases the files in
+the folder of each call.
 """
 
 import asyncio
@@ -185,11 +186,12 @@ class CallRegistry:
 
     async def delete(self, call_id: str) -> Path:
         """Erase the folder of an ended call, and return the path that the
-        folder had. Deleting a call that does not exist succeeds.
+        folder had. Deleting a call that does not exist succeeds. A running
+        call, or a `call_id` that is not a call ID, raises `RequestError`.
 
-        Steps 1 to 4 run without a pause in the event loop, so no task of the
-        daemon can start, open, or subscribe to the call between the check
-        and the move. See the numbered steps.
+        Steps 1 to 4 in the comments below run without an `await`. Because
+        the event loop cannot switch tasks, no task can start, open, or
+        subscribe to the call between the check and the rename.
         """
         # 1. Only a call ID of the form that the daemon creates names a
         # folder, so no part of the request becomes a path, such as "../x".
@@ -201,7 +203,7 @@ class CallRegistry:
         # 2. A verdict that arrives later would create the folder again.
         if call_id in self._verdicts:
             self._verdicts.pop(call_id).cancel()
-        # 3. The folder goes out of sight.
+        # 3. The folder takes a trash name.
         trash = self.store.trash_move(call_id)
         if trash is not None:
             # 4. The search and each client that follows every call drop the

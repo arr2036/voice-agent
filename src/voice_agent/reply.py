@@ -428,10 +428,15 @@ class Reply:
         """Return the assistant turn of the reply for the history, and the
         results of the tool calls of the turn.
 
-        `said` is the text that the other person heard, and `spoken` holds
-        the pieces that played. The turn holds the tool calls as `tool_use`
-        blocks. A silence or a key press written as text would teach Claude
-        to write the text, and the agent would speak the text.
+        `said` is the text that the other person heard, without the private
+        facts. `spoken` holds the pieces that played, with the private facts.
+        When `is_cut` is true, `CUT_MARK` follows `said`. A turn without words
+        and without tool calls holds `NOTHING_SPOKEN`.
+
+        The turn holds the tool calls as `tool_use` blocks. If the history
+        described a silence or a key press as text, Claude would copy the
+        description into a later reply, and the agent would speak the
+        description.
         """
         content = []
         if said:
@@ -478,16 +483,21 @@ class Reply:
         return f"The other person heard {name}."
 
     def latency_take(self, speech_end: float, is_final: bool) -> dict | None:
-        """Return the fields of the `reply.latency` event of the reply, at
-        most once, or None.
+        """Return the fields of the `reply.latency` event, or None when the
+        caller has no event to publish.
 
-        `speech_end` is the time when the other person stopped speaking.
-        Every step of the latency is known after the reply marks
-        `first_audio`. The playback calls `latency_take()` with `is_final`
-        false for each chunk that plays, and the first call after
-        `first_audio` returns the fields. A call with `is_final` true returns
-        the fields of a reply that never marks `first_audio`: stored openers
-        alone, keys alone, and silence never mark `first_audio`.
+        The function returns the fields at most once for each reply. A
+        prompted reply, and a reply that never asked Claude, always get None.
+
+        `speech_end` is the time when the other person stopped speaking. The
+        playback passes `is_final` false for each chunk that plays, and gets
+        None until the reply marks `first_audio`. The playback passes
+        `is_final` true at the end of the reply, for a reply that never marks
+        `first_audio`: stored openers alone, keys alone, or silence.
+
+        The keys go out after the words. In a reply that marks `first_audio`,
+        the `keys` step is None, because the function returns the fields
+        before the keys go out.
         """
         times = self.times
         # The latency of a reply counts from the end of a turn, and a

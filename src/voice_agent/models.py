@@ -1,4 +1,5 @@
-"""The Claude models that can hold the conversation of a call."""
+"""The Claude models that can hold the conversation of a call and judge the
+call afterwards, with the request settings of each model."""
 
 # If the model refuses, the API runs the same request on a fallback model
 # within the same call, so that the agent does not fall silent.

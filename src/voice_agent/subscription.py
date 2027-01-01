@@ -1,5 +1,5 @@
-"""The subscriptions of one client: which events of which calls the client
-gets, and the tasks that send the events.
+"""The subscriptions of one connection: the calls that the connection follows,
+the events that the client gets, and the tasks that send the events.
 """
 
 import asyncio
@@ -145,15 +145,16 @@ class Subscriptions:
         self._send = send
         self._is_behind = is_behind
 
-        # The task that sends the events of each followed call.
+        # By call ID, the task that sends the events of the call.
         self._calls: dict[str, asyncio.Task] = {}
-        # Follows every call, and adds a task for each call. A connection
-        # follows every call or single calls, never both, because the
-        # notifications of the two would be the same.
+        # The task that follows every call, and adds a task to `_calls` for
+        # each call. A connection follows either every call or single calls,
+        # because following both would send each event of a call twice.
         self._all_calls: asyncio.Task | None = None
 
     def close(self) -> None:
-        """Stop every task, for a client that has left."""
+        """Cancel every task, once the connection has closed. The function
+        does not wait for the tasks to stop."""
         if self._all_calls is not None:
             self._all_calls.cancel()
         for task in list(self._calls.values()):

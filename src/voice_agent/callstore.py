@@ -1,8 +1,9 @@
 """The folders of the calls on disk: the log and the recordings of each call.
 
-Another program can change the folders at any time. To stay inside the folder
-of the call, the functions that send a recording to a client or erase a call
-open each name relative to the folder before, and never follow a symlink.
+Another program can change the folders at any time. The functions that send a
+recording to a client or erase a call must stay inside the folder of the call.
+Each of the functions opens a name relative to the descriptor of the parent
+folder, and never follows a symlink.
 """
 
 import asyncio
@@ -25,15 +26,15 @@ _TRASH_PREFIX = ".deleting-"
 
 
 def _folder_open(calls_path) -> int:
-    """Open the folder of the calls, refusing a symlink in its place, and
-    return the descriptor. Paths relative to the descriptor cannot be
-    redirected by a change to the path of the folder."""
+    """Open the folder of the calls, and return the descriptor. A symlink in
+    place of the folder raises. A later change to the path of the folder
+    cannot redirect a path that is relative to the descriptor."""
     return os.open(calls_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 
 
 def _trash_erase(calls_path, name: str) -> None:
-    """Erase a trash folder of the calls folder, without following any
-    symlink inside the trash folder."""
+    """Erase a trash folder of the calls folder, without following a symlink.
+    When the name is a symlink, erase the symlink and keep the target."""
     folder = _folder_open(calls_path)
     try:
         # A symlink in place of the folder of a call is removed, and the
@@ -50,11 +51,12 @@ def _trash_erase(calls_path, name: str) -> None:
 
 def _recording_read(calls_path, call_id: str, name: str) -> bytes | None:
     """Return a file in the folder of a call, or None when the file does not
-    exist.
+    exist, is not a regular file, or cannot be opened or read.
 
-    Each step opens the next name relative to the descriptor of the folder
-    before, and refuses a symlink, so that no change to the folders during
-    the read can lead to a file outside the folder of the call.
+    Each step opens the next name relative to the descriptor of the parent
+    folder, and refuses a symlink. Because of the descriptors, a change to
+    the folders during the read cannot lead to a file outside the folder of
+    the call.
     """
     descriptors = []
     try:
@@ -91,7 +93,7 @@ class CallStore:
         return call_log_path(self.path, call_id)
 
     def log_exists(self, call_id: str) -> bool:
-        """Whether the call has a log."""
+        """Return whether the call has a log."""
         return self.log_path(call_id).exists()
 
     def log_read(self, call_id: str) -> list[dict]:
@@ -100,27 +102,28 @@ class CallStore:
                 for line in self.log_path(call_id).read_text().splitlines()]
 
     def call_ids(self) -> list[str]:
-        """Return the ID of each call that has a log, in no order."""
+        """Return the ID of each call that has a log. The IDs are not
+        sorted."""
         # Only a folder named after a call ID holds a call.
         return [path.parent.name for path in self.path.glob(f"*/{CALL_LOG_NAME}")
                 if CALL_ID.fullmatch(path.parent.name)]
 
     async def recording_read(self, call_id: str, seq: int) -> bytes | None:
-        """Return the FLAC file of the event `seq` of a call, or None when no
-        such recording exists."""
+        """Return the FLAC file of the event `seq` of a call, or None when
+        `call_id` is not a call ID, or the file does not exist or cannot be
+        read."""
         if not CALL_ID.fullmatch(call_id):
             return None
         return await asyncio.to_thread(_recording_read, self.path, call_id,
                                        f"{seq}.flac")
 
     def trash_move(self, call_id: str) -> str | None:
-        """Move the folder of a call out of sight, and return the name that
-        the folder takes, or None when no folder exists.
+        """Rename the folder of a call to a trash name, and return the trash
+        name, or None when the folder does not exist.
 
-        One rename, relative to the descriptor of the calls folder, takes the
-        whole folder of the call out of sight. A rename moves the name itself
-        and never follows a symlink, so a symlink in place of the folder
-        moves, and the target of the symlink stays.
+        One rename moves the whole folder, so no reader sees a half-erased
+        call. A rename does not follow a symlink. When a symlink stands in
+        place of the folder, the symlink moves and the target stays.
         """
         trash = f"{_TRASH_PREFIX}{call_id}-{secrets.token_hex(8)}"
         folder = _folder_open(self.path)
@@ -133,11 +136,12 @@ class CallStore:
         return trash
 
     async def trash_erase(self, trash: str) -> None:
-        """Erase a folder that `trash_move` moved, on a thread."""
+        """Erase, on a thread, a folder that `trash_move` renamed."""
         await asyncio.to_thread(_trash_erase, self.path, trash)
 
     async def trash_erase_left(self) -> None:
-        """Erase the folders that a daemon left when the daemon stopped in
-        the middle of a deletion."""
+        """Erase every trash folder. Call the function before the daemon
+        accepts requests, when each trash folder comes from a daemon that
+        stopped in the middle of a deletion."""
         for path in self.path.glob(f"{_TRASH_PREFIX}*"):
             await self.trash_erase(path.name)
