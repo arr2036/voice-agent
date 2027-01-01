@@ -157,15 +157,24 @@ def take_over_is_asked(event: dict) -> bool:
     return False
 
 
-def _ask_text(event: dict) -> str:
-    """Return the line of a request of the agent, or of a request of Claude
-    to take over."""
+def _assist_text(event: dict) -> str:
+    """Return the line of a request for help, of the end of a request, or of
+    a `call.assist`."""
+    if event["type"] == "assist.timeout":
+        return "Nobody answered the agent in time"
     if event["type"] == "assist.request":
         wait = f" (waits {event['timeout_s']} s)" \
             if event["timeout_s"] is not None else ""
         return f"{_ASKS[event['mode']]}{wait}: {event['reason']}"
-    return "Claude asks you to take over: " \
-        + (event["text"] or "no reason given")
+    if take_over_is_asked(event):
+        return "Claude asks you to take over: " \
+            + (event["text"] or "no reason given")
+    # An assist without guidance changes settings, so the line names what
+    # changed.
+    changed = ", ".join(name for name in ("brief", "audio", "debug", "keys")
+                        if event.get(name) is not None)
+    return f"Assist from {event['by']}: " \
+        + (event["text"] or f"changed {changed}")
 
 
 def event_text(event: dict, audio_before: dict | None = None,
@@ -204,21 +213,8 @@ def event_text(event: dict, audio_before: dict | None = None,
         case "call.state" if is_on_hold \
                 and event["state"] in ("listening.speech", "ended"):
             line = Text("Off hold", "bold magenta")
-        case "assist.request" | "assist.action" \
-                if event["type"] == "assist.request" \
-                or take_over_is_asked(event):
-            line = Text(_ask_text(event), "bold yellow")
-        case "assist.action":
-            # An assist without guidance changes settings, so the line names
-            # what changed.
-            changed = ", ".join(name for name in ("brief", "audio", "debug",
-                                                  "keys")
-                                if event.get(name) is not None)
-            line = Text(f"Assist from {event['by']}: "
-                        f"{event['text'] or f'changed {changed}'}",
-                        "bold yellow")
-        case "assist.timeout":
-            line = Text("Nobody answered the agent in time", "bold yellow")
+        case "assist.request" | "assist.timeout" | "assist.action":
+            line = Text(_assist_text(event), "bold yellow")
         case "audio.modify":
             line = Text(audio_change_text(audio_before, event["audio"]),
                         "bold yellow")
